@@ -156,30 +156,56 @@ def _original_node_ids(data: DenseGraphInput) -> np.ndarray:
     return series_to_numpy(data.graph._nodes[data.graph._node])
 
 
+# peeling rounds at least this large are done with array operations, smaller ones node by node
+_CORE_BULK_FRONTIER = 64
+
+
+def _simple_undirected_csr(pairs: np.ndarray, node_count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Neighbor lists as (indptr, indices), without self-loops or repeated edges."""
+    pairs = pairs.astype(np.int64, copy=False)
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    keys = np.unique(np.concatenate((pairs[:, 0] * node_count + pairs[:, 1], pairs[:, 1] * node_count + pairs[:, 0])))
+    indptr = np.zeros(node_count + 1, dtype=np.int64)
+    np.cumsum(np.bincount(keys // node_count, minlength=node_count), out=indptr[1:])
+    return indptr, keys % node_count
+
+
 def _core_numbers(data: DenseGraphInput) -> np.ndarray:
-    neighbors: list[set[int]] = [set() for _ in data.row_vids]
-    for source, target in data.pairs:
-        source, target = int(source), int(target)
-        if source != target:
-            neighbors[source].add(target)
-            neighbors[target].add(source)
-    degrees = [len(row) for row in neighbors]
-    queue = [(degree, node) for node, degree in enumerate(degrees)]
-    heapify(queue)
-    removed = [False] * len(neighbors)
-    values = np.zeros(len(neighbors), dtype=np.int64)
+    node_count = len(data.row_vids)
+    indptr, indices = _simple_undirected_csr(data.pairs, node_count)
+    degree = np.diff(indptr)
+    values = np.full(node_count, -1, dtype=np.int64)  # -1 until peeled
+    alive = np.arange(node_count)
     core = 0
-    while queue:
-        degree, node = heappop(queue)
-        if removed[node] or degree != degrees[node]:
-            continue
-        removed[node] = True
-        core = max(core, degree)
-        values[node] = core
-        for neighbor in neighbors[node]:
-            if not removed[neighbor] and degrees[neighbor] > degree:
-                degrees[neighbor] -= 1
-                heappush(queue, (degrees[neighbor], neighbor))
+    # long chains make many tiny rounds, where array operations cost more than the work
+    starts_at, neighbor_of = memoryview(indptr), memoryview(indices)
+    degree_of, value_of = memoryview(degree), memoryview(values)
+    while alive.size:
+        core = max(core, int(degree[alive].min()))
+        frontier = alive[degree[alive] <= core]
+        values[frontier] = core
+        while frontier.size:
+            if frontier.size >= _CORE_BULK_FRONTIER:
+                starts = indptr[frontier]
+                counts = indptr[frontier + 1] - starts
+                offsets = np.repeat(starts - np.cumsum(counts) + counts, counts) + np.arange(counts.sum())
+                neighbors = indices[offsets]
+                touched, lost = np.unique(neighbors[values[neighbors] < 0], return_counts=True)
+                degree[touched] -= lost
+                frontier = touched[degree[touched] <= core]
+                values[frontier] = core
+            else:
+                stack = frontier.tolist()
+                while stack and len(stack) < _CORE_BULK_FRONTIER:
+                    node = stack.pop()
+                    for other in neighbor_of[starts_at[node]:starts_at[node + 1]]:
+                        if value_of[other] < 0:
+                            degree_of[other] -= 1
+                            if degree_of[other] <= core:
+                                value_of[other] = core
+                                stack.append(other)
+                frontier = np.array(stack, dtype=np.int64)
+        alive = alive[values[alive] < 0]
     return values
 
 
