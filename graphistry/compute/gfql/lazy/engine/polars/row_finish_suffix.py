@@ -175,6 +175,8 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
             ref = plain_column(expr)
             if not isinstance(alias, str) or ref is None:
                 return _decline("with_ aliases a non-column expression")
+            if any(alias == seen_alias for seen_alias, _ in aliases):
+                return _decline("with_ reuses an output alias")
             aliases.append((alias, ref))
         i += 1
 
