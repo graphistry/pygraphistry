@@ -283,6 +283,62 @@ def test_whole_node_table_id_set_only_when_the_filter_keeps_many_edges(ctor, sid
     assert (200 in sizes) is whole_table, sizes
 
 
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
+@pytest.mark.parametrize("ctor", [e_forward, e_reverse])
+def test_crowded_one_hop_checks_only_matching_endpoints(ctor, monkeypatch):
+    nodes = pl.DataFrame({"id": [1, 1, 2, 2, 4, 5, 6] + [2] * 65529, "pos": range(65536)})
+    edges = pl.DataFrame({
+        "s": [1, 1, 1, 1, 1, 4], "d": [2, 70000, 2, None, 5, 6],
+        "rare": [True, True, True, True, False, True], "row": range(6),
+    })
+    src, dst = ("s", "d") if ctor is e_forward else ("d", "s")
+    graph = graphistry.nodes(nodes, "id").edges(edges, src, dst)
+    sizes = []
+    original = hot.is_in_ids
+
+    def record(expr, ids, *args, **kwargs):
+        sizes.append(len(ids))
+        return original(expr, ids, *args, **kwargs)
+
+    monkeypatch.setattr(hot, "is_in_ids", record)
+    with index_trace() as steps:
+        result = graph.gfql([n({"pos": 1}), ctor({"rare": True}), n()], engine="polars")
+    assert result._edges["row"].to_list() == [0, 2]
+    assert result._nodes["pos"].to_list() == [0, 2]
+    assert max(sizes) <= 3, sizes  # 1, 2 and the absent 70000
+    assert any(s.get("seam") == "hop_open_endpoint" and s.get("served") for s in steps)
+
+
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
+@pytest.mark.parametrize("node_count, edge_count, hits, reason", [
+    (65535, 1, 1, "too many matched edges"),
+    (65536, 8192, 512, "one unfiltered endpoint"),
+    (65536, 8192, 513, "small matched endpoint set"),
+    (65536, 8192, 4096, "small matched endpoint set"),
+    (65536, 8192, 4097, "too many matched edges"),
+    (131072, 81920, 8192, "small matched endpoint set"),
+])
+def test_crowded_one_hop_size_boundaries(node_count, edge_count, hits, reason):
+    nodes = pl.DataFrame({"id": range(node_count)})
+    edges = pl.DataFrame({"s": [0] * hits + [1] * (edge_count - hits), "d": range(edge_count)})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    with index_trace() as steps:
+        result = graph.gfql([n({"id": 0}), e_forward(), n()], engine="polars")
+    assert result._edges.equals(edges.head(hits))
+    assert [s["reason"] for s in steps if s.get("seam") == "hop_open_endpoint"] == [reason]
+
+
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
+def test_crowded_one_hop_validates_before_node_deduplication():
+    # Distinct Int128 values with equal low bits can collapse in older frame.unique() versions.
+    ids = pl.Series("id", [1, 1 + 2**64] + [2] * 65534, dtype=pl.Int128)
+    nodes = pl.DataFrame({"id": ids, "pos": range(65536)})
+    edges = pl.DataFrame({"s": ids.head(1), "d": ids.slice(1, 1)})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    result = graph.gfql([n({"pos": 0}), e_forward(), n()], engine="polars")
+    assert result._edges.equals(edges)
+
+
 @pytest.mark.parametrize("padding", [64, 0], ids=["route", "fallback"])
 @pytest.mark.parametrize("side", sorted(ONE_SIDE))
 @pytest.mark.parametrize("ctor", [e_forward, e_reverse], ids=["forward", "reverse"])
