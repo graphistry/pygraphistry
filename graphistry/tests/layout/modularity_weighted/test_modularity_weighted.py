@@ -2,7 +2,9 @@ import os
 from typing import List, Optional
 
 import graphistry, pandas as pd, pytest
-from graphistry.layout.modularity_weighted.modularity_weighted import _gpu_endpoint_communities
+from graphistry.layout.modularity_weighted.modularity_weighted import (
+    _gpu_endpoint_communities, _uint64_endpoint_communities
+)
 from graphistry.Plottable import Plottable
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.tests.gpu_lanes import requires_cudf
@@ -161,6 +163,40 @@ def test_join_lookup_restores_physical_order() -> None:
         _gpu_endpoint_communities(endpoints, lookup.iloc[:1], 'destination')
     with pytest.raises(ValueError, match='ambiguous source'):
         _gpu_endpoint_communities(endpoints, lookup.iloc[[0, 1, 0]], 'source')
+
+
+@pytest.mark.parametrize('node_dtype,edge_dtype', [('int64', 'uint64'), ('uint64', 'int64')])
+def test_uint64_join_keeps_exact_large_keys(node_dtype: str, edge_dtype: str) -> None:
+    high = 2**63 - 1
+    endpoints = pd.Series([high, 1, high - 1], index=[4, 1, 4], dtype=edge_dtype)
+    lookup = pd.DataFrame({'node': pd.Series([1, high - 1, high], dtype=node_dtype), 'community': [7, 3, 5]})
+    actual = _uint64_endpoint_communities(endpoints, lookup, 'source')
+    pd.testing.assert_series_equal(actual, pd.Series([5, 7, 3], index=[4, 1, 4], name='community'))
+    with pytest.raises(ValueError, match='destination'):
+        _uint64_endpoint_communities(endpoints, lookup.iloc[:2], 'destination')
+
+
+@requires_cudf
+@pytest.mark.parametrize('node_dtype,edge_dtype', [('int64', 'uint64'), ('uint64', 'int64')])
+def test_cudf_nonnegative_mixed_ids_stay_on_device(
+    monkeypatch: pytest.MonkeyPatch, node_dtype: str, edge_dtype: str
+) -> None:
+    import cudf
+
+    def no_host_copy(self: 'cudf.Series', *args: object, **kwargs: object) -> None:
+        raise AssertionError('endpoint lookup copied a device column to host')
+
+    high = 2**62
+    nodes = pd.DataFrame({'id': pd.Series([high, 1, 2], dtype=node_dtype), 'comm': [0, 1, 0]})
+    edges = pd.DataFrame({
+        's': pd.Series([high, 1, 2], dtype=edge_dtype), 'd': pd.Series([2, 2, 1], dtype=edge_dtype), 'eid': [9, 8, 7],
+    })
+    graph = _graph(edges, nodes, 'cudf').bind(edge='eid')
+    monkeypatch.setattr(cudf.Series, 'to_arrow', no_host_copy)
+    out = graph.modularity_weighted_layout(community_col='comm')
+    monkeypatch.undo()
+    expected = edges.assign(weight=[2.0, 0.3, 0.3], same_community=[True, False, False])
+    pd.testing.assert_frame_equal(out._edges.to_pandas(), expected)
 
 
 def test_large_integer_endpoint_does_not_match_rounded_node() -> None:
