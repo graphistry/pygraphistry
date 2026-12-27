@@ -442,3 +442,11 @@ def test_float_index_ids_match_integer_endpoints():
     g = graphistry.nodes(nodes).edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
 
     assert _links(g) == [("1", "2")]
+
+
+def test_cudf_mixed_whole_and_fractional_export_ids():
+    cudf = pytest.importorskip("cudf")
+    nodes = cudf.DataFrame({"id": [1.0, 1.5]})
+    edges = cudf.DataFrame({"s": [1], "d": [1.5]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    assert _links(graph) == [("1", "1.5")]
