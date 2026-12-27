@@ -76,6 +76,15 @@ Mark a pull request ready when you want review. You can ask questions and get fe
 
 Workflows on a pull request from a fork wait for a maintainer to approve them, so at first you will see little or nothing run: that is expected, not a failure. Before approving, a maintainer reads the diff. Changes to dependencies (`setup.py`, requirement and lock files), CI (`.github/`), scripts (`bin/`) and agent instruction files (`AGENTS.md`, `.agents/`, `.claude/`, `ai/`) need a stated reason in the description and are reviewed first. Run the local checks above so the first CI run is green.
 
+### Who reviewed my contribution?
+
+An AI agent may post from a maintainer’s account. Look at the first line of the reply.
+
+- **Automated review or action** means an agent performed a first pass or acted under standing instructions.
+- **Personal maintainer decision** names the person and what they personally decided. For example, a maintainer can authorize a merge once checks pass while an agent runs the checks and merges. Look for “personally reviewed” to see whether the maintainer inspected the code.
+
+If feedback seems wrong or you want a human review, reply in the same thread. A small example showing what you expected and what happened helps us investigate.
+
 ### What gets reviewed
 
 Opening a pull request does not by itself earn a review; a complete template does. Maintainers may close, without a line-by-line review, a pull request that duplicates active work without explaining why (e.g., stalled/incomplete pickup or alternate approach), goes beyond its issue, shows no validation output, or changes dependencies, CI, scripts or agent instruction files without a stated reason.
