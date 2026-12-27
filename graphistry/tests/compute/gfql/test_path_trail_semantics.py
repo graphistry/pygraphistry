@@ -522,6 +522,7 @@ def test_unbounded_binding_rows_pass_edge_identity_to_next_segment(lazy, count):
     assert rows["d"].to_list() == [0] * (count * (count - 1))
 
 
+@polars_only
 @pytest.mark.parametrize("first_unbounded", [False, True])
 def test_unbounded_binding_rows_share_lazy_edge_positions(first_unbounded):
     from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
@@ -551,3 +552,4 @@ def test_unbounded_binding_rows_share_lazy_edge_positions(first_unbounded):
     if isinstance(rows, pl.LazyFrame):
         rows = rows.collect()
     assert rows["d"].to_list() == [2]
+    assert scans == 1

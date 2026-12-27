@@ -3234,7 +3234,7 @@ def _binding_rows_polars_outcome(
     """
     import polars as pl
     from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, from_json as ast_from_json
-    from graphistry.compute.gfql.lazy import collect as _lazy_collect, collect_cpu as _lazy_collect_cpu
+    from graphistry.compute.gfql.lazy import CpuCollectSite, collect as _lazy_collect, collect_cpu as _lazy_collect_cpu
     from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from .predicates import filter_by_dict_polars
@@ -3484,14 +3484,23 @@ def _binding_rows_polars_outcome(
         # _gfql_connected_bindings_state's edge-identity column).
         _ident_col = generate_safe_column_name_from(ROW_EDGE_IDENTITY_BASE, _edge_schema.names())
         edges_lf = edges_lf.with_row_index(_ident_col)
-        # Keep positional IDs consistent across joins when a lazy source changes scan order.
-        shared_lazy_ids = isinstance(edges, pl.LazyFrame) and any(
+        # The depth probe and every binding join must see the same edges in the same order.
+        edge_steps = [step for step in ops[1::2] if isinstance(step, ASTEdge)]
+        if isinstance(edges, pl.LazyFrame) and any(
             left.relationship_scope == right.relationship_scope and (left.to_fixed_point or right.to_fixed_point)
-            for left, right in zip(ops[1::2], ops[3::2])
-            if isinstance(left, ASTEdge) and isinstance(right, ASTEdge)
-        )
-        if shared_lazy_ids:
-            edges_lf = edges_lf.cache()
+            for left, right in zip(edge_steps, edge_steps[1:])
+        ):
+            if all(step._name is None for step in edge_steps):
+                from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
+
+                required = {src, dst, _ident_col}
+                for step in edge_steps:
+                    for key, value in (step.edge_match or {}).items():
+                        resolved = resolve_filter_column_or_absent(edges_lf, key, value)
+                        if resolved is not None:
+                            required.add(resolved[0])
+                edges_lf = edges_lf.select(sorted(required))
+            edges_lf = _lazy_collect(edges_lf, site=CpuCollectSite.VARIABLE_LENGTH).lazy()
         trail_cols_pl: List[str] = []
         previous_relationship_scope = 0
         first_op = ops[0]
@@ -3824,7 +3833,6 @@ def _binding_rows_polars_outcome(
                         trail_cols_in=trail_cols_pl,
                         ident_col=_ident_col,
                         carry_trail=carry_trail,
-                        shared_lazy_ids=shared_lazy_ids,
                     )
                     trail_cols_pl = trail_cols_pl + _fp_trail_cols
                 elif sem.is_undirected:

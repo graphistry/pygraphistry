@@ -100,7 +100,6 @@ def _directed_fixed_point_binding_rows_polars(
     trail_cols_in: Optional[List[str]] = None,
     ident_col: str = DEFAULT_ROW_EDGE_IDENTITY_COL,
     carry_trail: bool = True,
-    shared_lazy_ids: bool = False,
 ) -> Tuple["pl.LazyFrame", List[str]]:
     """Unbounded DIRECTED variable-length binding rows (``-[*0..]->`` / ``-[*]->``), #1709.
 
@@ -125,8 +124,7 @@ def _directed_fixed_point_binding_rows_polars(
     from graphistry.compute.gfql.lazy import CpuCollectSite, collect as _lazy_collect
     from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
-    probe = pairs.select([WALK_FROM_COL, WALK_TO_COL]) if shared_lazy_ids else pairs
-    pairs_df = _lazy_collect(probe, site=CpuCollectSite.VARIABLE_LENGTH)
+    pairs_df = _lazy_collect(pairs, site=CpuCollectSite.VARIABLE_LENGTH)
     pairs_lf = pairs_df.lazy()
     pairs_step = pairs_lf.select([WALK_FROM_COL, WALK_TO_COL])
 
@@ -171,6 +169,6 @@ def _directed_fixed_point_binding_rows_polars(
 
     # (b) the SAME bounded expansion the `-[*1..k]->` arm runs, with max_hops = depth.
     return _directed_varlen_reachable_polars(
-        state, pairs if shared_lazy_ids else pairs_lf, state_cols, min_hops=min_hops, max_hops=depth,
+        state, pairs_lf, state_cols, min_hops=min_hops, max_hops=depth,
         trail_cols_in=trail_cols_in, ident_col=ident_col, carry_trail=carry_trail,
     )
