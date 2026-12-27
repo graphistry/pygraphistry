@@ -821,11 +821,8 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
             rows_order_unobserved = False
             suffix: Optional[RowFinishAggregate] = None
             suffix_decline: Optional[str] = None
-            gpu_target = False
             fusion_suffix: Optional[RowFinishAggregate] = None
             if op.function == "rows" and op.params.get("binding_ops") is not None:
-                from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
-                gpu_target = active_target() == ExecutionTarget.GPU
                 parsed = parse_row_finish_suffix(calls, index)
                 if isinstance(parsed, RowFinishSuffixDecline):
                     suffix_decline = parsed.reason
@@ -834,7 +831,7 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
                 rows_order_unobserved = bool(_rows_order_unobserved(calls, index, parsed))
                 if rows_order_unobserved and suffix is not None:
                     unobserved_until = suffix.end_index
-                if suffix is not None and not gpu_target and not hooked:
+                if suffix is not None and not hooked:
                     fusion_suffix = _fused_row_finish_aggregate(calls, index, parsed)
             row_finish_shape = (
                 _row_finish_shape_key(calls, index)
@@ -873,8 +870,6 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
                 fused_applied = fusion is not None and fusion.applied
                 if fusion is not None and fused_applied:
                     fused_reason = fusion.reason
-                elif gpu_target:
-                    fused_reason = "GPU target keeps per-op lowering"
                 elif suffix is None:
                     fused_reason = f"suffix declined: {suffix_decline}"
                 elif fusion_suffix is None:

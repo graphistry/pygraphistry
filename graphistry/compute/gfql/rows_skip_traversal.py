@@ -286,6 +286,9 @@ def run_without_traversal(
         return run_suffix(twin)
     except _replayable_errors() as error:
         _discard_inserted_twin(inserted)
+        from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, is_wrapped_failure
+        if is_wrapped_failure(error) and active_target() == ExecutionTarget.GPU:
+            raise
         record_fast_path_decision(
             path="rows_bindings_skip_traversal", engine=engine, served=False,
             reason="replayed the traversal after an error in the skipped path", replayed_after=type(error).__name__,

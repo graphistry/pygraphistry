@@ -267,12 +267,75 @@ def test_cudf_null_group_key_kind_matches_pandas():
 
 
 @pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
-def test_gpu_target_declines_the_route_and_matches_pandas():
-    """The fused late-aggregate route is CPU-only: the GPU target keeps per-op lowering."""
+def test_gpu_target_serves_the_fused_route_and_matches_pandas():
     g = _graph_for("polars-gpu")
-    assert_fast_path(g, Q1, SEAM, served=False, engine="polars-gpu")
-    assert "GPU target" in _fusion_reason(Q1, engine="polars-gpu")
+    assert_fast_path(g, Q1, SEAM, served=True, engine="polars-gpu")
     assert _rows_for("polars-gpu", Q1) == _rows_for("pandas", Q1)
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")
+def test_gpu_declined_fused_collect_retries_per_operator(monkeypatch):
+    engine = "polars-gpu"
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.index.api import index_trace
+
+    original = lazy.collect
+    attempts = []
+
+    def decline_first(plan, *args, **kwargs):
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH:
+            attempts.append(plan)
+            if len(attempts) == 1:
+                raise NotImplementedError("declined fused count")
+        return original(plan, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", decline_first)
+
+    with index_trace() as steps:
+        actual = _rows_for(engine, Q1)
+    assert len(attempts) >= 2
+    assert actual == _rows_for("pandas", Q1)
+    assert any(step.get("seam") == SEAM and step.get("served") is False for step in steps)
+
+
+@pytest.mark.parametrize("gpu_target", [
+    pytest.param(True, marks=pytest.mark.route_engaged(ROUTE)),
+    # The CPU exception reaches the outer planner, which retries without the skip.
+    pytest.param(False, marks=pytest.mark.route_engaged("bindings-skip-traversal")),
+])
+def test_only_gpu_refusal_records_a_fused_plan_decline(monkeypatch, gpu_target):
+    """Exercise the refusal decision on CPU, including the outer planner's retry."""
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.index.api import index_trace
+
+    collect = lazy.collect
+    target = lazy.active_target
+    refused = []
+
+    def decline_once(plan, *args, **kwargs):
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH and not refused:
+            refused.append(True)
+            if gpu_target:
+                # Only the refusal handler sees a GPU target. Real collects stay on CPU.
+                def gpu_once():
+                    monkeypatch.setattr(lazy, "active_target", target)
+                    return lazy.ExecutionTarget.GPU
+
+                monkeypatch.setattr(lazy, "active_target", gpu_once)
+            raise NotImplementedError("declined fused count")
+        return collect(plan, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", decline_once)
+    with index_trace() as steps:
+        actual = _rows_for("polars", Q1)
+    assert refused and actual == _rows_for("pandas", Q1)
+    declined = any(step.get("seam") == SEAM and step.get("served") is False
+                   and step.get("reason") == "the engine declined the fused plan" for step in steps)
+    assert declined is gpu_target
+    if not gpu_target:
+        refused.clear()
+        with routes_off(["bindings-skip-traversal"]), pytest.raises(NotImplementedError, match="declined fused count"):
+            _rows_for("polars", Q1)
 
 
 def _fused_calls(agg=("n", "count"), projection=(("month", "month"), ("n", "n")),
@@ -651,3 +714,71 @@ def test_ordered_with_alias_route_selection():
 def test_valid_distinct_with_aliases_preserve_rows(ordered):
     query = _with_extra_calls(("other", "r.d"), ordered)
     assert _single_edge().gfql(query, engine="polars", strict=True)._nodes.rows() == [(1, 1)]
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("failure", [MemoryError("allocation failed"), RuntimeError("device failure")])
+@pytest.mark.parametrize("kind", ["translated", "explicit", "implicit", "suppressed"])
+def test_fused_gpu_collect_does_not_retry_a_wrapped_failure(monkeypatch, failure, kind):
+    from graphistry.compute.gfql import lazy
+
+    original = lazy.collect
+    attempts = []
+
+    def fail_once(plan, *args, **kwargs):
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH:
+            attempts.append(plan)
+            if len(attempts) == 1:
+                monkeypatch.setattr(lazy, "active_target", lambda: lazy.ExecutionTarget.GPU)
+                if kind == "translated":
+                    raise lazy._gpu_raise(failure) from failure
+                try:
+                    raise failure
+                except Exception as exc:
+                    if kind == "explicit":
+                        raise NotImplementedError("wrapped") from exc
+                    if kind == "suppressed":
+                        raise NotImplementedError("wrapped") from None
+                    raise NotImplementedError("wrapped")  # noqa: B904
+        return original(plan, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", fail_once)
+    with pytest.raises(NotImplementedError) as err:
+        _rows_for("polars", Q1)
+    assert (err.value.__cause__ or err.value.__context__) is failure
+    assert len(attempts) == 1
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("query", [Q_DESC, Q_TWO_KEY_DESC, Q_REORDER, Q_COUNTCOL])
+def test_gpu_fused_result_preserves_order_and_schema(query):
+    graph = _graph_for("polars-gpu")
+    from graphistry.compute.gfql.index.api import index_trace
+
+    with index_trace() as steps:
+        actual = graph.gfql(query, engine="polars-gpu")._nodes
+    assert any(step.get("seam") == SEAM and step.get("served") for step in steps)
+    with routes_off([ROUTE]):
+        expected = graph.gfql(query, engine="polars-gpu")._nodes
+    assert actual.columns == expected.columns
+    assert actual.schema == expected.schema
+    assert actual.rows() == expected.rows()
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("strict", [True, False])
+def test_fusion_does_not_expose_current_binding(strict):
+    from graphistry.compute.ast import group_by, order_by, rows, with_
+    from graphistry.compute.gfql.index import index_trace
+
+    graph = _single_edge()
+    calls = [
+        rows(binding_ops=serialize_binding_ops([n(), e_forward(name="r"), n()])),
+        with_([("k", "__current__"), ("other", "r.d")], extend=True),
+        group_by(["k"], [("n", "count")]),
+        order_by([("k", "asc")]),
+    ]
+    with index_trace() as trace, pytest.raises(NotImplementedError):
+        graph.gfql(calls, engine="polars", strict=strict)
+    assert [step["served"] for step in trace if step.get("seam") == SEAM] == [False]

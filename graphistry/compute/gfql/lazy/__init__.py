@@ -545,11 +545,22 @@ def _engine_for(target: ExecutionTarget) -> "Optional[pl.GPUEngine]":
     return None
 
 
+class GpuCollectError(NotImplementedError):
+    """A failed GPU collect must not be replayed as an unsupported optimization."""
+
+
+def is_wrapped_failure(error: BaseException) -> bool:
+    """Only a bare unsupported operation is eligible for a retry, even with 'from None'."""
+    return isinstance(error, NotImplementedError) and (
+        isinstance(error, GpuCollectError) or error.__cause__ is not None or error.__context__ is not None
+    )
+
+
 def _gpu_raise(exc: Exception) -> "NotImplementedError":
     """Translate a cudf-polars GPU failure (raise_on_fail=True, non-GPU-executable plan node)
     into the NO-CHEATING error: a clear NotImplementedError chained from the polars error
     (not a cryptic ComputeError), pointing at the CPU engine."""
-    return NotImplementedError(
+    return GpuCollectError(
         "GFQL engine='polars-gpu': this query plan is not fully GPU-executable on the "
         "installed cudf-polars (NO-CHEATING: we raise rather than silently run it on CPU "
         "and call it a GPU result). Rerun with engine='polars' for native CPU execution. "

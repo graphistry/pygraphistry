@@ -1548,7 +1548,7 @@ def _fused_row_finish_frame(
     import polars as pl
     from graphistry.compute.gfql.agg_types import polars_conform_agg_dtype
 
-    joined_names = set(joined_state.collect_schema().names())
+    joined_names = set(_active_table(rows_graph).columns)
     aliases: Dict[str, str] = {}
     for alias, ref in fused.aliases:
         if ref.text not in joined_names:
@@ -1564,14 +1564,14 @@ def _fused_row_finish_frame(
             return FusedRowFinishFrame(None, f"where_rows expression {text!r} is not lowerable")
         state = state.filter(lowered)
     state_schema = state.collect_schema()
-    state_names = set(state_schema.names())
+
     aggs: List[pl.Expr] = []
     for agg in fused.aggregates:
         if agg.input_column is None:
             aggs.append(polars_conform_agg_dtype(pl.len().fill_null(0), agg.kind, None, agg.output))
             continue
         src = aliases.get(agg.input_column.text, agg.input_column.text)
-        if src not in state_names:
+        if src not in joined_names:
             return FusedRowFinishFrame(None, f"count input column {src!r} is not a binding-rows column")
         aggs.append(polars_conform_agg_dtype(
             pl.col(src).count().fill_null(0), agg.kind, state_schema.get(src), agg.output))
@@ -1838,6 +1838,11 @@ def _finish_binding_rows_polars(
                     )
                 except pl.exceptions.SchemaError:  # the per-op path must raise or answer, not be declined away
                     fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
+                except NotImplementedError as error:
+                    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, is_wrapped_failure
+                    if active_target() != ExecutionTarget.GPU or is_wrapped_failure(error):
+                        raise
+                    fusion = RowFinishFusion(applied=False, reason="the engine declined the fused plan")
         if out_df is None:
             if preserve_order:
                 finished = joined_state.sort(binding_order)
