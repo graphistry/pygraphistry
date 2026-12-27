@@ -84,48 +84,45 @@ def _projection_reads_node_properties(
     relationship_count: int,
     params: Optional[Mapping[str, object]],
     bag_preserving_whole_row_aliases: AbstractSet[str],
+    allow_shadowed_order_by_aliases: bool = False,
 ) -> bool:
     """Check projection and ordering expressions for binding-row eligibility."""
-    shadowed_aliases = {item.alias for item in items if item.alias is not None}
-    order_alias_targets = (
-        {k: v for k, v in alias_targets.items() if k not in shadowed_aliases}
-        if shadowed_aliases
-        else alias_targets
-    )
-    checks = [
-        (item.expression.text, item.span.line, item.span.column, alias_targets)
-        for item in items
-    ]
+    texts = [(item.expression.text, item.span.line, item.span.column, alias_targets) for item in items]
     if order_by is not None:
-        checks.extend(
-            (order_item.expression.text, order_item.span.line, order_item.span.column, order_alias_targets)
+        # A projected name shadows a MATCH variable in ORDER BY, including inside expressions.
+        order_targets = alias_targets
+        if allow_shadowed_order_by_aliases:
+            outputs = {item.alias for item in items if item.alias is not None}
+            order_targets = {name: target for name, target in alias_targets.items() if name not in outputs}
+        texts.extend(
+            (order_item.expression.text, order_item.span.line, order_item.span.column, order_targets)
             for order_item in order_by.items
         )
     saw_node_prop_ref = False
-    for text, line, column, active_targets in checks:
+    for text, line, column, targets in texts:
         stripped = text.strip()
-        if stripped in bag_preserving_whole_row_aliases and isinstance(active_targets.get(stripped), ASTNode):
+        if stripped in bag_preserving_whole_row_aliases and isinstance(targets.get(stripped), ASTNode):
             saw_node_prop_ref = True
             continue
-        if stripped == "*" or stripped in active_targets:
+        if stripped == "*" or stripped in targets:
             return False
         tokens = {
             tok for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", stripped)
-            if tok in active_targets
+            if tok in targets
         }
         if not tokens:
             continue
         bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
-        if bare is not None and bare.group(1) in active_targets:
-            if isinstance(active_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
+        if bare is not None and bare.group(1) in targets:
+            if isinstance(targets[bare.group(1)], ASTEdge) and relationship_count < 2:
                 return False
-            if not isinstance(active_targets[bare.group(1)], (ASTNode, ASTEdge)):
+            if not isinstance(targets[bare.group(1)], (ASTNode, ASTEdge)):
                 return False
             saw_node_prop_ref = True
             continue
         prop_aliases = _node_property_expr_aliases(
             stripped,
-            alias_targets=active_targets,
+            alias_targets=targets,
             params=params,
             line=line,
             column=column,
