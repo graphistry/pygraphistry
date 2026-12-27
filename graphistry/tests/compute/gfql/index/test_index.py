@@ -1528,7 +1528,10 @@ def test_auto_engine_gfql_serves_polars_index_1767_cliff():
         assert s.get("engine") == "polars", steps
     # Two A edges lead to 101. Only DISTINCT collapses parallel matches.
     assert out._nodes["destination"].to_list() == [101, 101, 102]
-    distinct = gi.gfql(q.replace("RETURN ", "RETURN DISTINCT "))
+    distinct = gi.gfql(
+        "MATCH (source {public:100})-[:A]->(destination) "
+        "RETURN DISTINCT destination.public AS destination ORDER BY destination"
+    )
     assert distinct._nodes["destination"].to_list() == [101, 102]
 
 
@@ -1795,7 +1798,10 @@ class TestIndexAutoPreservesPolarsFrames:
             assert s.get("engine") == "polars", steps
         # Two A edges lead to 101. Only DISTINCT collapses parallel matches.
         assert out._nodes["destination"].to_list() == [101, 101, 102]
-        distinct = gi.gfql(q.replace("RETURN ", "RETURN DISTINCT "))
+        distinct = gi.gfql(
+            "MATCH (source {public:100})-[:A]->(destination) "
+            "RETURN DISTINCT destination.public AS destination ORDER BY destination"
+        )
         assert distinct._nodes["destination"].to_list() == [101, 102]
         # value parity vs BOTH explicit-engine spellings of the same query
         gi_pl = g.gfql_index_all(engine="polars")
