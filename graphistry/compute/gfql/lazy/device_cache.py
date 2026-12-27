@@ -96,12 +96,27 @@ def column_key(series: "pl.Series") -> Tuple[Optional[ColumnKey], List["pa.Array
     return (dtype, tuple(chunks)), views
 
 
+def _retained_bytes(series: "pl.Series") -> int:
+    """Estimate retained column data, excluding allocator overhead and query temporaries."""
+    import polars as pl
+
+    size = int(series.estimated_size())
+    if series.dtype in (pl.String, pl.Binary):
+        # Empty values still require offsets. Budget for wide offsets and the terminal entry.
+        return size + 8 * (len(series) + 1)
+    if series.dtype == pl.Boolean:
+        # Allow one byte per value even when the host stores packed bits.
+        validity = (len(series) + 7) // 8 if series.null_count() else 0
+        return max(size, len(series) + validity)
+    return size
+
+
 class DeviceColumnCache:
-    """Device copies of registered host columns, within ``max_bytes``. The device calls are passed in."""
+    """Device copies of registered host columns within an estimated data budget."""
 
     def __init__(self, max_bytes: int, upload: Upload, assemble: Assemble) -> None:
-        if max_bytes <= 0:
-            raise ValueError(f"max_bytes must be positive, got {max_bytes}")
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+            raise ValueError(f"max_bytes must be positive and integral, got {max_bytes!r}")
         self.max_bytes = max_bytes
         self._upload = upload
         self._assemble = assemble
@@ -164,7 +179,7 @@ class DeviceColumnCache:
         """None to hold this column, else the counter that says why not."""
         if key is None or key not in self._kept:
             return "uploads_not_kept"
-        if self.stats["held_bytes"] + int(series.estimated_size()) > self.max_bytes:
+        if self.stats["held_bytes"] + _retained_bytes(series) > self.max_bytes:
             return "over_budget"
         return None
 
@@ -172,7 +187,7 @@ class DeviceColumnCache:
         self._held[key] = device
         self.stats["uploads_held"] += 1
         self.stats["held_columns"] += 1
-        self.stats["held_bytes"] += int(series.estimated_size())
+        self.stats["held_bytes"] += _retained_bytes(series)
 
 
 class Backend(NamedTuple):
@@ -215,8 +230,10 @@ def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
 
 @dataclass(frozen=True)
 class GpuKeep:
-    """``gfql(..., gpu_keep=GpuKeep(max_bytes=...))``: keep the graph's tables on the GPU for that query, holding at
-    most ``max_bytes``. A session is ``g.gfql_keep_on_gpu(max_bytes=...)``, not a per-query setting."""
+    """Keep columns for one query. ``max_bytes`` budgets estimated retained data.
+
+    Use ``g.gfql_keep_on_gpu(max_bytes=...)`` to reuse columns across queries.
+    """
 
     max_bytes: int
     scope: Literal["query", "session"] = "query"

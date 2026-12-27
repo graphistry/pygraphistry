@@ -791,7 +791,8 @@ class ComputeMixin(Plottable):
         """Experimental: keep this graph's polars node and edge columns on the GPU between ``polars-gpu`` queries.
 
         Each column is uploaded when a query first reads it and reused after that; derived tables upload as before,
-        and answers do not change. Returns a new Plottable. ``max_bytes`` bounds the device bytes held.
+        and answers do not change. Returns a new Plottable. ``max_bytes`` limits the estimated size of retained
+        columns. Actual GPU memory use can be higher due to allocation overhead and query temporaries.
 
         - Only cudf-polars 26.10.02 and 26.12.00: it wraps a private cudf-polars method. Others raise ValueError.
         - The returned graph holds its own host copy of both tables.
@@ -811,7 +812,8 @@ class ComputeMixin(Plottable):
     def gfql_gpu_memory(self) -> Dict[str, int]:
         """Experimental, cudf-polars 26.10.02 and 26.12.00 only.
 
-        What :meth:`gfql_keep_on_gpu` holds on the GPU and how often it was used; empty if none.
+        What :meth:`gfql_keep_on_gpu` holds on the GPU and how often it was used. The ``held_bytes`` counter
+        estimates retained column data using the same calculation as the cache budget.
         """
         return {} if self._gfql_gpu_cache is None else dict(self._gfql_gpu_cache.stats)
 

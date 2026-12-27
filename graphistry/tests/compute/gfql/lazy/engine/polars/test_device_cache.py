@@ -125,6 +125,32 @@ def test_a_write_in_place_is_never_answered_from_the_old_copy(write):
     assert out is None or out == {"src": tuple(table["src"].to_list())}
 
 
+@pytest.mark.parametrize("budget", [True, False, 0, -1, 1.5, float("nan"), float("inf")])
+def test_budget_requires_a_positive_integer(budget):
+    with pytest.raises(ValueError, match="max_bytes must be positive"):
+        _cache(max_bytes=budget)
+
+
+@pytest.mark.parametrize("values, charge", [
+    ([""] * 32, 33 * 8),
+    ([b""] * 32, 33 * 8),
+    ([True, False] * 16, 32),
+    ([True, None] * 16, 36),
+])
+def test_budget_accounts_for_offsets_and_unpacked_booleans(values, charge):
+    frame = pl.DataFrame({"v": values})
+    for budget, held in [(charge - 1, False), (charge, True)]:
+        cache, record = _cache(max_bytes=budget)
+        cache.keep(frame)
+        for _ in range(2):
+            assert cache.serve(frame, ["v"], None) == {"v": tuple(values)}
+        assert record.held == ([("v", True)] if held else [("v", False)] * 2)
+        assert cache.stats["held_bytes"] == (charge if held else 0)
+        assert cache.stats["hits"] == int(held)
+        cache.release()
+        assert cache.stats["held_bytes"] == 0
+
+
 def test_the_budget_is_kept_and_reported():
     cache, record = _cache(max_bytes=40)  # one Int64 column of 4 rows is 32 bytes
     table = _table()
