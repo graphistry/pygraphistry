@@ -55,6 +55,32 @@ decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
    Keep the issue open and, with approval, comment with the remaining repros.
    Hold the merge if unintended closure is still possible.
 
+## Evidence required before requesting a decision
+
+Use the [review acceptance map](../review/SKILL.md#requirement-to-evidence-closure)
+for the current head and base. Keep the map in the review ledger and cite the
+evidence in the disposition. For each applicable row, record expected and
+observed behavior, environment, artifact and status. Explain exclusions.
+
+- Check architecture, reuse and the long-term plan. Name the prerequisite,
+  its owner and release order when a temporary fix depends on a later change.
+- For persistent state, test upgrades, rollback, dependency and runtime changes,
+  invalidation, permissions, corruption and concurrent access. Verify documented
+  defaults, environment overrides and the off switch in a fresh process.
+- For optional dependencies, separate absent, installed without visible hardware
+  and installed with hardware. Test import order and actual backend dispatch.
+  Record versions, controls and matched performance runs on affected workloads.
+- Separate passed, failed, skipped, cancelled and pending checks. A mock, skip
+  or fallback gives no evidence for the target backend. Verify user documentation
+  and release notes against the tested behavior.
+
+An absent map, missing required evidence or unresolved material limitation
+blocks a merge or preauthorization request. Keep the work with its owner and
+record the next test. A decision needed to unblock that test may be raised
+separately with its precise scope. Before drafting feedback, check the latest
+thread, recorded authority and other lanes for an existing reply or pending
+request. Identify one feedback owner. Recheck after any head or base change.
+
 ## Which decisions belong in the report
 
 Apply this filter at every queue size, including a single PR. Check current owner
