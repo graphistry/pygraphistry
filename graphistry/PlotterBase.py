@@ -2793,12 +2793,14 @@ class PlotterBase(Plottable):
                     if node_stash is None:
                         node_stash = [np.nan] * row_idx
                     node_stash.append(data[node_col])
+                    # Restore the graph key before pandas infers the column dtype.
+                    row: Dict[Hashable, object] = {node_col: n, **data}
+                    row[node_col] = n
+                    yield row
+                    continue
                 elif node_stash is not None:
                     node_stash.append(np.nan)
-                # Keep the graph key authoritative before pandas infers the column dtype.
-                row: Dict[Hashable, object] = dict({node_col: n}, **data)
-                row[node_col] = n
-                yield row
+                yield {node_col: n, **data}
 
         def get_edgelist() -> Iterable[Dict[Hashable, object]]:
             nonlocal edge_clash, src_stash, dst_stash
