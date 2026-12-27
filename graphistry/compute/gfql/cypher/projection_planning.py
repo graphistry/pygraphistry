@@ -80,6 +80,33 @@ def _node_property_expr_aliases(
     return aliases if valid else None
 
 
+def _relationship_projection_flags(
+    query: CypherQuery, relationship_count: int, order_by: Optional[OrderByClause]
+) -> Tuple[bool, bool]:
+    """Return eligibility for edge properties and shadowed ORDER BY names."""
+    ranges = [
+        rel
+        for clause in query.matches
+        for pattern in clause.patterns
+        for rel in pattern
+        if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
+    ] if order_by is not None or query.is_reentry_suffix else []
+    fixed_reentry = query.is_reentry_suffix and relationship_count == 1 and not ranges
+    single_undirected = relationship_count == 1 and any(
+        isinstance(rel, RelationshipPattern)
+        and rel.direction == "undirected"
+        and not _is_variable_length_relationship_pattern(rel)
+        for clause in query.matches
+        for pattern in clause.patterns
+        for rel in pattern
+    )
+    bounded_unnamed = bool(ranges) and all(
+        rel.variable is None and rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
+    )
+    allow_edges = single_undirected or (fixed_reentry and not query.reentry_seed_only_distinct)
+    return allow_edges, bounded_unnamed or fixed_reentry or single_undirected
+
+
 def _projection_reads_node_properties(
     items: Sequence[ReturnItem],
     order_by: Optional[OrderByClause],
