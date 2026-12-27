@@ -17,7 +17,10 @@ untested GPU implementation changes or claims. Existing code that also runs
 on GPUs does not by itself make a CPU-only fix a GPU implementation.
 
 Reviewers stop GPU implementation review when this evidence is absent. Supply
-the missing run or narrow the scope. Unsupported PRs may be closed and
+the missing run or narrow the scope. Try Colab or Kaggle below and share any
+setup problems in [#3165](https://github.com/graphistry/pygraphistry/issues/3165).
+Please reply within about a week, even if quotas block your run.
+Unsupported PRs may then be closed and
 reopened with evidence. Maintainers expand coverage across devices, workloads
 and versions after the author baseline. For an older submission explicitly
 invited without hardware, a maintainer who already reproduced the change on

@@ -13,7 +13,7 @@ description: |
 
 After security screening, classify the changed behavior before spending a review wave. For cuGraph, cuDF, CUDA or Polars GPU implementations, require the author’s [real device evidence](../../../docs/contributing/gfql-gpu-colab.md) on the affected revision. Verify that the operation ran, including a connected control for short circuits and strict GPU execution for fallback-prone paths. A green CPU job cannot substitute.
 
-Stop implementation review if evidence is missing. Give one concrete route to provide it or split out CPU work. Recommend closing unsupported implementations with a reproducible path to reopen. Respect repository authority for posts and closure. Preserve useful tests and credit. For an existing contribution solicited under older guidance, document a maintainer takeover only if actual hardware results and a bounded finish already exist. Keep independent maintainer validation.
+Stop implementation review if evidence is missing. Give one concrete route to provide it or split out CPU work. Ask the author to try the linked Colab or Kaggle workflow and share the command, device, versions and results in the PR. Invite hosted setup feedback in [#3165](https://github.com/graphistry/pygraphistry/issues/3165). Record the notice and allow about a week. Check for access problems or new evidence before recommending closure with a reproducible path to reopen. Respect repository authority for posts and closure. Preserve useful tests and credit. For an existing contribution solicited under older guidance, document a maintainer takeover only if actual hardware results and a bounded finish already exist. Keep independent maintainer validation.
 
 ## Conversion and execution controls
 
