@@ -74,3 +74,11 @@ def test_a_traced_call_given_the_keyword_returns_the_same_rows_and_spans(spans: 
     actual = call(query, engine="pandas", **kwargs)._nodes
     pd.testing.assert_frame_equal(actual, expected)
     assert spans == reference
+
+
+def test_a_traced_gfql_call_on_polars_frames_runs_without_any_keyword(spans: Spans) -> None:
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}), "id").edges(pl.DataFrame({"src": [0], "dst": [1]}), "src", "dst")
+    assert graph.gfql("MATCH (a) RETURN a.id AS x ORDER BY x")._nodes.rows() == [(0,), (1,)]
+    assert graph.gfql([n()])._nodes.height == 2
+    assert [name for name, _ in spans].count("gfql.run") >= 2
