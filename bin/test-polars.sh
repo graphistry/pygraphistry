@@ -262,6 +262,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass.py
     graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass_cases.py
     graphistry/tests/compute/gfql/test_polars_binding_open_node.py
+    graphistry/tests/compute/gfql/test_polars_binding_projection.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
     graphistry/tests/compute/gfql/test_searchany_float_categorical_2422.py

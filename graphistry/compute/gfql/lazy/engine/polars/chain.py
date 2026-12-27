@@ -1236,6 +1236,67 @@ def _try_native_row_op(
     return _native_out(None)
 
 
+def _binding_edge_columns(
+    graph: Plottable, ops: List[ASTObject], names: List[str], aliases: Set[str],
+) -> Optional[List[str]]:
+    """Return physical edge columns only for an explicit binding and simple property selection."""
+    from graphistry.compute.chain import _get_boundary_calls
+    from graphistry.compute.gfql.rows_skip_traversal import bindings_rows_call
+    from graphistry.compute.gfql.call.executor import _attached_policy
+    from graphistry.compute.gfql.identifiers import INTERNAL_COLUMN_PREFIX, is_walk_scratch_column
+
+    # Preserve internal column handling and avoid treating literal names as Polars selectors.
+    if any(
+        name.startswith(INTERNAL_COLUMN_PREFIX) or is_walk_scratch_column(name)
+        or name == "*" or (name.startswith("^") and name.endswith("$"))
+        for name in names
+    ):
+        return None
+    if _attached_policy():
+        return None
+
+    prefix, middle, suffix = _get_boundary_calls(ops)
+    row = bindings_rows_call(middle, suffix)
+    if prefix or row is None or not row.params.get("binding_ops") or len(suffix) < 2:
+        return None
+    if set(row.params) - {"binding_ops", "table", "attach_prop_columns"} or aliases.intersection(names):
+        return None
+    projection = suffix[1]
+    if not isinstance(projection, ASTCall) or projection.function != "select":
+        return None
+    if any(not isinstance(op, ASTCall) or op.function not in ("order_by", "limit") for op in suffix[2:]):
+        return None
+    if graph._source is None or graph._destination is None:
+        return None
+    keys = {graph._source, graph._destination}
+    if graph._edge is not None:
+        keys.add(graph._edge)
+    for step in middle:
+        if isinstance(step, ASTEdge):
+            keys.update(step.edge_match or {})
+    props = row.params.get("attach_prop_columns", {})
+    if not isinstance(props, dict):
+        return None
+    for alias in aliases:
+        cols = props.get(alias, [])
+        if not isinstance(cols, list) or not all(isinstance(key, str) for key in cols):
+            return None
+        keys.update(cols)
+    items = projection.params.get("items")
+    if not isinstance(items, list) or not items:
+        return None
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[1], str):
+            return None
+        parts = item[1].split(".")
+        if len(parts) != 2 or not all(part.isidentifier() for part in parts):
+            return None
+        if parts[0] in aliases:
+            keys.add(parts[1])
+    # An absent key may resolve through a label column on the original schema.
+    return [name for name in names if name in keys] if keys < set(names) else None
+
+
 def chain_polars(self: Plottable, ops: "Union[List[ASTObject], Chain]", start_nodes: Optional["DataFrameT"] = None,
                  segment: Optional["_ChainHookSegment"] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
@@ -1297,11 +1358,34 @@ def chain_polars(self: Plottable, ops: "Union[List[ASTObject], Chain]", start_no
             self._node,
         )
     if needs_edges and self._edges is not None and is_lazy(self._edges):
+        source = self._edges
+        columns = None
+        if segment is None and has_call and has_traversal and active_target() != ExecutionTarget.GPU:
+            columns = _binding_edge_columns(self, ops, source.collect_schema().names(), edge_aliases)
+        material = source.select(columns) if columns is not None else source
         self = self.edges(
-            collect(self._edges, site=CpuCollectSite.CHAIN, engine=collect_engine),
+            collect(material, site=CpuCollectSite.CHAIN, engine=collect_engine),
             self._source,
             self._destination,
         )
+        if columns is not None:
+            import polars as pl
+
+            answer = _chain_materialized(self, ops, start_nodes, segment)
+            # Binding rows expose an empty edge table with the original schema and alias markers.
+            if not isinstance(answer._edges, pl.DataFrame) or answer._edges.height:
+                raise AssertionError("projected binding rows must have an empty edge table")
+            restored = dict(source.collect_schema())
+            restored.update(answer._edges.schema)
+            answer._edges = pl.DataFrame(schema=restored)
+            return answer
+    return _chain_materialized(self, ops, start_nodes, segment)
+
+
+def _chain_materialized(
+    self: Plottable, ops: List[ASTObject], start_nodes: Optional["DataFrameT"], segment: Optional["_ChainHookSegment"],
+) -> Plottable:
+    from graphistry.compute.chain import _get_boundary_calls
 
     # Reject duplicate alias names (node/edge aliases scoped separately; mirrors the pandas
     # combine_steps E201 guard). A reused name like [n(name='a'), e(), n(name='a')] would
