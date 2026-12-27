@@ -2837,8 +2837,6 @@ class PlotterBase(Plottable):
         # pandas makes a table without columns from no rows at all
         if len(nodes) == 0:
             nodes = pd.DataFrame({self._node: []}, dtype='object')
-        if len(edges) == 0:
-            edges = pd.DataFrame({src: nodes[self._node].iloc[:0], dst: nodes[self._node].iloc[:0]})
 
         if node_clash and node_stash is not None:
             prop_name = _property_names([self._node], [str(c) for c in nodes.columns], [])[self._node]
@@ -2847,6 +2845,8 @@ class PlotterBase(Plottable):
                 restored_nodes[row_idx] = val
             nodes[self._node] = pd.Series(restored_nodes, index=nodes.index)
             nodes[prop_name] = pd.Series(node_stash, index=nodes.index)
+        if len(edges) == 0:
+            edges = pd.DataFrame({src: nodes[self._node].iloc[:0], dst: nodes[self._node].iloc[:0]})
         if edge_clash and src is not None and dst is not None:
             clash_cols = [c for c, stash in ((src, src_stash), (dst, dst_stash)) if stash is not None]
             renames = _property_names(clash_cols, [str(c) for c in edges.columns], [src, dst])

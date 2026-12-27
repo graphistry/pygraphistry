@@ -415,3 +415,22 @@ def test_from_networkx_without_edges_uses_the_bound_names():
     graph = graphistry.bind(source="from", destination="to", node="name").from_networkx(native)
     assert list(graph._edges.columns) == ["from", "to"]
     assert graph._nodes.to_dict("records") == [{"name": "a", "color": "red"}]
+
+
+@pytest.mark.parametrize("column", ["n", "id"])
+@pytest.mark.parametrize("ids, properties", [
+    ([1, 2], ["a", "b"]),
+    (["a", "b"], [1, 2]),
+    ([1, 2], [3, 4]),
+])
+def test_edgeless_endpoint_types_follow_restored_ids(column, ids, properties):
+    nx = pytest.importorskip("networkx")
+    graph = nx.MultiDiGraph()
+    for key, prop in zip(ids, properties):
+        graph.add_node(key, **{column: prop})
+    result = graphistry.bind(node=column).from_networkx(graph)
+    assert result._nodes[column].tolist() == ids
+    assert result._nodes[column + "_property"].tolist() == properties
+    assert result._edges.empty
+    for endpoint in (result._source, result._destination):
+        assert result._edges[endpoint].dtype == result._nodes[column].dtype
