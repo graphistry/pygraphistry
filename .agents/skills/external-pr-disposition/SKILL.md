@@ -152,7 +152,9 @@ review again. A partial review leaves the acceptance gates open.
 
 For example, adapt this to the actual evidence and use public links in the reply.
 
-> Thanks for the new parser tests. This is a first pass. The empty-input case
+> 🤖 **Automated first-pass review by Graphistry’s AI coding agent.**
+>
+> Thanks for the new parser tests. The empty-input case
 > still returns a row where the documented result is empty. Could you add the
 > reproducer above as a regression test and fix that case? We still need to
 > check the lazy path and measure larger inputs here. Please flag any cases
@@ -293,5 +295,7 @@ https://github.com/graphistry/pygraphistry/pull/<number>
   - *`tck-gfql` xfail flips & tests vs `pyg-bench` regression pins:* `tck-gfql` (`...`), `pyg-bench` (`...`)
 - **Follow-on issues:** `<concrete follow-on(s) to file, or none>`
 - **Proposed response text:**
-  > <complete, ready-to-post reply text>
+  > <verified attribution line>
+  >
+  > <complete, ready-to-post reply body>
 ```
