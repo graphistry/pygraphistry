@@ -2048,6 +2048,21 @@ def _defers_destination_check(
     )
 
 
+def _endpoint_ids(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
+    """The caller checked that the endpoint and ID dtypes match."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    if (
+        active_target() is ExecutionTarget.CPU
+        and len(ids) == 1
+        and ids.dtype in (pl.Int32, pl.Int64, pl.UInt32, pl.UInt64, pl.String)
+        and ids.null_count() == 0
+    ):
+        return expr == pl.lit(ids.item(), dtype=ids.dtype)
+    return is_in_ids(expr, ids)
+
+
 def _seed_first_restrict(
     edges_f: "pl.LazyFrame", state: "pl.LazyFrame", candidates: "pl.LazyFrame", from_col: str, node_count: int,
     edge_rows: int, has_other_prefilter: bool,
@@ -2066,7 +2081,7 @@ def _seed_first_restrict(
     seeds = _lazy_collect_cpu(state.select(WALK_CURRENT_COL).unique())
     if seeds.height >= node_count:
         return None
-    return edges_f.filter(is_in_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
+    return edges_f.filter(_endpoint_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
 
 
 def _destination_first_id_cap(edge_rows: int) -> int:
@@ -2091,7 +2106,7 @@ def _destination_first_restrict(
     ids = _lazy_collect_cpu(next_nodes.select(node_id).head(cap + 1))
     if ids.height > cap:
         return None
-    return oriented.filter(is_in_ids(pl.col(WALK_TO_COL), ids.get_column(node_id).unique()))
+    return oriented.filter(_endpoint_ids(pl.col(WALK_TO_COL), ids.get_column(node_id).unique()))
 
 
 def _orient_alias_edges(
