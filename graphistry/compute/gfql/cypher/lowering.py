@@ -2569,25 +2569,17 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
-    ranges = [
-        rel
-        for clause in query.matches
-        for pattern in clause.patterns
-        for rel in pattern
-        if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
-    ] if order_by is not None else []
-    bounded_unnamed = bool(ranges) and all(
-        rel.variable is None and rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
-    )
     from graphistry.compute.gfql.cypher import projection_planning as _projection
 
+    allow_edges, allow_shadowing = _projection._relationship_projection_flags(query, relationship_count, order_by)
     return _projection._projection_reads_node_properties(
         items, order_by,
         alias_targets=alias_targets,
         relationship_count=relationship_count,
+        allow_edge_properties=allow_edges,
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
-        allow_shadowed_order_by_aliases=bounded_unnamed,
+        allow_shadowed_order_by_aliases=allow_shadowing,
     )
 
 

@@ -337,6 +337,7 @@ class CypherQuery:
     use: Optional[UseClause] = None
     return_is_reentry_carry: bool = False
     is_reentry_suffix: bool = False
+    reentry_seed_only_distinct: bool = False
 
     @property
     def match(self) -> Optional[MatchClause]:

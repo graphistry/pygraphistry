@@ -11,7 +11,7 @@ engine agreement is not evidence. Fixture: nodes 1-5 (Ann/Bob/Cat/Dan/Eve,
 null age/city cases), edges 1->2, 1->3, 2->3, 3->4.
 """
 import math
-from typing import Optional
+from typing import List, Optional
 
 import pandas as pd
 import pytest
@@ -444,3 +444,86 @@ def test_cudf_bag_and_identity_parity():
     grouped = _run("MATCH (a)-->(b) RETURN a.id AS id, count(*) AS c", "cudf")
     got = sorted((int(r["id"]), int(r["c"])) for r in grouped.to_dict("records"))
     assert got == [(1, 2), (2, 1), (3, 1)]
+
+
+@pytest.mark.parametrize("engine", ENGINES + [pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("query, expected", [
+    ("MATCH (a)-[t]-(b) RETURN t.eid AS v", [9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14]),
+    ("MATCH (a)-[t]->(b) RETURN t.eid AS v", [9, 10, 11, 12, 13, 14]),
+    ("MATCH (s {k: 1})-[r]->(m) WITH m MATCH (m)-[t]->(d) RETURN t.eid AS v", [12, 13, 13]),
+    ("MATCH (s {k: 1})-[r]->(m) WITH m MATCH (m)-[r]->(d) RETURN r.eid + 1 AS v", [13, 14, 14]),
+    ("MATCH (s {k: 1})-[r]->(m) WITH DISTINCT m MATCH (m)-[t]->(d) RETURN t.eid AS v", [12, 13]),
+    ("MATCH (s {k: 1})-[r]->(m) WITH DISTINCT m, r.w AS w MATCH (m)-[t]->(d) RETURN t.eid AS v", [12, 13]),
+    ("MATCH (s {k: 1})-[r]->(m) WITH DISTINCT m, r.eid AS e MATCH (m)-[t]->(d) RETURN t.eid AS v", [12, 13, 13]),
+    ("MATCH (s {k: 1})-[r]->(m) WITH m ORDER BY m.rank LIMIT 2 MATCH (m)-[t]->(d) RETURN t.eid AS v", [13, 13]),
+    ("MATCH (s {k: 1})-[*0..1]->(m) WITH DISTINCT m MATCH (m)-[t]->(d) RETURN t.eid AS v", [9, 10, 11, 12, 13]),
+])
+def test_relationship_binding_bags(engine: str, query: str, expected: List[int]) -> None:
+    # Node 3 occurs twice in the prefix. The two incoming edges have equal weights.
+    nodes = pd.DataFrame({"id": range(7), "k": [1, 1, 0, 0, 0, 0, 0], "rank": [0, 0, 10, 2, 0, 0, 0]})
+    edges = pd.DataFrame({
+        "s": [0, 0, 1, 2, 3, 6], "d": [2, 3, 3, 4, 5, 6],
+        "eid": [9, 10, 11, 12, 13, 14], "w": [1, 1, 1, 2, 3, 4],
+    })
+    if engine == "pandas":
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    else:
+        ns, es = pl.from_pandas(nodes), pl.from_pandas(edges)
+        lazy = engine == "polars-lazy"
+        graph = graphistry.nodes(ns.lazy() if lazy else ns, "id").edges(
+            es.lazy() if lazy else es, "s", "d", edge="eid"
+        )
+    result = graph.gfql(query + " ORDER BY v", engine="pandas" if engine == "pandas" else "polars")._nodes
+    if engine != "pandas" and isinstance(result, pl.LazyFrame):
+        result = result.collect()
+    assert result["v"].to_list() == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("alias", ["t", "a"])
+def test_undirected_projection_order_alias(engine: str, alias: str) -> None:
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 2], "eid": [4, 3, 5]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    query = f"MATCH (a)-[t]-(b) RETURN t.eid AS {alias} ORDER BY {alias}"
+    assert graph.gfql(query, engine=engine)._nodes[alias].to_list() == [3, 3, 4, 4, 5]
+
+
+@pytest.mark.parametrize("pattern", ["[p*1..2]->(x)-[*1..2]", "[*1..2]->(x)-[p*1..2]", "[*1..4]"])
+def test_distinct_range_prefix_keeps_endpoint_route(pattern: str) -> None:
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.cypher.lowering import CompiledCypherQuery, compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+
+    query = f"MATCH (s {{id: 0}})-{pattern}->(m) WITH DISTINCT m MATCH (m)-[t]->(d) RETURN t.eid AS v"
+    compiled = compile_cypher_query(parse_cypher(query))
+    assert isinstance(compiled, CompiledCypherQuery)
+    prefix = compiled.start_nodes_query
+    assert prefix is not None
+    steps = [op for op in prefix.chain.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert [step.params for step in steps] == [{"table": "nodes", "source": "m"}]
+    nodes = pd.DataFrame({"id": range(6)})
+    edges = pd.DataFrame({"s": [0, 0, 1, 1, 2, 3, 4], "d": [1, 1, 2, 2, 3, 4, 5], "eid": range(7)})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    expected = [2, 3, 4, 5, 6] if pattern == "[*1..4]" else [4, 5, 6]
+    assert sorted(graph.gfql(query, engine="pandas")._nodes["v"].to_list()) == expected
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize(
+    "src,dst",
+    [([1], [0]), ([0], [0]), ([0], [1]), ([0, 1], [1, 0]), ([1, 1, 0], [0, 0, 0])],
+)
+def test_undirected_zero_one_carried_rows(lazy: bool, src: List[int], dst: List[int]) -> None:
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": [0, 1]})
+    edges = pl.DataFrame({"s": src, "d": dst, "eid": list(range(len(src)))})
+    graph = graphistry.nodes(nodes.lazy() if lazy else nodes, "id").edges(
+        edges.lazy() if lazy else edges, "s", "d", edge="eid"
+    )
+    query = "MATCH (s {id:0})-[*0..1]-(m) WITH DISTINCT m MATCH (m)-[t]->(d) RETURN t.eid AS v"
+    result = graph.gfql(query, engine="polars")._nodes
+    if isinstance(result, pl.LazyFrame):
+        result = result.collect()
+    # Every source is the seed or its neighbor. Each outgoing edge contributes once.
+    assert sorted(result["v"].to_list()) == list(range(len(src)))

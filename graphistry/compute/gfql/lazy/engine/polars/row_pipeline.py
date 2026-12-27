@@ -3204,11 +3204,11 @@ def _binding_rows_polars_outcome(
     silent drop (rows the caller filtered out coming back is the worst class).
 
     Covers fixed-length hops, bounded variable-length (directed ``-[*i..k]->`` and
-    undirected ``-[*1..k]-``), unbounded DIRECTED fixed point (``-[*]->`` /
+    undirected ``-[*1..k]-`` or a single ``-[*0..1]-`` segment), unbounded DIRECTED fixed point (``-[*]->`` /
     ``-[*0..]->``), and the node-only cartesian mode.
 
     Returns None to DECLINE (caller raises the honest NIE) for anything outside
-    that subset: undirected variable-length outside ``min_hops == 1`` (including
+    that subset: other undirected variable-length windows (including
     undirected unbounded), aliased variable-length relationships, unbounded
     segments without ``to_fixed_point``, shortestPath scalar bindings, node
     ``query=`` / edge query or endpoint-match params, hop labels, HAS_-label
@@ -3396,7 +3396,9 @@ def _binding_rows_polars_outcome(
                     _resolved_min = op.min_hops if op.min_hops is not None else (
                         op.hops if op.hops is not None else 1
                     )
-                    if _resolved_min != 1:
+                    if _resolved_min != 1 and not (
+                        _resolved_min == 0 and _resolved_max == 1 and len(ops) == 3
+                    ):
                         return _BINDING_ROWS_DECLINED
             # Residual decline: pandas' `max_reached_hop` is a dedup-by-node eccentricity, not a
             # longest-trail length, so a DIRECTED min_hops window under-reports on the pandas lane.
