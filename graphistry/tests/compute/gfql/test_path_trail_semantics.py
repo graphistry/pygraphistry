@@ -439,15 +439,38 @@ def test_varlen_order_by_shadowing_alias_parallel_and_cycles(engine, fixture, st
 
 
 @pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
-@pytest.mark.parametrize(
-    "query, col",
-    [
-        ("MATCH (x {id: 0})-[r*1..2 {w: 1}]->(y) RETURN y.id AS y ORDER BY y", "y"),
-        ("MATCH (x {id: 0})-[r:KNOWS*1..2]->(y) RETURN y.id AS y ORDER BY y", "y"),
-    ],
-)
-def test_varlen_named_range_with_edge_filter_preserves_support(engine, query, col):
+@pytest.mark.parametrize("pattern", ["*1..2 {w: 1}", ":KNOWS*1..2"])
+@pytest.mark.parametrize("distinct, limit, expected", [
+    ("", "", [1, 1, 2, 2]),
+    ("", " LIMIT 2", [1, 1]),
+    ("DISTINCT ", "", [1, 2]),
+])
+def test_bounded_shadowing_filtered_trails(engine, pattern, distinct, limit, expected):
     nodes = pd.DataFrame({"id": [0, 1, 2]})
-    edges = pd.DataFrame({"s": [0, 0, 1], "d": [1, 1, 2], "type": ["KNOWS", "KNOWS", "KNOWS"], "w": [1, 1, 1]})
-    df = _run_varlen_graph(nodes, edges, query, engine)
-    assert df[col].tolist() == [1, 2]
+    edges = pd.DataFrame({
+        "s": [0, 0, 1, 0], "d": [1, 1, 2, 2],
+        "type": ["KNOWS", "KNOWS", "KNOWS", "OTHER"], "w": [1, 1, 1, 0],
+    })
+    query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN {distinct}y.id AS y ORDER BY y{limit}"
+    assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-lazy"])
+@polars_only
+def test_unbounded_distinct_keeps_endpoint_route(engine):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 0, 1, 1, 2], "d": [1, 1, 1, 2, 0]})
+    query = "MATCH (x {id: 0})-[*]->(y) RETURN DISTINCT y.id AS y ORDER BY y"
+    assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [0, 1, 2]
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("pattern", ["r*1..2 {w: 1}", "r:KNOWS*1..2"])
+def test_named_range_filter_keeps_endpoint_support(engine, pattern):
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame({
+        "s": [0, 1, 0], "d": [1, 2, 3],
+        "type": ["KNOWS", "KNOWS", "OTHER"], "w": [1, 1, 0],
+    })
+    query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN y.id AS y ORDER BY y"
+    assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [1, 2]
