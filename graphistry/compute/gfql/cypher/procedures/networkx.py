@@ -285,7 +285,7 @@ def _networkx_hits_scores(
     return hubs, authorities
 
 
-def _invalid_pagerank_weight(compiled_call: CompiledCypherProcedureCall, weight: Any, exc: ValueError) -> GFQLValidationError:
+def _invalid_pagerank_weight(compiled_call: CompiledCypherProcedureCall, weight: Optional[str], exc: ValueError) -> GFQLValidationError:
     return GFQLValidationError(
         ErrorCode.E108,
         f"{compiled_call.procedure}: {exc}",
@@ -310,7 +310,7 @@ def _networkx_graph(
     compiled_call: CompiledCypherProcedureCall,
     *,
     directed: bool,
-    params: Mapping[str, Any],
+    weight: Optional[str] = None,
 ) -> Tuple[Plottable, Any]:
     graph_with_nodes = materialized_graph(base_graph)
     if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover
@@ -330,7 +330,6 @@ def _networkx_graph(
     edges_df = graph_with_nodes._edges
     source, destination = graph_with_nodes._source, graph_with_nodes._destination
     is_pagerank = compiled_call.algorithm == "pagerank"
-    weight = params.get("weight") if is_pagerank else None
     try:
         edge_columns = tuple(pagerank_edge_columns(edges_df, source, destination, weight))
     except ValueError as exc:
@@ -398,7 +397,8 @@ def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple
 
 def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
-    graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed, params=params)
+    weight = params.get("weight") if compiled_call.algorithm == "pagerank" else None
+    graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed, weight=weight)
     if graph_with_nodes._node is None:  # pragma: no cover - _networkx_graph checks the node binding
         raise RuntimeError("graphistry.nx.* CALL: node id binding missing")
     nodes_pdf = as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
@@ -416,7 +416,7 @@ def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProce
 
 def networkx_edge_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
-    graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed, params=params)
+    graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
     if graph_with_nodes._source is None or graph_with_nodes._destination is None:  # pragma: no cover
         raise RuntimeError("graphistry.nx.* CALL: edge source or destination binding missing")
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
@@ -523,6 +523,6 @@ def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCy
         )
 
     directed, params = _networkx_common_inputs(compiled_call)
-    _, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed, params=params)
+    _, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
     projected_graph = _networkx_algorithm_result(compiled_call, graph_nx, params)
     return _merge_networkx_projected_graph(base_graph, projected_graph)

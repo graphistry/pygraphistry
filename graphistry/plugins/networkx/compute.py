@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import ModuleType
 from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, cast
 
 import numpy as np
@@ -9,7 +10,9 @@ from graphistry.Engine import is_polars_df, safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
 from graphistry.compute.typing import DataFrameT, SeriesT
-from graphistry.plugins.networkx.pagerank import networkx_pagerank_graph, networkx_pagerank_scores, pagerank_edge_columns
+from graphistry.plugins.networkx.pagerank import (
+    NetworkXGraph, networkx_pagerank_graph, networkx_pagerank_scores, pagerank_edge_columns
+)
 from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 
@@ -200,8 +203,8 @@ def _as_pandas_frame(df: Any, columns: Sequence[str]) -> pd.DataFrame:
 
 
 def _networkx_graph(
-    base_graph: Plottable, nx: Any, *, alg: str, params: Mapping[str, Any], directed: bool, G: Optional[Any]
-) -> Tuple[Plottable, Any]:
+    base_graph: Plottable, nx: ModuleType, *, alg: str, weight: Optional[str], directed: bool, G: Optional[NetworkXGraph]
+) -> Tuple[Plottable, NetworkXGraph]:
     graph_with_nodes = _materialized_graph(base_graph)
     if G is not None:
         return graph_with_nodes, G
@@ -214,7 +217,6 @@ def _networkx_graph(
     nodes_pdf = _as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
     source, destination = graph_with_nodes._source, graph_with_nodes._destination
     edges_df = getattr(graph_with_nodes, "_edges", None)
-    weight = params.get("weight") if alg == "pagerank" else None
     edge_columns = pagerank_edge_columns(edges_df, source, destination, weight)
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else _as_pandas_frame(edges_df, edge_columns)
 
@@ -496,7 +498,8 @@ def compute_networkx(
         # validate the materialized edges that are scored and written back, read once
         graph = _materialized_graph(self)
         _reject_missing_endpoint_ids(graph, alg)
-    graph_with_nodes, graph_nx = _networkx_graph(graph, nx, alg=alg, params=params_dict, directed=directed, G=G)
+    weight = params_dict.get("weight") if alg == "pagerank" else None
+    graph_with_nodes, graph_nx = _networkx_graph(graph, nx, alg=alg, weight=weight, directed=directed, G=G)
     value_columns = _normalized_value_columns(alg, out_col)
     if result_kind != "graph":
         error = structural_output_error(graph_with_nodes, result_kind, value_columns)
