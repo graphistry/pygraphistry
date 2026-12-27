@@ -520,3 +520,34 @@ def test_unbounded_binding_rows_pass_edge_identity_to_next_segment(lazy, count):
     if isinstance(rows, pl.LazyFrame):
         rows = rows.collect()
     assert rows["d"].to_list() == [0] * (count * (count - 1))
+
+
+@pytest.mark.parametrize("first_unbounded", [False, True])
+def test_unbounded_binding_rows_share_lazy_edge_positions(first_unbounded):
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+
+    # An unordered source may return the same graph in different orders across scans.
+    scans = 0
+
+    def reorder(frame):
+        nonlocal scans
+        scans += 1
+        return frame.reverse() if scans == 1 else frame
+
+    edges = pl.DataFrame({"s": [0, 2], "t": [1, 1]}).lazy().map_batches(
+        reorder, projection_pushdown=False, predicate_pushdown=False
+    )
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2]}).lazy(), "id").edges(edges, "s", "t")
+    ops = [
+        graphistry.n({"id": 0}, name="a"),
+        graphistry.e_forward(to_fixed_point=first_unbounded),
+        graphistry.n(name="b"),
+        graphistry.e_reverse(to_fixed_point=not first_unbounded),
+        graphistry.n(name="d"),
+    ]
+    result = binding_rows_polars(graph, [op.to_json() for op in ops])
+    assert result is not None
+    rows = result._nodes
+    if isinstance(rows, pl.LazyFrame):
+        rows = rows.collect()
+    assert rows["d"].to_list() == [2]

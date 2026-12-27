@@ -3484,6 +3484,14 @@ def _binding_rows_polars_outcome(
         # _gfql_connected_bindings_state's edge-identity column).
         _ident_col = generate_safe_column_name_from(ROW_EDGE_IDENTITY_BASE, _edge_schema.names())
         edges_lf = edges_lf.with_row_index(_ident_col)
+        # Keep positional IDs consistent across joins when a lazy source changes scan order.
+        shared_lazy_ids = isinstance(edges, pl.LazyFrame) and any(
+            left.relationship_scope == right.relationship_scope and (left.to_fixed_point or right.to_fixed_point)
+            for left, right in zip(ops[1::2], ops[3::2])
+            if isinstance(left, ASTEdge) and isinstance(right, ASTEdge)
+        )
+        if shared_lazy_ids:
+            edges_lf = edges_lf.cache()
         trail_cols_pl: List[str] = []
         previous_relationship_scope = 0
         first_op = ops[0]
@@ -3803,9 +3811,10 @@ def _binding_rows_polars_outcome(
                     # fully lazy — it collects one frontier per hop.
                     pair_cols = [WALK_FROM_COL, WALK_TO_COL]
                     next_edge = ops[edge_idx + 2] if edge_idx + 2 < len(ops) else None
-                    if trail_cols_pl or (
+                    carry_trail = (
                         isinstance(next_edge, ASTEdge) and next_edge.relationship_scope == relationship_scope
-                    ):
+                    )
+                    if trail_cols_pl or carry_trail:
                         pair_cols.append(_ident_col)
                     state, _fp_trail_cols = _directed_fixed_point_binding_rows_polars(
                         state,
@@ -3814,6 +3823,8 @@ def _binding_rows_polars_outcome(
                         min_hops=min_hops,
                         trail_cols_in=trail_cols_pl,
                         ident_col=_ident_col,
+                        carry_trail=carry_trail,
+                        shared_lazy_ids=shared_lazy_ids,
                     )
                     trail_cols_pl = trail_cols_pl + _fp_trail_cols
                 elif sem.is_undirected:
