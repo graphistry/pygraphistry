@@ -108,8 +108,8 @@ def compute_graphblas(
     out_col: Optional[str] = None,
     directed: Optional[bool] = None,
     damping: float = 0.85,
-    max_iter: int = 100,
-    tol: float = 1e-6,
+    max_iter: Optional[int] = None,
+    tol: Optional[float] = None,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
     params: Optional[Mapping[str, object]] = None,
 ) -> Plottable:
@@ -125,14 +125,16 @@ def compute_graphblas(
     """
     if alg not in compute_algs:
         raise ValueError(f"Unsupported GraphBLAS algorithm {alg!r}.")
+    # None means omitted, so that a given keyword also reaches algorithms that read the option from params
+    given = {name: value for name, value in (("max_iter", max_iter), ("tol", tol)) if value is not None}
     (
         algorithm_route,
         directed,
         weights,
         algorithm_params,
         damping,
-        max_iter,
-        tol,
+        iterations,
+        tolerance,
     ) = validate_graphblas_call_spec(
         GRAPHBLAS_ALGORITHM_SPECS[alg],
         params=params,
@@ -140,10 +142,12 @@ def compute_graphblas(
         out_col=out_col,
         weights=weights,
         damping=damping,
-        max_iter=max_iter,
-        tol=tol,
+        max_iter=100 if max_iter is None else max_iter,
+        tol=1e-6 if tol is None else tol,
     )
     if algorithm_route:
+        if alg in {"eigenvector_centrality", "katz_centrality", "hits", "personalized_pagerank"}:
+            algorithm_params = {**given, **algorithm_params}
         result = run_graphblas_algorithm(
             self,
             alg,
@@ -183,7 +187,7 @@ def compute_graphblas(
     output = resolve_output_column(out_col, alg)
     guard_output_columns(data.graph, output, context=f"GraphBLAS {alg}")
     values = (
-        _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed)
+        _pagerank(adjacency, float(damping), iterations, float(tolerance), directed=directed)
         if alg == "pagerank"
         else _triangle_counts(adjacency)
     )

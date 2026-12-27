@@ -735,8 +735,8 @@ class Plottable(Protocol):
 
     def compute_scipy(
         self, alg: str = 'pagerank', out_col: Optional[str] = None,
-        directed: bool = True, damping: float = 0.85, max_iter: int = 100,
-        tol: float = 1e-6,
+        directed: bool = True, damping: float = 0.85, max_iter: Optional[int] = None,
+        tol: Optional[float] = None,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
         params: Optional[Mapping[str, object]] = None
     ) -> 'Plottable':
@@ -750,7 +750,7 @@ class Plottable(Protocol):
 
     def compute_graphblas(
         self, alg: str, out_col: Optional[str] = None, directed: Optional[bool] = None,
-        damping: float = 0.85, max_iter: int = 100, tol: float = 1e-6,
+        damping: float = 0.85, max_iter: Optional[int] = None, tol: Optional[float] = None,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
         params: Optional[Mapping[str, object]] = None
     ) -> 'Plottable':
@@ -765,7 +765,7 @@ class Plottable(Protocol):
     def compute_networkit(
         self, alg: str, out_col: Optional[str] = None, directed: Optional[bool] = None,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', 'GraphSeries']] = None,
-        damping: float = 0.85, tol: float = 1e-9,
+        damping: float = 0.85, tol: Optional[float] = None,
         max_iter: Optional[int] = None, k: Optional[int] = None,
         normalized: bool = False,
         params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], 'NDArray[np.float64]', 'GraphSeries']]] = None

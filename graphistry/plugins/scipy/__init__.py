@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Optional, Sequence, Union
+from typing import Dict, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -93,14 +93,21 @@ def compute_scipy(
     out_col: Optional[str] = None,
     directed: bool = True,
     damping: float = 0.85,
-    max_iter: int = 100,
-    tol: float = 1e-6,
+    max_iter: Optional[int] = None,
+    tol: Optional[float] = None,
     weights: WeightInput = None,
     params: Optional[Mapping[str, object]] = None,
 ) -> Plottable:
     """Compute a SciPy sparse graph algorithm and return its graph result."""
     if alg not in compute_algs:
         raise ValueError(f"unsupported SciPy algorithm {alg!r}; choose one of {compute_algs!r}.")
+    # None means omitted, so that a given keyword also reaches algorithms that read the option from params
+    if alg in {"eigenvector_centrality", "katz_centrality"}:
+        given: Dict[str, object] = {name: value for name, value in (("max_iter", max_iter), ("tol", tol)) if value is not None}
+        if given:
+            params = {**given, **(params or {})}
+    max_iter = 100 if max_iter is None else max_iter
+    tol = 1e-6 if tol is None else tol
     if alg in {"breadth_first_order", "breadth_first_tree", "depth_first_order", "depth_first_tree", "reverse_cuthill_mckee"}:
         return run_traversal(self, alg, out_col, directed, weights, params, _OUTPUT_COLUMNS)
     if alg == "minimum_spanning_tree":
