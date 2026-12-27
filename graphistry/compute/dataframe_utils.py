@@ -1,10 +1,17 @@
 import sys
 from types import ModuleType
-from typing import Any, Optional, Sequence, cast
+from typing import Any, Optional, Protocol, Sequence, cast, runtime_checkable
 
 import pandas as pd
 
 from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
+
+
+@runtime_checkable
+class _CuDFTypes(Protocol):
+    DataFrame: type
+    Series: type
+    Index: type
 
 
 def loaded_cudf() -> Optional[ModuleType]:
@@ -13,8 +20,10 @@ def loaded_cudf() -> Optional[ModuleType]:
     if module is None:
         return None
     try:
+        if not isinstance(module, _CuDFTypes):
+            return None
         classes = (module.DataFrame, module.Series, module.Index)
-    except (AttributeError, ImportError, OSError, RuntimeError):
+    except (ImportError, OSError, RuntimeError):
         return None
     return module if all(isinstance(cls, type) for cls in classes) else None
 
