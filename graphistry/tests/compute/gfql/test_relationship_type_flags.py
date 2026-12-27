@@ -3,12 +3,12 @@ import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.Plottable import Plottable
+from graphistry.plotter import Plotter
 from graphistry.compute.exceptions import GFQLSchemaError, GFQLValidationError
 from graphistry.compute.gfql_validate import gfql_validate
 
 
-def _graph(mode: str, mixed: bool = False) -> Plottable:
+def _graph(mode: str, mixed: bool = False) -> Plotter:
     nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5, 6]})
     edges = pd.DataFrame({
         "s": [1] * 5, "d": [2, 3, 4, 5, 6],
@@ -19,12 +19,16 @@ def _graph(mode: str, mixed: bool = False) -> Plottable:
     if mixed:
         edges["type"] = ["Q", "Q", "Q", "S", "R"]
     if mode == "pandas":
-        return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        assert isinstance(graph, Plotter)
+        return graph
     pl = pytest.importorskip("polars")
     n, e = pl.from_pandas(nodes), pl.from_pandas(edges)
-    return graphistry.nodes(n.lazy() if mode == "lazy" else n, "id").edges(
+    graph = graphistry.nodes(n.lazy() if mode == "lazy" else n, "id").edges(
         e.lazy() if mode == "lazy" else e, "s", "d"
     )
+    assert isinstance(graph, Plotter)
+    return graph
 
 
 @pytest.mark.parametrize("mode", ["pandas", "polars", "lazy"])
