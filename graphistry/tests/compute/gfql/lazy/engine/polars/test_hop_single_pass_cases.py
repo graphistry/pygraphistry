@@ -143,14 +143,12 @@ def test_endpoint_match_keeps_the_general_plan(match, edges, monkeypatch):
     assert out._edges.rows() == edges
 
 
+@pytest.mark.route_engaged(ROUTE)
 @pytest.mark.parametrize("direction, seed", [("forward", 0), ("reverse", 1), ("undirected", 0)])
-def test_min_hops_zero_keeps_the_general_plan(direction, seed, monkeypatch):
-    """The general plan keeps the start node of a range from 0. The single pass returns only the other end."""
+def test_range_from_zero_keeps_the_start_node(direction, seed, monkeypatch):
     graph = _graph([0, 1, 90, 91], [(0, 1)] + PAD, kind=["x", "y", "z", "z"])
-    out, steps = _steps(graph, _seeds([seed]), monkeypatch, return_as_wave_front=True, direction=direction, min_hops=0)
-    assert _single_pass(steps) == []
-    kinds = {0: "x", 1: "y", seed: None}
-    assert sorted(out._nodes.rows()) == sorted(kinds.items())
+    out = _wave(graph, _seeds([seed]), monkeypatch, direction=direction, min_hops=0)
+    assert sorted(out._nodes.rows()) == sorted({0: "x", 1: "y", seed: None}.items())
 
 
 @pytest.mark.route_engaged(ROUTE)

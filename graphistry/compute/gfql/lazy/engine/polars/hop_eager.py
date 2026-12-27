@@ -172,6 +172,7 @@ def _single_pass_sample_is_wide(keys: "pl.Series", ids: "pl.Series", *more_keys:
 def _single_hop_checking_matched_nodes(
     g: Plottable, edges_idx: "pl.DataFrame", seeds: "pl.DataFrame", all_nodes: "pl.DataFrame",
     direction: Direction, node_dtype: "pl.DataType", synth_eid: Optional[str], return_as_wave_front: bool,
+    stub_unreached_ends: bool,
 ) -> Optional[Plottable]:
     """One bounded seeded hop that reads the node table once: filter edges by the seeds, fetch the nodes those
     edges name, drop edges with an end that was not found. None where the general plan should run."""
@@ -240,6 +241,11 @@ def _single_hop_checking_matched_nodes(
             ends_found.append(kept.filter(from_dst).get_column(src))
     needed = pl.concat([end.cast(node_dtype) for end in ends_found]).unique()
     out_nodes = found.filter(is_in_ids(pl.col(node_col), needed))
+    if stub_unreached_ends:
+        kept_ends = pl.concat([kept.get_column(end).cast(node_dtype) for end in (src, dst)])
+        unreached = is_in_ids(pl.col(node_col), kept_ends) & ~is_in_ids(pl.col(node_col), needed)
+        stubs = _null_attribute_stubs(found.filter(unreached).select(node_col), all_nodes, node_col)
+        out_nodes = pl.concat([out_nodes, stubs], how="vertical_relaxed")
     if synth_eid is not None:
         kept = kept.drop(synth_eid)
     return g.nodes(_dedup_output_node_rows(out_nodes, kept, node_col), node_col).edges(kept, src, dst)
@@ -389,19 +395,17 @@ def hop_polars(
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
             edges_idx, src, dst, node_dtype, resolvable_ids)
 
-    # Match pandas (hop() in graphistry/compute/hop.py): in wavefront mode with caller seeds,
-    # min_hops >= 1 strips unreached seeds, whereas min_hops == 0 keeps retained-edge
-    # start-node endpoints as null-attribute ID-only stubs (full attrs for reached nodes only).
+    # As in pandas, a range from 0 keeps seeds that have a retained edge; unreached ones get null attributes.
     has_wavefront_seeds = return_as_wave_front and nodes is not None
     strip_wavefront_seeds = has_wavefront_seeds and _resolved_min_hops >= 1
     zero_min_wavefront = has_wavefront_seeds and _resolved_min_hops == 0
 
-    if (serves_single_bounded_hop and nodes is not None and has_nodes and not zero_min_wavefront
+    if (serves_single_bounded_hop and nodes is not None and has_nodes
             and _single_pass_can_pay(all_nodes.height)
             and source_node_match is None and destination_node_match is None and target_wave_front is None):
         narrow = _single_hop_checking_matched_nodes(
             g, edges_idx, nodes, all_nodes, checked_direction, node_dtype, EID if synth_eid else None,
-            return_as_wave_front)
+            return_as_wave_front, zero_min_wavefront)
         if narrow is not None:
             return narrow
 
