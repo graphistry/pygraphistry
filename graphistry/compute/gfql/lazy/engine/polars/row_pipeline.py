@@ -1831,8 +1831,8 @@ def _finish_binding_rows_polars(
                 except pl.exceptions.SchemaError:  # the per-op path must raise or answer, not be declined away
                     fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
                 except NotImplementedError as error:
-                    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
-                    if active_target() != ExecutionTarget.GPU or error.__cause__ is not None:
+                    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, is_wrapped_failure
+                    if active_target() != ExecutionTarget.GPU or is_wrapped_failure(error):
                         raise
                     fusion = RowFinishFusion(applied=False, reason="the engine declined the fused plan")
         if out_df is None:

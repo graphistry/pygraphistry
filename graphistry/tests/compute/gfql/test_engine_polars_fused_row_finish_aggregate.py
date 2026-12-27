@@ -666,29 +666,34 @@ def test_endpoints_only_count_fuses_only_with_a_key_column():
 
 @pytest.mark.route_engaged(ROUTE)
 @pytest.mark.parametrize("failure", [MemoryError("allocation failed"), RuntimeError("device failure")])
-def test_fused_gpu_collect_does_not_retry_a_wrapped_failure(monkeypatch, failure):
+@pytest.mark.parametrize("kind", ["translated", "explicit", "implicit", "suppressed"])
+def test_fused_gpu_collect_does_not_retry_a_wrapped_failure(monkeypatch, failure, kind):
     from graphistry.compute.gfql import lazy
 
     original = lazy.collect
-    target = lazy.active_target
     attempts = []
 
     def fail_once(plan, *args, **kwargs):
         if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH:
             attempts.append(plan)
             if len(attempts) == 1:
-                def gpu_once():
-                    monkeypatch.setattr(lazy, "active_target", target)
-                    return lazy.ExecutionTarget.GPU
-
-                monkeypatch.setattr(lazy, "active_target", gpu_once)
-                raise lazy._gpu_raise(failure) from failure
+                monkeypatch.setattr(lazy, "active_target", lambda: lazy.ExecutionTarget.GPU)
+                if kind == "translated":
+                    raise lazy._gpu_raise(failure) from failure
+                try:
+                    raise failure
+                except Exception as exc:
+                    if kind == "explicit":
+                        raise NotImplementedError("wrapped") from exc
+                    if kind == "suppressed":
+                        raise NotImplementedError("wrapped") from None
+                    raise NotImplementedError("wrapped")  # noqa: B904
         return original(plan, *args, **kwargs)
 
     monkeypatch.setattr(lazy, "collect", fail_once)
     with pytest.raises(NotImplementedError) as err:
         _rows_for("polars", Q1)
-    assert err.value.__cause__ is failure
+    assert (err.value.__cause__ or err.value.__context__) is failure
     assert len(attempts) == 1
 
 
@@ -697,7 +702,11 @@ def test_fused_gpu_collect_does_not_retry_a_wrapped_failure(monkeypatch, failure
 @pytest.mark.parametrize("query", [Q_DESC, Q_TWO_KEY_DESC, Q_REORDER, Q_COUNTCOL])
 def test_gpu_fused_result_preserves_order_and_schema(query):
     graph = _graph_for("polars-gpu")
-    actual = graph.gfql(query, engine="polars-gpu")._nodes
+    from graphistry.compute.gfql.index.api import index_trace
+
+    with index_trace() as steps:
+        actual = graph.gfql(query, engine="polars-gpu")._nodes
+    assert any(step.get("seam") == SEAM and step.get("served") for step in steps)
     with routes_off([ROUTE]):
         expected = graph.gfql(query, engine="polars-gpu")._nodes
     assert actual.columns == expected.columns
