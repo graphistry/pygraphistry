@@ -1243,9 +1243,14 @@ def _binding_edge_columns(
     from graphistry.compute.chain import _get_boundary_calls
     from graphistry.compute.gfql.rows_skip_traversal import bindings_rows_call
     from graphistry.compute.gfql.call.executor import _attached_policy
+    from graphistry.compute.gfql.identifiers import INTERNAL_COLUMN_PREFIX, is_walk_scratch_column
 
     # Preserve internal column handling and avoid treating literal names as Polars selectors.
-    if any(name.startswith("__gfql_") or name == "*" or (name.startswith("^") and name.endswith("$")) for name in names):
+    if any(
+        name.startswith(INTERNAL_COLUMN_PREFIX) or is_walk_scratch_column(name)
+        or name == "*" or (name.startswith("^") and name.endswith("$"))
+        for name in names
+    ):
         return None
     if _attached_policy():
         return None

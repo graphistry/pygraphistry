@@ -90,3 +90,21 @@ def test_special_names_keep_canonical_schema(observed_graph, name):
         expected = [col for col in source.columns if not col.startswith("__gfql_shadow_restore__")]
         assert result._edges.columns == expected
     assert scans == [source.columns]
+
+
+@pytest.mark.parametrize("name", ["__from__", "__to__", "__current__"])
+def test_named_binding_preserves_walk_column_handling(observed_graph, name):
+    from graphistry.compute.exceptions import GFQLTypeError
+
+    graph, edges, scans = observed_graph
+    source = edges.rename({"unused": name})
+    bound = graph.edges(source.lazy(), "s", "d")
+    query = "MATCH (a {id:0})-[r:X]->()-[:X*]->(d) RETURN r.w AS x ORDER BY x"
+    if name == "__current__":
+        result = bound.gfql(query, engine="polars")
+        assert result._nodes.rows() == [(5,), (6,)]
+        assert result._edges.columns == [*source.columns, "r"]
+    else:
+        with pytest.raises(GFQLTypeError, match=name):
+            bound.gfql(query, engine="polars")
+    assert scans == [source.columns]
