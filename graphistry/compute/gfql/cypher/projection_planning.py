@@ -142,6 +142,19 @@ def _has_unbounded_varlen_match(query: CypherQuery) -> bool:
     )
 
 
+def _has_bounded_varlen_match(query: CypherQuery) -> bool:
+    ranges = [
+        rel
+        for clause in query.matches
+        for pattern in clause.patterns
+        for rel in pattern
+        if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
+    ]
+    return bool(ranges) and all(
+        rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
+    )
+
+
 def _split_qualified_name(expr: str, *, line: int, column: int) -> Tuple[str, Optional[str]]:
     parts = expr.split(".")
     if len(parts) <= 2:

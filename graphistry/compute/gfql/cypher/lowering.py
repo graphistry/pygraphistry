@@ -2570,16 +2570,6 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
-    ranges = [
-        rel
-        for clause in query.matches
-        for pattern in clause.patterns
-        for rel in pattern
-        if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
-    ] if order_by is not None else []
-    bounded_varlen = bool(ranges) and all(
-        rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
-    )
     from graphistry.compute.gfql.cypher import projection_planning as _projection
 
     if distinct and _projection._has_unbounded_varlen_match(query):
@@ -2591,7 +2581,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         relationship_count=relationship_count,
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
-        allow_shadowed_order_by_aliases=bounded_varlen,
+        allow_shadowed_order_by_aliases=order_by is not None and _projection._has_bounded_varlen_match(query),
     )
 
 
@@ -7316,17 +7306,10 @@ def _lower_general_row_projection(
     if active_match_alias is None:
         row_steps: List[ASTObject] = [rows(table="nodes")]
     elif binding_row_aliases:
-        row_steps = [
-            binding_rows(
-                lowered,
-                query,
-                alias_targets,
-                params,
-                attach_prop_aliases=_binding_prop_alias_set(
-                    query, alias_targets=alias_targets, params=params
-                ),
-            )
-        ]
+        row_steps = [binding_rows(
+            lowered, query, alias_targets, params,
+            attach_prop_aliases=_binding_prop_alias_set(query, alias_targets=alias_targets, params=params),
+        )]
     else:
         row_steps = [
             rows(
