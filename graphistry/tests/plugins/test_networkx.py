@@ -434,3 +434,21 @@ def test_edgeless_endpoint_types_follow_restored_ids(column, ids, properties):
     assert result._edges.empty
     for endpoint in (result._source, result._destination):
         assert result._edges[endpoint].dtype == result._nodes[column].dtype
+
+
+@pytest.mark.parametrize("filled", [False, True])
+@pytest.mark.parametrize("attribute", [None, 1.5])
+def test_partial_node_attribute_collision_preserves_large_ids(filled, attribute):
+    nx = pytest.importorskip("networkx")
+    ids = [2**53 + offset for offset in (1, 3, 5)]
+    graph = nx.MultiDiGraph()
+    graph.add_nodes_from(ids)
+    graph.nodes[ids[1]]["id"] = attribute
+    if filled:
+        graph.add_edge(ids[0], ids[-1])
+    result = graphistry.bind(node="id").from_networkx(graph)
+    assert result._nodes["id"].tolist() == ids
+    if attribute is None:
+        assert result._nodes["id_property"].isna().all()
+    else:
+        assert result._nodes["id_property"].iloc[1] == attribute

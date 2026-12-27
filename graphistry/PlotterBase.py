@@ -2778,7 +2778,6 @@ class PlotterBase(Plottable):
         src, dst = self._source, self._destination
         node_clash = edge_clash = False
         node_stash: Optional[List[object]] = None
-        node_orig: List[Tuple[int, object]] = []
         src_stash: Optional[List[object]] = None
         src_orig: List[Tuple[int, object]] = []
         dst_stash: Optional[List[object]] = None
@@ -2794,10 +2793,12 @@ class PlotterBase(Plottable):
                     if node_stash is None:
                         node_stash = [np.nan] * row_idx
                     node_stash.append(data[node_col])
-                    node_orig.append((row_idx, n))
                 elif node_stash is not None:
                     node_stash.append(np.nan)
-                yield dict({node_col: n}, **data)
+                # Keep the graph key authoritative before pandas infers the column dtype.
+                row = dict({node_col: n}, **data)
+                row[node_col] = n
+                yield row
 
         def get_edgelist() -> Iterable[Dict[Hashable, object]]:
             nonlocal edge_clash, src_stash, dst_stash
@@ -2840,10 +2841,6 @@ class PlotterBase(Plottable):
 
         if node_clash and node_stash is not None:
             prop_name = _property_names([self._node], [str(c) for c in nodes.columns], [])[self._node]
-            restored_nodes = nodes[self._node].tolist()
-            for row_idx, val in node_orig:
-                restored_nodes[row_idx] = val
-            nodes[self._node] = pd.Series(restored_nodes, index=nodes.index)
             nodes[prop_name] = pd.Series(node_stash, index=nodes.index)
         if len(edges) == 0:
             edges = pd.DataFrame({src: nodes[self._node].iloc[:0], dst: nodes[self._node].iloc[:0]})
