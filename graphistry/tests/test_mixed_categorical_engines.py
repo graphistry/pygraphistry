@@ -742,3 +742,96 @@ def test_cudf_conversion_paths_stubbed_on_cpu(monkeypatch: pytest.MonkeyPatch, t
     with pytest.warns(RuntimeWarning, match="cat"):
         lazy_gdf = df_to_engine(pl.scan_parquet(paths), Engine.CUDF, validate="autofix")
     assert lazy_gdf["cat"] == ["1", "x"]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_lazy_autofix_preserves_scan_limit_before_filter(tmp_path: Path, engine: str) -> None:
+    _require_engine_runtime(engine)
+    pl = pytest.importorskip("polars")
+    paths = []
+    for part, values in enumerate(([1, 2], ["x", "y"])):
+        path = tmp_path / f"part{part}.parquet"
+        table = pa.table({"cat": pa.array(values).dictionary_encode(), "key": [2 * part, 2 * part + 1]})
+        pq.write_table(table, path)
+        paths.append(path)
+    scan = pl.scan_parquet(paths, n_rows=3, row_index_name="row", row_index_offset=7)
+    with pytest.warns(RuntimeWarning, match="cat"):
+        result = df_to_engine(scan.filter(pl.col("key") > 0), Engine(engine), validate="autofix")
+    arrow = graphistry.bind().to_arrow(result, validate="strict")
+    assert arrow is not None
+    assert arrow.to_pydict() == {"row": [8, 9], "cat": ["2", "x"], "key": [1, 2]}
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_lazy_limit_excludes_string_partition(tmp_path: Path, engine: str) -> None:
+    _require_engine_runtime(engine)
+    pl = pytest.importorskip("polars")
+    paths = []
+    for part, values in enumerate(([1, 2], ["x", "y"])):
+        path = tmp_path / f"part{part}.parquet"
+        pq.write_table(pa.table({"cat": pa.array(values).dictionary_encode()}), path)
+        paths.append(path)
+    scan = pl.scan_parquet(paths, n_rows=2)
+    result = df_to_engine(scan, Engine(engine), validate="autofix")
+    arrow = graphistry.bind().to_arrow(result, validate="strict")
+    assert arrow is not None
+    assert arrow.to_pydict() == {"cat": [1, 2]}
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("as_text", [False, True])
+def test_mixed_scan_keeps_hive_column(tmp_path: Path, engine: str, as_text: bool) -> None:
+    _require_engine_runtime(engine)
+    pl = pytest.importorskip("polars")
+    paths = []
+    for year, values in [(2025, [1, 2]), (2026, ["x", "y"])]:
+        path = tmp_path / f"year={year}" / "part.parquet"
+        path.parent.mkdir()
+        pq.write_table(pa.table({"cat": pa.array(values).dictionary_encode()}), path)
+        paths.append(path)
+    schema = {"year": pl.String} if as_text else None
+    scan = pl.scan_parquet(paths, hive_partitioning=True, hive_schema=schema, n_rows=3)
+    if Engine(engine) == Engine.POLARS_GPU:
+        control = pl.scan_parquet(paths[:1], hive_partitioning=True, hive_schema=schema)
+        try:
+            df_to_engine(control, Engine(engine), validate="autofix")
+        except NotImplementedError as exc:
+            assert "Hive-partitioned scans are not supported" in str(exc.__cause__)
+            with pytest.raises(NotImplementedError) as failure:
+                df_to_engine(scan, Engine(engine), validate="autofix")
+            assert "Hive-partitioned scans are not supported" in str(failure.value.__cause__)
+            return
+    with pytest.warns(RuntimeWarning, match="cat"):
+        result = df_to_engine(scan, Engine(engine), validate="autofix")
+    arrow = graphistry.bind().to_arrow(result, validate="strict")
+    assert arrow is not None
+    years = ["2025", "2025", "2026"] if as_text else [2025, 2025, 2026]
+    assert arrow.to_pydict() == {"cat": ["1", "2", "x"], "year": years}
+
+
+@pytest.mark.parametrize("hive", [None, False, True])
+def test_mixed_directory_honors_partition_order_and_limit(tmp_path: Path, hive: Optional[bool]) -> None:
+    pl = pytest.importorskip("polars")
+    for year, values in [(2026, ["x", "y"]), (2025, [1, 2])]:
+        folder = tmp_path / f"year={year}"
+        folder.mkdir()
+        pq.write_table(pa.table({"cat": pa.array(values).dictionary_encode()}), folder / "part.parquet")
+    scan = pl.scan_parquet(tmp_path, hive_partitioning=hive, n_rows=3, row_index_name="gid", row_index_offset=10)
+    with pytest.warns(RuntimeWarning, match="cat"):
+        table = graphistry.bind().to_arrow(scan.filter(pl.col("gid") > 10), validate="autofix")
+    assert table is not None
+    assert table["gid"].to_pylist() == [11, 12]
+    assert table["cat"].to_pylist() == ["2", "x"]
+    if hive is False:
+        assert "year" not in table.column_names
+    else:
+        assert table["year"].to_pylist() == [2025, 2026]
+
+
+@pytest.mark.parametrize("extra", [".hidden.parquet", "unrelated.txt", "[ab].parquet"])
+def test_directory_rewrite_declines_ambiguous_sources(tmp_path: Path, extra: str) -> None:
+    from graphistry.Engine import _local_parquet_parts
+
+    (tmp_path / "first.parquet").touch()
+    (tmp_path / extra).touch()
+    assert _local_parquet_parts(str(tmp_path)) == []

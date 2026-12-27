@@ -699,6 +699,30 @@ def _find_mismatched_parquet_columns(
     return bad
 
 
+def _local_parquet_parts(directory: str) -> List[str]:
+    from glob import has_magic
+    from pathlib import Path
+
+    if "://" in directory or has_magic(directory):
+        return []
+    root = Path(directory)
+    if root.is_symlink() or not root.is_dir():
+        return []
+    parts: List[str] = []
+    pending = [root]
+    while pending:
+        for child in pending.pop().iterdir():
+            if child.is_symlink() or child.name.startswith(".") or has_magic(child.name):
+                return []
+            if child.is_dir():
+                pending.append(child)
+            elif child.is_file() and child.suffix == ".parquet":
+                parts.append(str(child))
+            else:
+                return []
+    return sorted(parts)
+
+
 def _rewrite_parquet_scans_in_lazyframe(
     lf: "pl.LazyFrame",
     exc: Optional[Exception] = None,
@@ -729,15 +753,49 @@ def _rewrite_parquet_scans_in_lazyframe(
     def _transform_scan(scan_sub: Mapping[str, _JsonVal]) -> Optional[Dict[str, _JsonVal]]:
         nonlocal rewritten_any
         paths = _parquet_paths_from_scan_dict(scan_sub)
+        usa = scan_sub.get("unified_scan_args") or scan_sub.get("file_options")
+        directory = False
+        if (
+            len(paths) == 1 and isinstance(usa, Mapping)
+            and not usa.get("hidden_file_prefix") and not usa.get("deletion_files")
+        ):
+            try:
+                parts = _local_parquet_parts(paths[0])
+            except OSError:
+                return None
+            if parts:
+                paths = parts
+                directory = True
         if len(paths) < 2:
             return None
         scan_bad = _find_mismatched_parquet_columns(paths, exc)
         if not scan_bad:
             return None
+        scan_slice: Optional[Tuple[int, int]] = None
+        # The scan limit applies across files, before downstream filters.
+        pre_slice = usa.get("pre_slice") if isinstance(usa, Mapping) else None
+        if pre_slice is not None:
+            positive = pre_slice.get("Positive") if isinstance(pre_slice, Mapping) else None
+            if not isinstance(positive, Mapping):
+                raise ValueError("Cannot preserve this Parquet scan slice during categorical conversion")
+            offset, length = positive.get("offset"), positive.get("len")
+            if not isinstance(offset, int) or not isinstance(length, int) or min(offset, length) < 0:
+                raise ValueError("Invalid Parquet scan slice during categorical conversion")
+            scan_slice = (offset, length)
+            # Files beyond the scan limit must not widen numeric values to strings.
+            from pathlib import Path
+            if offset == 0 and all(Path(path).is_file() for path in paths):
+                import pyarrow.parquet as pq
+                remaining = length
+                for stop, path in enumerate(paths[:-1], 1):
+                    remaining -= pq.read_metadata(path).num_rows
+                    if remaining <= 0:
+                        paths = paths[:stop]
+                        scan_bad = _find_mismatched_parquet_columns(paths)
+                        break
         for col_name in scan_bad:
             if col_name not in all_bad:
                 all_bad.append(col_name)
-        usa = scan_sub.get("unified_scan_args") or scan_sub.get("file_options")
         inc_fp: Optional[str] = None
         row_idx_name: Optional[str] = None
         row_idx_offset = 0
@@ -751,20 +809,36 @@ def _rewrite_parquet_scans_in_lazyframe(
                 if isinstance(ri_off, int) and not isinstance(ri_off, bool):
                     row_idx_offset = ri_off
 
+        hive_options = usa.get("hive_options") if isinstance(usa, Mapping) else None
+        hive_flag = hive_options.get("enabled") if isinstance(hive_options, Mapping) else None
+        hive = hive_flag is True or (directory and hive_flag is None)
+        hive_schema = None
+        if hive:
+            # Resolve partition types once across the original scan, including user overrides.
+            raw_scan = json.dumps({"Scan": scan_sub})
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                original = pl.LazyFrame.deserialize(io.StringIO(raw_scan), format="json")
+            physical_names = set(pl.read_parquet_schema(paths[0]))
+            hive_schema = {
+                name: dtype for name, dtype in original.collect_schema().items()
+                if name not in physical_names and name not in (inc_fp, row_idx_name)
+            } or None
         bad_set = set(scan_bad)
         frames: List[pl.LazyFrame] = []
         for p in paths:
-            part_lf = pl.scan_parquet(p, include_file_paths=inc_fp)
+            part_lf = pl.scan_parquet(p, hive_partitioning=hive, hive_schema=hive_schema, include_file_paths=inc_fp)
             part_schema = part_lf.collect_schema()
             if dictionaries_as_strings:
+                physical = pl.read_parquet_schema(p) if hive else {}
                 file_schema = {
                     c: pl.String()
                     if dt == pl.Categorical or (dt == pl.Enum and (c in bad_set or is_bare_scan))
                     else dt
                     for c, dt in part_schema.items()
-                    if c != inc_fp
+                    if c != inc_fp and (not hive or c in physical)
                 }
-                part_lf = pl.scan_parquet(p, include_file_paths=inc_fp, schema=file_schema)
+                part_lf = pl.scan_parquet(p, hive_partitioning=hive, hive_schema=hive_schema, include_file_paths=inc_fp, schema=file_schema)
                 part_schema = part_lf.collect_schema()
             cast_exprs = [
                 pl.col(c).cast(pl.String)
@@ -776,6 +850,8 @@ def _rewrite_parquet_scans_in_lazyframe(
         merged_lf = pl.concat(frames, how="vertical_relaxed")
         if row_idx_name is not None:
             merged_lf = merged_lf.with_row_index(name=row_idx_name, offset=row_idx_offset)
+        if scan_slice is not None:
+            merged_lf = merged_lf.slice(*scan_slice)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             repl_obj = json.loads(merged_lf.serialize(format="json"))
@@ -797,7 +873,7 @@ def _rewrite_parquet_scans_in_lazyframe(
         return node
 
     new_tree = _walk(tree)
-    if not rewritten_any or not all_bad:
+    if not rewritten_any:
         return None, all_bad
     payload = json.dumps(new_tree)
     with warnings.catch_warnings():
@@ -834,6 +910,8 @@ def _collect_polars_lazy_validated(
         # GPU errors describe the plan, not a column, so name columns from file schemas alone.
         rebuilt_lf, bad = _rewrite_parquet_scans_in_lazyframe(lf, None if on_gpu else exc)
         if not bad:
+            if rebuilt_lf is not None:
+                return _lazy_collect(rebuilt_lf)
             raise
         if validate_mode in ("strict", "strict-fast") or rebuilt_lf is None:
             if raise_arrow_error:
