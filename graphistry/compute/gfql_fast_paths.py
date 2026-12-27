@@ -2358,13 +2358,19 @@ def _same_dtype(left: DataFrameT, left_column: str, right: DataFrameT, right_col
 def unique_reentry_seeds(
     plan: Optional["ReentryPlan"], start_nodes: Optional[DataFrameT], node_col: Optional[str],
 ) -> Optional[Tuple[str, DataFrameT]]:
-    """``(alias, ids)`` carried by a ``WITH DISTINCT <node>`` prefix, when no id repeats; else None.
+    """``(alias, ids)`` carried by a prefix proven to have unique seed IDs, else None.
 
-    Unique ids restrict the first node exactly, so a count route can take them as part of its domain."""
-    if plan is None or start_nodes is None or node_col is None or not plan.seed_only_distinct:
+    Declines multi-alias carries, lazy Polars seeds, and any seed ID column that is empty,
+    nullable, or has repeats. Unique non-null ids restrict the first node exactly, so a
+    seeded route can take them as part of its domain."""
+    if plan is None or start_nodes is None or node_col is None:
         return None
-    if plan.scalar_only or plan.free_form or plan.row_token_enabled or plan.scalar_columns:
+    if not (plan.carried_seed_unique or plan.seed_only_distinct):
         return None
+    if plan.scalar_only or plan.free_form or plan.non_source_aliases:
+        return None
+    if not plan.carried_seed_unique and (plan.row_token_enabled or plan.scalar_columns):
+        return None  # legacy plans only proved a bare DISTINCT carry without scalars or row tokens
     if is_polars_df(start_nodes):
         import polars as pl
         if not isinstance(start_nodes, pl.DataFrame):
@@ -2372,9 +2378,10 @@ def unique_reentry_seeds(
     if node_col not in start_nodes.columns:
         return None
     ids = start_nodes[[node_col]]
+    raw_count = len(ids)
     # a null seed matches nothing, and pandas membership would match it to a null node id
     ids = ids.drop_nulls() if is_polars_df(ids) else ids.dropna()
-    if len(ids) == 0:
+    if len(ids) != raw_count or len(ids) == 0:
         return None  # nothing to save, and the general path shapes the empty answer
     distinct = ids.unique() if is_polars_df(ids) else ids.drop_duplicates()
     if len(distinct) != len(ids):

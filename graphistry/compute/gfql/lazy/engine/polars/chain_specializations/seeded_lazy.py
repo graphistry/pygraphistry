@@ -21,6 +21,20 @@ if TYPE_CHECKING:
 
 _TwoHopScalar = Union[str, int, float, bool]
 _TwoHopMatches = Tuple[Dict[str, _TwoHopScalar], Dict[str, _TwoHopScalar]]
+def carried_seed_ids_polars(
+    unique_seeds: Optional[Tuple[str, "DataFrameT"]], node_col: str,
+) -> Optional["pl.Series"]:
+    """Carried seed ids as a compact Polars Series for the seeded Polars routes."""
+    import polars as pl
+
+    if unique_seeds is None:
+        return None
+    seeds = unique_seeds[1]
+    if not isinstance(seeds, pl.DataFrame) or node_col not in seeds.columns:
+        return None
+    return seeds.get_column(node_col).drop_nulls().unique()
+
+
 def _empty_output(
     select_items: Sequence[Tuple[str, str, str]],
     node_schema: "pl.Schema",

@@ -1081,6 +1081,7 @@ def test_lazy_seeded_two_hop_execution_declines_schema_and_frontiers(tmp_path):
     ) is None
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_try_execute_two_hop_admission_boundaries(tmp_path):
     from types import SimpleNamespace
     from graphistry.compute.gfql.cypher.lowering import compile_cypher_query

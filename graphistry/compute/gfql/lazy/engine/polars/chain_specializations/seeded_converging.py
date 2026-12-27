@@ -9,6 +9,9 @@ from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging_counts import (
     count_paths, count_side, parse_count_suffix,
 )
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+    carried_seed_ids_polars,
+)
 from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _filter_ids
 
 _EdgeMatch = Dict[str, Union[str, int, float, bool]]
@@ -177,6 +180,7 @@ def try_execute_seeded_converging_two_hop(
     policy: Optional["PolicyDict"],
     context: "ExecutionContext",
     start_nodes: Optional["DataFrameT"],
+    unique_seeds: Optional[Tuple[str, "DataFrameT"]] = None,
 ) -> Optional[Plottable]:
     """Serve seeded converging patterns without materializing binding rows."""
     import polars as pl
@@ -188,7 +192,7 @@ def try_execute_seeded_converging_two_hop(
 
     if (
         policy is not None
-        or start_nodes is not None
+        or (start_nodes is not None and unique_seeds is None)
         or compiled_query.empty_result_row is not None
         or compiled_query.result_projection is not None
         or compiled_query.chain.where != []
@@ -237,12 +241,11 @@ def try_execute_seeded_converging_two_hop(
         or e2_op.source_node_match or e2_op.destination_node_match or e2_op.edge_query is not None
         or a_op.query is not None or x_op.query is not None or b_op.query is not None
         or a_op._name is None or x_op._name is None or b_op._name is None
-        or e1_op._name is None or e2_op._name is None
         or len({a_op._name, x_op._name, b_op._name}) != 3
-        or e1_op._name == e2_op._name
+        or (e1_op._name is not None and e1_op._name == e2_op._name)
         or rows_op.params.get("table") != "nodes"
         or not {"table", "binding_ops"} <= set(rows_op.params)
-        or not set(rows_op.params) <= {"table", "binding_ops", "attach_prop_columns"}
+        or not set(rows_op.params) <= {"table", "binding_ops", "attach_prop_aliases", "attach_prop_columns"}
     ):
         return None
 
@@ -258,8 +261,8 @@ def try_execute_seeded_converging_two_hop(
     for alias in (a_op._name, x_op._name, b_op._name):
         if alias in used:
             return None
-    for alias in (e1_op._name, e2_op._name):
-        if alias in edge_schema.names():
+    for edge_alias in (e1_op._name, e2_op._name):
+        if edge_alias is not None and edge_alias in edge_schema.names():
             return None
     for edge in (e1_op, e2_op):
         if any(prop not in edge_schema for prop in (edge.edge_match or {})):
@@ -288,7 +291,15 @@ def try_execute_seeded_converging_two_hop(
             and isinstance(predicate.get("options"), list) and bool(predicate["options"])
         )
 
-    a_selective = selective_id(a_op)
+    carried_a_ids: Optional[pl.Series] = None
+    if unique_seeds is not None:
+        if unique_seeds[0] != a_op._name:
+            return None
+        carried_a_ids = carried_seed_ids_polars(unique_seeds, node)
+        if carried_a_ids is None:
+            return None
+
+    a_selective = carried_a_ids is not None or selective_id(a_op)
     b_selective = selective_id(b_op)
     if not a_selective and not b_selective:
         return None
@@ -319,14 +330,26 @@ def try_execute_seeded_converging_two_hop(
         empty_graph._edges = empty_edges
         return empty_graph
 
+    def carried_a_rows(ids: pl.Series) -> Tuple[pl.DataFrame, pl.Series]:
+        seed_frame = ids.to_frame(a_key)
+        if not a_op.filter_dict:
+            return seed_frame, ids
+        passing = _collect_frontier(
+            filter_by_dict_polars(nodes, a_op.filter_dict).select(pl.col(node).alias(a_key)), stream)
+        matched = seed_frame.join(passing, on=a_key, how="semi")
+        return matched, matched.get_column(a_key)
+
     if a_selective and b_selective:
-        a_rows = _collect_frontier(filter_by_dict_polars(nodes, a_op.filter_dict).select(
-            pl.col(node).alias(a_key)
-        ))
+        if carried_a_ids is not None:
+            a_rows, a_ids = carried_a_rows(carried_a_ids)
+        else:
+            a_rows = _collect_frontier(filter_by_dict_polars(nodes, a_op.filter_dict).select(
+                pl.col(node).alias(a_key)
+            ))
+            a_ids = a_rows.get_column(a_key).drop_nulls().unique()
         b_rows = _collect_frontier(filter_by_dict_polars(nodes, b_op.filter_dict).select(
             pl.col(node).alias(b_key)
         ))
-        a_ids = a_rows.get_column(a_key).drop_nulls().unique()
         b_ids = b_rows.get_column(b_key).drop_nulls().unique()
         if a_ids.len() == 0 or b_ids.len() == 0:
             return empty_result()
@@ -347,10 +370,13 @@ def try_execute_seeded_converging_two_hop(
     elif a_selective:
         if b_op.filter_dict:
             return None
-        a_rows = _collect_frontier(filter_by_dict_polars(nodes, a_op.filter_dict).select(
-            pl.col(node).alias(a_key)
-        ))
-        a_ids = a_rows.get_column(a_key).drop_nulls().unique()
+        if carried_a_ids is not None:
+            a_rows, a_ids = carried_a_rows(carried_a_ids)
+        else:
+            a_rows = _collect_frontier(filter_by_dict_polars(nodes, a_op.filter_dict).select(
+                pl.col(node).alias(a_key)
+            ))
+            a_ids = a_rows.get_column(a_key).drop_nulls().unique()
         if a_ids.len() == 0:
             return empty_result()
         left_edges = _edge_frontier(

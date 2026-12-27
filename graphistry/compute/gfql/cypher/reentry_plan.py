@@ -28,6 +28,7 @@ class ReentryPlan:
     free_form: bool = False
     row_token_enabled: bool = False
     seed_only_distinct: bool = False  # the whole prefix WITH is ``DISTINCT <node>``
+    carried_seed_unique: bool = False  # prefix rows are provably unique on the carried seed alias
 
     @property
     def reentry_alias(self) -> Optional[CarriedAlias]:
