@@ -4,6 +4,8 @@ import datetime as dt, logging, pandas as pd, pyarrow as pa
 import pytest
 
 import graphistry, graphistry.plotter
+from graphistry.Engine import Engine
+from graphistry.hyper_dask import df_coercion
 from common import NoAuthTestCase
 
 logger = logging.getLogger(__name__)
@@ -426,3 +428,18 @@ def test_hypergraph_options_match_non_string_names_by_value():
     assert sorted(g._nodes["nodeID"]) == ["a::1", "b::2"]
     assert "2020.0" in g._edges.columns and 2020.0 not in g._edges.columns
     assert opts == {"SKIP": [2020]}
+
+
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu", Engine.POLARS])
+@pytest.mark.parametrize("to_input", [lambda df: df, pa.Table.from_pandas], ids=["pandas", "arrow"])
+def test_hypergraph_polars_engine_raises_a_clear_error(to_input, engine, direct):
+    """hypergraph() has no Polars implementation yet (#1775)."""
+    events = to_input(pd.DataFrame({"a": ["x", "y"], "b": [1, 2]}))
+    with pytest.raises(ValueError, match=r"hypergraph\(\) does not support engine='polars"):
+        graphistry.hypergraph(events, engine=engine, direct=direct, verbose=False)
+
+
+def test_df_coercion_raises_for_an_unsupported_engine():
+    with pytest.raises(ValueError, match="Did not get a value Engine type"):
+        df_coercion(pd.DataFrame({"a": [1]}), Engine.POLARS)

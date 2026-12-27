@@ -5,7 +5,7 @@
 from types import FrameType
 from typing import TYPE_CHECKING, Any, Dict, Hashable, List, Optional, Sequence, Tuple
 from typing_extensions import Literal
-from .Engine import Engine, EngineAbstractType, DataframeLike, DataframeLocalLike, resolve_input_engine, df_to_engine
+from .Engine import Engine, EngineAbstractType, DataframeLike, DataframeLocalLike, POLARS_ENGINES, resolve_input_engine, df_to_engine
 import numpy as np, pandas as pd, pyarrow as pa, sys, warnings
 from .util import setup_logger
 logger = setup_logger(__name__)
@@ -672,7 +672,7 @@ def df_coercion(  # noqa: C901
             return df.map_partitions(cudf.from_pandas)  # FIXME How does this get the right type?
         raise ValueError('dask_cudf engine mode requires pd.DataFrame/cudf.DataFrame/dask.dataframe.DataFrame/dask_cudf.DataFrame input, received: %s' % str(type(df)))
 
-    return ValueError('Did not get a value Engine type: %s' % engine)
+    raise ValueError('Did not get a value Engine type: %s' % engine)
 
 
 def _caller_stacklevel() -> int:
@@ -856,6 +856,11 @@ def hypergraph(
         engine_resolved = resolve_input_engine(engine, raw_events)  # hypergraph computes in pandas/cudf; polars is input
     else:
         engine_resolved = engine
+    if engine_resolved in POLARS_ENGINES:
+        raise ValueError(
+            f"hypergraph() does not support engine='{engine_resolved.value}'. "
+            "Polars frames work with engine='auto' or 'pandas', which compute in pandas."
+        )
     # Coerce input-format types (Arrow, Spark, Polars, dask) to the resolved engine's native type
     if raw_events is not None and engine_resolved == Engine.PANDAS and not isinstance(raw_events, pd.DataFrame):
         raw_events = df_to_engine(raw_events, Engine.PANDAS)
