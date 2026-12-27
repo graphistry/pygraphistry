@@ -50,6 +50,11 @@ side effects and failure handling. Provide a failing example and a successful co
 - **Minimal-python & coverage baselines:** tests in core/layout suites must not require optional packages (`igraph`, `scipy`, `sklearn`) without `pytest.importorskip(...)` or a pure-Python fallback; cover every new branch so `changed-line-coverage` (>= 80%) passes, and keep `bin/ci/ci_cypher_surface_guard.py` and `bin/ci/ci_type_hygiene_guard.py` green.
 - **Polars `LazyFrame`, null/`NaN`, and cache safety:** treat `pl.LazyFrame` as a first-class input datatype (do not call `len()` or eagerly `.collect()` full scans where lazy plans work); test null IDs and float `NaN` predicates/group keys across engines; use `endpoint_isin(...)` instead of raw `.isin(...)` on node/edge IDs; and never `setattr` ad-hoc caches onto `Plottable` across calls (use `get_registry(g)`).
 
+For new public parameters, show a minimal call and a short example result.
+State which local and remote forms support it, what happens when omitted,
+and any extra execution cost or sensitive output. Identify unavailable
+environments so maintainers can pick up those checks.
+
 ## What to paste in the pull request
 
 Especially when a pull request is written or assisted by a coding agent, make the description self-contained so a reviewer can see what was tested without digging through logs:

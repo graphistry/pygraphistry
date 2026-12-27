@@ -88,6 +88,18 @@ each disposition. Base it on the actual diff and reproducer.
   once evidenced. A maintainer finish does not waive review, CI, issue closure
   checks or merge permissions. Recheck the head and discussion before acting.
 
+### Close the loop with the contributor
+
+After checking the latest head, thread, other owners and posting authority,
+send one clear handoff. Thank the author, say which changes and validation
+maintainers will finish, and explicitly release the author from any superseded
+requests. Preserve attribution and track the original PR through landing.
+If contributor work remains, consolidate correctness, compatibility, docs,
+performance and stack findings into one actionable response. Distinguish
+required changes from checks maintainers own. Do not repeat pending requests.
+Record the verified permalink, owner and next trigger. A new push during
+drafting requires reconciliation before posting.
+
 ## Which decisions belong in the report
 
 Apply this filter at every queue size, including a single PR. Check current owner

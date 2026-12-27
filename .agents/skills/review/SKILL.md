@@ -144,6 +144,17 @@ If any likely secret is found, raise `BLOCKER` and stop until surfaced.
   network and file access, cleanup and exit status. Verify both a failure and a successful control.
   Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
 
+### Check local and remote API boundaries
+
+For a new option, trace the public wrapper through execution, request builders,
+server schemas and result types where relevant. Check graph, table, shape and
+legacy forms separately. Verify omission preserves existing behavior and that
+unsupported forms fail clearly. A local diagnostic need not change the wire
+protocol. Document that scope with a runnable example and representative output.
+Check paths, literals and other sensitive values before exposing diagnostics.
+Distinguish source inspection, mocked requests and actual endpoint tests.
+For new modules check per-file coverage inventories and downstream artifacts.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
