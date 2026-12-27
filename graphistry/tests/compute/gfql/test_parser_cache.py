@@ -188,3 +188,35 @@ def test_cypher_and_expr_parsers_populate_and_reuse_cache(cache_dir):
     assert ast_warm == ast_cold
     assert expr_warm == expr_cold
     assert _files(cache_dir) == files_after_cold
+
+
+@pytest.mark.parametrize("component", ["package", "implementation", "python", "format", "options"])
+def test_cache_identity(cache_dir, monkeypatch, component):
+    import graphistry
+
+    _build().parse("aa")
+    if component == "package":
+        monkeypatch.setattr(graphistry, "__version__", "999.1")
+    elif component == "implementation":
+        monkeypatch.setattr(sys, "implementation", type("Runtime", (), {"name": "another"})())
+    elif component == "python":
+        monkeypatch.setattr(sys, "version_info", (3, 12, 999, "final", 0))
+    elif component == "format":
+        monkeypatch.setattr(parser_cache, "_CACHE_FORMAT", 999, raising=False)
+    else:
+        monkeypatch.setitem(OPTIONS, "maybe_placeholders", True)
+    _build().parse("aa")
+    assert len(_files(cache_dir)) == 2
+
+
+@NOT_WIN
+def test_new_parent_is_private_under_group_umask(cache_dir, monkeypatch):
+    path = cache_dir / "gfql"
+    monkeypatch.setenv("GRAPHISTRY_GFQL_PARSER_CACHE_DIR", str(path))
+    previous = os.umask(0o002)
+    try:
+        _build().parse("aa")
+    finally:
+        os.umask(previous)
+    assert len(_files(path)) == 1
+    assert stat.S_IMODE(cache_dir.stat().st_mode) == 0o700

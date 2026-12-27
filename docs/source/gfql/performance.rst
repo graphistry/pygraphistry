@@ -128,3 +128,27 @@ Next steps
 - **Lookups from known nodes**: :doc:`indexing`.
 - **Speedup case study**: :doc:`benchmark_filter_pagerank`.
 - **Explore GFQL**: :ref:`10min-gfql`. **Get started**: :ref:`10min-pygraphistry`.
+
+Local parser cache
+------------------
+
+GFQL caches Lark parser tables on disk by default. It does not cache query
+results. Set these environment variables before starting Python.
+
+* Set ``GRAPHISTRY_GFQL_PARSER_CACHE=0`` (also ``false`` or ``off``) to disable
+  disk access for the parser cache. Restart the process to discard in-memory parsers.
+* Set ``GRAPHISTRY_GFQL_PARSER_CACHE_DIR`` to a private absolute directory.
+  A relative override disables disk caching. Defaults are under
+  ``graphistry/gfql-lark`` in the XDG cache directory (normally ``~/.cache``),
+  macOS ``~/Library/Caches`` or Windows ``LOCALAPPDATA``.
+
+Use a trusted location writable only by your account. Loading serialized
+parsers can execute code. Disable caching on shared or untrusted storage.
+On POSIX, the cache directory must exclude group and other access.
+Windows users must enforce private access with filesystem permissions.
+If a directory is unavailable or an entry is corrupt, the parser builds in memory.
+
+Changing PyGraphistry, Lark, Python implementation or full version, grammar,
+start rule, options or cache format selects a different entry. A rollback may
+reuse a previous matching entry. Old entries are retained. To force a rebuild,
+stop processes using the directory and remove its ``.lark`` files.

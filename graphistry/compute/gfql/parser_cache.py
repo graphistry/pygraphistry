@@ -6,6 +6,7 @@ import sys
 import uuid
 from typing import BinaryIO, Mapping, Optional, Protocol, TypeVar, Union
 
+_CACHE_FORMAT = 1
 _ENV_SWITCH = "GRAPHISTRY_GFQL_PARSER_CACHE"
 _ENV_DIR = "GRAPHISTRY_GFQL_PARSER_CACHE_DIR"
 _DISABLE_VALUES = frozenset({"0", "false", "off"})
@@ -67,6 +68,7 @@ def _usable_dir() -> Optional[str]:
     try:
         if os.path.lexists(parent) and not _parent_safe(parent):
             return None
+        os.makedirs(parent, mode=0o700, exist_ok=True)
         os.makedirs(path, mode=0o700, exist_ok=True)
         if not _parent_safe(parent):
             return None
@@ -122,11 +124,19 @@ def build_lalr(
     if directory is None:
         return plain()
 
+    try:
+        from graphistry import __version__
+    except ImportError:  # Package initialization may still be in progress.
+        return plain()
+
     key = json.dumps(
         [
             hashlib.sha256(grammar.encode("utf-8")).hexdigest(),
             lark_version,
-            list(sys.version_info[:2]),
+            _CACHE_FORMAT,
+            __version__,
+            sys.implementation.name,
+            list(sys.version_info),
             start,
             "lalr",
             dict(options),
