@@ -2796,7 +2796,7 @@ class PlotterBase(Plottable):
                 elif node_stash is not None:
                     node_stash.append(np.nan)
                 # Keep the graph key authoritative before pandas infers the column dtype.
-                row = dict({node_col: n}, **data)
+                row: Dict[Hashable, object] = dict({node_col: n}, **data)
                 row[node_col] = n
                 yield row
 
