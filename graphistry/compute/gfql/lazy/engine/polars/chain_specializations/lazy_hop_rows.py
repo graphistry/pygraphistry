@@ -23,6 +23,8 @@ _ROWS_PARAMS = {"table", "binding_ops", "alias_prefilters", "attach_prop_aliases
 #: Served only while the matching relationships number at most this many per node row. Far above it their endpoints are
 #: most of the node table, so reading only those saves nothing and the extra joins cost time and memory.
 LAZY_HOP_MAX_MATCHES_PER_NODE = 4
+#: Match-per-node limit for ``polars-gpu``; higher than CPU because device joins handle denser inputs.
+LAZY_HOP_GPU_MAX_MATCHES_PER_NODE = 32
 
 
 def _referenced(expression: str, aliases: Tuple[str, str]) -> Optional[Set[Tuple[str, str]]]:
@@ -50,7 +52,13 @@ def _referenced(expression: str, aliases: Tuple[str, str]) -> Optional[Set[Tuple
     return found if sorted(names) == sorted(accessed) else None
 
 
-def _matches_are_few(nodes: "pl.LazyFrame", edges: "pl.LazyFrame", edge_match: Dict[str, object]) -> bool:
+def _matches_are_few(
+    nodes: "pl.LazyFrame",
+    edges: "pl.LazyFrame",
+    edge_match: Dict[str, object],
+    *,
+    max_matches_per_node: int = LAZY_HOP_MAX_MATCHES_PER_NODE,
+) -> bool:
     """Judged from row counts, which a Parquet scan holds in its metadata; a filter is read only when that is not enough."""
     import polars as pl
     from graphistry.compute.gfql.lazy import collect
@@ -59,7 +67,7 @@ def _matches_are_few(nodes: "pl.LazyFrame", edges: "pl.LazyFrame", edge_match: D
     def rows(plan: "pl.LazyFrame") -> int:
         return int(collect(plan.select(pl.len())).item())
 
-    limit = rows(nodes) * LAZY_HOP_MAX_MATCHES_PER_NODE
+    limit = rows(nodes) * max_matches_per_node
     if rows(edges) <= limit:
         return True
     return bool(edge_match) and rows(filter_by_dict_polars(edges, edge_match)) <= limit
@@ -85,13 +93,14 @@ def try_execute_lazy_hop_rows(
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
     from graphistry.compute.ast import from_json
 
+    resolved_engine = resolve_engine(EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph)
     if (
         policy is not None
         or start_nodes is not None
         or compiled_query.empty_result_row is not None
         or compiled_query.result_projection is not None
         or compiled_query.chain.where != []
-        or resolve_engine(EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph) != Engine.POLARS
+        or resolved_engine not in (Engine.POLARS, Engine.POLARS_GPU)
         or physical_plan.route not in ("same_path", "row_pipeline")
     ):
         return None
@@ -168,12 +177,16 @@ def try_execute_lazy_hop_rows(
     if node in a_match or node in b_match:
         return None
 
+    from graphistry.compute.gfql.lazy import collect
     from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
 
     # counted on the scans as given, before any rewrite, so a plain scan answers from its metadata
-    if not _matches_are_few(nodes, edges, e_match):
+    density_cap = (
+        LAZY_HOP_GPU_MAX_MATCHES_PER_NODE if resolved_engine == Engine.POLARS_GPU else LAZY_HOP_MAX_MATCHES_PER_NODE
+    )
+    if not _matches_are_few(nodes, edges, e_match, max_matches_per_node=density_cap):
         return None
     # The general path reads NaN as null on entry: in ids, and in every value a filter compares.
     nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
@@ -186,13 +199,15 @@ def try_execute_lazy_hop_rows(
     ).select(pl.col(a_end).alias(from_a), pl.col(b_end).alias(from_b)))
 
     wanted = list(dict.fromkeys([node, *a_match, *b_match, *(prop for _, prop in sorted(read))]))
-    ends = pl.concat([pairs.get_column(from_a), pairs.get_column(from_b)]).unique()
+    # every step over the data is a lazy collect, so on polars-gpu it runs on the device
+    ends = collect(pl.concat([pairs.lazy().select(pl.col(from_a).alias(node)),
+                              pairs.lazy().select(pl.col(from_b).alias(node))]).unique()).get_column(node)
     found = _pl_nan_to_null(_collect(_filter_ids(nodes, node, ends).select(wanted)))
 
     def side(alias: str, match: Dict[str, object], key: str) -> Optional["pl.DataFrame"]:
-        rows = filter_by_dict_polars(found, match).join(
-            pairs.select(pl.col(key).alias(node)).unique(), on=node, how="semi")
-        if rows.get_column(node).n_unique() != rows.height:
+        rows = collect(filter_by_dict_polars(found.lazy(), match).join(
+            pairs.lazy().select(pl.col(key).alias(node)).unique(), on=node, how="semi"))
+        if collect(rows.lazy().select(pl.col(node).n_unique())).item() != rows.height:
             return None  # duplicate node ids multiply rows; the general path counts that
         return rows.select([
             pl.col(node).alias(key), pl.col(node).alias(alias),
@@ -201,7 +216,8 @@ def try_execute_lazy_hop_rows(
     a_rows, b_rows = side(a, a_match, from_a), side(b, b_match, from_b)
     if a_rows is None or b_rows is None:
         return None
-    table = pairs.join(a_rows, on=from_a, how="inner").join(b_rows, on=from_b, how="inner").drop([from_a, from_b])
+    table = collect(pairs.lazy().join(a_rows.lazy(), on=from_a, how="inner")
+                    .join(b_rows.lazy(), on=from_b, how="inner").drop([from_a, from_b]))
     text = [column for column in table.columns if table.schema[column] == pl.String]
     if _columns_have_temporal_constructor_text(table, text):
         return None  # the general path normalizes or declines this text; never return it raw

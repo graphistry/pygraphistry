@@ -1880,7 +1880,7 @@ def _execute_compiled_query_via_physical_plan(
             and resolve_engine(
                 EngineAbstract(engine) if isinstance(engine, str) else engine,
                 base_graph,
-            ) == Engine.POLARS
+            ) in (Engine.POLARS, Engine.POLARS_GPU)
         ):
             from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.lazy_hop_rows import (
                 try_execute_lazy_hop_rows,
