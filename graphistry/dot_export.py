@@ -9,12 +9,12 @@ Import and call the helpers directly::
 
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
-import pandas as pd
-
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_pylist
 
 if TYPE_CHECKING:
-    from graphistry.compute.typing import DataFrameT
+    import polars as pl
+
+    from graphistry.compute.typing import DataFrameT, SeriesT
     from graphistry.Plottable import Plottable
 
 
@@ -26,51 +26,61 @@ def _mermaid_escape(value: str) -> str:
     return value.replace("#", "#35;").replace("<", "#60;").replace(">", "#62;").replace('"', "#quot;").replace("\n", "<br/>")
 
 
-def _whole_floats_as_ints(df: "DataFrameT", columns: List[str]) -> "DataFrameT":
-    """Write whole-number float ids as integers.
+def _id_text(values: "SeriesT") -> "SeriesT":
+    """Spell pandas or cuDF ids as text, keeping missing values missing.
 
-    One missing value turns an integer column into floats, so id 1 would be written
-    as ``1.0`` and no longer match the same id in the other table.
+    A whole-number float is written as an integer. The spelling depends only on the
+    value, so an id matches itself whichever column, table or dtype holds it.
     """
-    for name in dict.fromkeys(columns):
-        if name not in df.columns:
-            continue
-        if is_polars_df(df):
-            import polars as pl
+    present = values.notna()
+    text = values.astype(str)
+    if values.dtype.kind == "f":
+        numbers = values.astype("float64")  # Arrow floats have no remainder operator
+        whole = (numbers.notna() & (numbers % 1 == 0) & (numbers.abs() < 2**63)).fillna(False)
+        text = text.where(~whole, numbers.where(whole, 0.0).astype("int64").astype(str))
+    return text.where(present, None)
 
-            if df.schema[name] not in (pl.Float32, pl.Float64):
-                continue
-            present = ensure_eager_df(df.select(pl.col(name).fill_nan(None).drop_nulls()))[name]
-            if ((present % 1 == 0) & (present.abs() < 2**63)).all():
-                df = df.with_columns(pl.col(name).fill_nan(None).cast(pl.Int64))
-        else:
-            column = df[name]
-            if column.dtype.kind != "f":
-                continue
-            present = column.dropna()
-            if ((present % 1 == 0) & (present.abs() < 2**63)).all():
-                # pandas needs the nullable type to hold missing values; cuDF holds them natively
-                df = df.assign(**{name: column.astype("Int64" if isinstance(column, pd.Series) else "int64")})
-    return df
+
+def _polars_id_text(name: str, dtype: "pl.DataType") -> "pl.Expr":
+    """The polars form of :func:`_id_text`."""
+    import polars as pl
+
+    column = pl.col(name)
+    if isinstance(dtype, pl.Boolean):
+        return column.cast(pl.String).str.to_titlecase()
+    if dtype not in (pl.Float32, pl.Float64):
+        return column.cast(pl.String)
+    number = column.fill_nan(None)
+    return (
+        pl.when((number % 1 == 0) & (number.abs() < 2**63))
+        .then(number.cast(pl.Int64, strict=False).cast(pl.String))
+        .otherwise(number.cast(pl.String))
+        .alias(name)
+    )
+
+
+def _with_id_text(df: "DataFrameT", columns: List[str]) -> "DataFrameT":
+    """Replace the id columns that exist in ``df`` with their text spelling."""
+    present = [name for name in dict.fromkeys(columns) if name in df.columns]
+    if is_polars_df(df):
+        return df.with_columns([_polars_id_text(name, df.schema[name]) for name in present])
+    result = df.copy(deep=False)
+    for name in present:
+        result[name] = _id_text(df[name])
+    return result
 
 
 def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int) -> List[str]:
     if column is None:
         if not is_polars_df(nodes):
-            reduced = nodes.index.to_series().dropna().astype(str).drop_duplicates().sort_values().head(max_nodes)
+            reduced = _id_text(nodes.index.to_series()).dropna().drop_duplicates().sort_values().head(max_nodes)
             return [str(value) for value in series_to_pylist(reduced)]
         return []
     if is_polars_df(nodes):
         import polars as pl
 
-        dtype = nodes.schema[column]
-        expression = (
-            pl.col(column).cast(pl.String).str.to_titlecase()
-            if isinstance(dtype, pl.Boolean)
-            else pl.col(column).cast(pl.String)
-        )
         reduced = (
-            nodes.select(expression.alias("__dot_id__"))
+            nodes.select(pl.col(column).alias("__dot_id__"))
             .drop_nulls("__dot_id__")
             .unique(subset="__dot_id__", keep="first", maintain_order=True)
             .sort("__dot_id__")
@@ -81,7 +91,6 @@ def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int)
     reduced = (
         nodes[[column]]
         .dropna(subset=[column])
-        .astype(str)
         .drop_duplicates()
         .reset_index(drop=True)
         .sort_values(column)
@@ -97,13 +106,7 @@ def _reduce_edges(edges: "DataFrameT", columns: Tuple[str, str], node_ids: List[
         source, destination = columns
         unique_columns = list(dict.fromkeys(columns))
 
-        def text_expression(name: str) -> "pl.Expr":
-            dtype = edges.schema[name]
-            if isinstance(dtype, pl.Boolean):
-                return pl.col(name).cast(pl.String).str.to_titlecase()
-            return pl.col(name).cast(pl.String)
-
-        selected = edges.select(text_expression(name).alias(name) for name in unique_columns)
+        selected = edges.select(unique_columns)
         masks = (
             pl.col(source).is_in(node_ids)
             if destination == source
@@ -112,7 +115,7 @@ def _reduce_edges(edges: "DataFrameT", columns: Tuple[str, str], node_ids: List[
         reduced = ensure_eager_df(selected.filter(masks).drop_nulls(unique_columns))
         return reduced.unique(subset=unique_columns, keep="first", maintain_order=True).sort(unique_columns).head(max_edges)
     unique_columns = list(dict.fromkeys(columns))
-    reduced = edges[unique_columns].dropna(subset=unique_columns).astype(str)
+    reduced = edges[unique_columns].dropna(subset=unique_columns)
     masks = reduced[unique_columns[0]].isin(node_ids)
     if len(unique_columns) == 2:
         masks &= reduced[unique_columns[1]].isin(node_ids)
@@ -126,21 +129,21 @@ def _nodes_and_links(g: "Plottable", max_nodes: int, max_edges: int) -> Tuple[Li
     if g._nodes is None and g._edges is None:
         return [], []
     graph = g
-    if graph._edges is not None:
-        edge_columns = [column for column in (graph._source, graph._destination) if column is not None]
-        graph = graph.edges(_whole_floats_as_ints(graph._edges, edge_columns), graph._source, graph._destination)
+    src_col = graph._source if graph._source is not None else "s"
+    dst_col = graph._destination if graph._destination is not None else "d"
     if graph._nodes is not None:
         node_id = graph._node if graph._node is not None else "id"
-        graph = graph.nodes(_whole_floats_as_ints(graph._nodes, [node_id]), graph._node)
-    if graph._nodes is None:
-        edges = graph._edges
-        columns = list(dict.fromkeys((graph._source, graph._destination)))
-        if is_polars_df(edges):
-            # deriving nodes converts to pandas, where a remaining null would make ids floats again
-            canonical_edges = edges.drop_nulls(columns)
-        else:
-            canonical_edges = edges[columns].dropna(subset=columns).astype(str).drop_duplicates().reset_index(drop=True)
-        graph = graph.edges(canonical_edges, graph._source, graph._destination)
+        graph = graph.nodes(_with_id_text(graph._nodes, [node_id]), graph._node)
+    if graph._edges is not None:
+        edges = _with_id_text(graph._edges, [src_col, dst_col])
+        if graph._nodes is None:
+            # drop unusable pairs before nodes are derived from the endpoints
+            columns = list(dict.fromkeys((graph._source, graph._destination)))
+            if is_polars_df(edges):
+                edges = edges.drop_nulls(columns)
+            else:
+                edges = edges[columns].dropna(subset=columns).drop_duplicates().reset_index(drop=True)
+        graph = graph.edges(edges, graph._source, graph._destination)
     if graph._nodes is None:
         graph = graph.materialize_nodes()
     nodes = graph._nodes
@@ -148,8 +151,6 @@ def _nodes_and_links(g: "Plottable", max_nodes: int, max_edges: int) -> Tuple[Li
     if node_column is None and "id" in nodes.columns:
         node_column = "id"
     node_ids = _reduce_node_ids(nodes, node_column, max_nodes)
-    src_col = graph._source if graph._source is not None else "s"
-    dst_col = graph._destination if graph._destination is not None else "d"
     links: List[Tuple[str, str]] = []
     edges = graph._edges
     if edges is not None and len(edges) > 0 and src_col in edges.columns and dst_col in edges.columns:

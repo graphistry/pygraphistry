@@ -1,3 +1,5 @@
+import re
+
 import pandas as pd
 import numpy as np
 import pytest
@@ -378,8 +380,65 @@ def test_polars_integer_ids_with_a_missing_endpoint_stay_integers():
     assert to_mermaid(g) == 'flowchart LR\n  n0["1"]\n  n1["2"]\n  n2["3"]\n  n0 --> n1\n  n1 --> n2\n'
 
 
-def test_fractional_ids_are_left_as_written():
-    edges = pd.DataFrame({"s": [1.5, 2.0], "d": [2.0, 1.5]})
-    g = graphistry.edges(edges, "s", "d")
+def _links(g):
+    """Arrows of both exports as (source label, destination label), checked to agree."""
+    dot = re.findall(r'"([^"]*)" -> "([^"]*)";', to_dot(g))
+    mermaid_text = to_mermaid(g)
+    labels = dict(re.findall(r'(n\d+)\["([^"]*)"\]', mermaid_text))
+    mermaid = [(labels[a], labels[b]) for a, b in re.findall(r"(n\d+) --> (n\d+)", mermaid_text)]
+    assert dot == mermaid
+    return dot
 
-    assert '  "1.5" -> "2.0";' in to_dot(g)
+
+BIG = 2**53 + 1
+ID_CASES = {
+    "fractional_nodes": ([1.0, 1.5], [1.0], [1.5], [("1", "1.5")]),
+    "asymmetric_columns": (None, [1.0, 1.5], [2, 1], [("1", "2"), ("1.5", "1")]),
+    "nan_beside_fractions": (None, [1.0, np.nan, 1.5], [1.5, 2.0, 2.0], [("1", "1.5"), ("1.5", "2")]),
+    "nullable_above_2_53": (
+        pd.array([BIG, 2], dtype="Int64"),
+        pd.array([BIG, None], dtype="Int64"),
+        pd.array([2, 3], dtype="Int64"),
+        [(str(BIG), "2")],
+    ),
+    "literal_strings": (None, ["1.0"], ["1"], [("1.0", "1")]),
+}
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("bound", [True, False])
+@pytest.mark.parametrize("case", list(ID_CASES))
+def test_each_id_has_one_spelling(case, bound, engine):
+    nodes, sources, destinations, expected = ID_CASES[case]
+    if nodes is None and not bound:
+        pytest.skip("deriving nodes needs bound endpoints")
+    edges = pd.DataFrame({"s": sources, "d": destinations})
+    node_table = None if nodes is None else pd.DataFrame({"id": nodes})
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        edges = pl.from_pandas(edges)
+        node_table = None if node_table is None else pl.from_pandas(node_table)
+    g = graphistry.edges(edges, "s", "d") if bound else graphistry.edges(edges)
+    if node_table is not None:
+        g = g.nodes(node_table, "id")
+
+    assert _links(g) == expected
+
+
+@pytest.mark.parametrize("with_nodes", [True, False])
+def test_arrow_float_ids(with_nodes):
+    pytest.importorskip("pyarrow")
+    dtype = "float64[pyarrow]"
+    edges = pd.DataFrame({"s": pd.array([1.0, None], dtype=dtype), "d": pd.array([2.0, 3.0], dtype=dtype)})
+    g = graphistry.edges(edges, "s", "d")
+    if with_nodes:
+        g = g.nodes(pd.DataFrame({"id": pd.array([1.0, 2.0], dtype=dtype)}), "id")
+
+    assert _links(g) == [("1", "2")]
+
+
+def test_float_index_ids_match_integer_endpoints():
+    nodes = pd.DataFrame({"name": ["a", "b"]}, index=[1.0, 2.0])
+    g = graphistry.nodes(nodes).edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
+
+    assert _links(g) == [("1", "2")]
