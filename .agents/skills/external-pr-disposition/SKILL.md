@@ -17,6 +17,9 @@ Use this skill when catching up on open **external (fork) contributor PRs** and 
 decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
 [internal-pr-disposition](../internal-pr-disposition/SKILL.md).
 
+Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before reviewing GPU implementations. Stop for missing author runs and offer CPU-only preparation.
+Record the request URL, UTC time and follow-up date. Include an agent-assisted [GPU recipe](../../../docs/contributing/gfql-gpu-colab.md) in the first response. After about seven days, check for new evidence, access trouble, a CPU split or a justified priority takeover. For an unsupported refusal, propose closure with credit and reopening steps. Check authority before acting.
+
 ## Prerequisites (Mandatory)
 
 1. **Screen every unscreened external head with LLM content analysis first.** Follow
@@ -55,6 +58,108 @@ decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
    Keep the issue open and, with approval, comment with the remaining repros.
    Hold the merge if unintended closure is still possible.
 
+## Who should finish the change?
+
+Before asking for revisions, compare a maintainer finish with returning work
+to the contributor. Include the choice and its strongest counterargument in
+each disposition. Base it on the actual diff and reproducer.
+
+- Estimate the remaining implementation, positive and negative tests,
+  integration and contributor turnaround for both options. Count work we
+  already owe, including performance verification, only once. Note ownership,
+  recent activity, overlap, credit, branch permissions and the risk of
+  conflicting edits. Age alone does not decide ownership.
+- Prefer a maintainer finish when the change is narrow, the intended behavior
+  is clear, and we can prove the correction with less work than another review
+  round. Try it in a disposable tree first. Keep contributor authorship and
+  tests. Avoid competing branches or changes to a fork without authority.
+- Ask the contributor when they can resolve a real design choice or wider
+  implementation more effectively. Explain why. Consolidate all known issues,
+  repros, expected behavior, controls, documentation and stacking guidance
+  into one reply. Keep our own validation responsibilities explicit.
+- Read the contributor's validation notes. State which results they observed
+  and which maintainers reproduced. Assign additional versions and private workloads to maintainers after the contributor baseline. Offer public reproductions or optional hosted
+  hardware only when useful. Keep private data and internal paths out of replies.
+- For either path, compare base, submitted head and repair. Include a failing
+  case, nearby unaffected queries and independent expected results. For hot
+  paths, measure representative workloads across relevant engines and datasets,
+  including commercial cases privately, with two matched baseline runs. Use
+  existing queries where they exercise the change or add a targeted query.
+  Check correctness before timing. Record skips, fallbacks and remaining gaps.
+- Record the owner, next step and exact authority. Execute standing approvals
+  once evidenced. A maintainer finish does not waive review, CI, issue closure
+  checks or merge permissions. Recheck the head and discussion before acting.
+
+### Close the loop with the contributor
+
+After checking the latest head, thread, other owners and posting authority,
+send one clear handoff. Thank the author, say which changes and validation
+maintainers will finish, and explicitly release the author from any superseded
+requests. Preserve attribution and track the original PR through landing.
+If contributor work remains, consolidate correctness, compatibility, docs,
+performance and stack findings into one actionable response. Distinguish
+required changes from checks maintainers own. Do not repeat pending requests.
+Record the verified permalink, owner and next trigger. A new push during
+drafting requires reconciliation before posting.
+
+### When the author should lead the next revision
+
+If the remaining design or implementation is too broad for a small maintainer
+finish, complete a substantive first pass before asking for changes. Check the
+full diff for independent blockers. In one appreciative reply, label the review
+partial, include the smallest repro and expected result for each known problem,
+and explain which changes would unblock the next pass. Name the areas still
+to review and link the relevant [review criteria](../review/SKILL.md) and
+[contributor guidance](../contribute/SKILL.md). Translate those criteria into
+specific requests the author can complete. Keep private workloads and wider
+platform checks with maintainers. Invite questions and say when you will
+review again. A partial review leaves the acceptance gates open.
+
+For example, adapt this to the actual evidence and use public links in the reply.
+
+> Thanks for the new parser tests. This is a first pass. The empty-input case
+> still returns a row where the documented result is empty. Could you add the
+> reproducer above as a regression test and fix that case? We still need to
+> check the lazy path and measure larger inputs here. Please flag any cases
+> we missed. We look forward to reviewing the next revision.
+
+When closing a resolved or superseded contribution, thank the people involved,
+point to the landed change and preserved credit, and invite missed cases or
+reproduction details on the thread. Track substantive replies after closure.
+
+## Triage before requesting another contributor round
+
+- Match the PR head to its checks, statuses, review and CI approval. Refresh
+  on a mismatch. Track merge conflicts separately from CI. A green old head
+  can conflict with the current base. An absent required check is unresolved.
+- Trace a failed summary or artifact download to the job that should have
+  produced it. For example, lint may skip a test job while the coverage job
+  still runs. Ask for coverage changes only when a measured gap supports them.
+  If all prerequisites passed, check the workflow conditions and artifact names.
+- Review the oldest unanswered contributions and recent author updates each
+  cycle. Check human replies and parallel maintainer work before deciding who
+  owes the next step. A bot message or an editable fork grants no authority.
+- Track acknowledged, validated and landed changes separately. Record a head,
+  evidence, next owner and resume condition. After a maintainer push, verify
+  the resulting SHA and restart affected checks before proposing a merge.
+
+### Queue reports and interrupted CI
+
+Count open drafts and other base branches separately. For non-draft changes
+targeting develop, split passing checks by mergeability. Keep review holds
+visible even on clean heads. Check issue comments, inline reviews, linked
+issues and prior maintainer replies before calling a thread unanswered.
+Report how many changes landed in the stated interval. Never infer throughput
+from the number of passing jobs.
+
+Separate a cancelled job from a failed test. Check for a replacement run,
+the required gate and the first failing dependency. For missing coverage
+artifacts, identify the producer. Before asking for another push, collect
+independent failures from the same head and give one reproducible request.
+If the author has already received a specific request, avoid repeating it.
+On a changed head, screen again before approving eligible non-draft
+pull_request runs. A draft or a different base needs separate triage.
+
 ## Which decisions belong in the report
 
 Apply this filter at every queue size, including a single PR. Check current owner
@@ -83,6 +188,24 @@ before approval and verify the run state afterward. A changed head requires a
 fresh screen. Respect explicit holds and stop on an incomplete or failed screen.
 CI approval grants no code review approval, public reply or merge.
 
+## When to merge
+
+Separate blockers to merging today from blockers to conditional approval.
+When behavior and repair scope are bounded and the remaining checks have
+objective pass criteria, propose one conditional grant. State the target,
+permitted edits, merge method and any separate authority needed for fork
+writes, replies, admin override or closure. Never infer one from another.
+
+Name the owner and the evidence needed for each outstanding gate. If approval
+must wait, explain the specific unresolved choice or risk and the trigger to
+revisit. Pending tests alone do not explain why the owner must wait.
+
+Before acting, recheck the actual head, base, scope, holds, review findings,
+linked issues and required CI. Re-screen changed outside content. Respect
+SHA restrictions. Stop on failed gates or out-of-scope changes. Once all
+authorized conditions hold, execute without re-asking and record the verified
+merge commit and issue state.
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
@@ -110,10 +233,13 @@ CI approval grants no code review approval, public reply or merge.
 ### PR #<number> — <title>
 https://github.com/graphistry/pygraphistry/pull/<number>
 
-- **ACTION:** `<MERGE | PREAUTHORIZE MERGE | REQUEST CHANGES | ASK AUTHOR TO MARK READY | HOLD / PERF-GATED | HOLD / PRIVATE | CLOSE>` — <1-line decision>
+- **ACTION:** `<MERGE | PREAUTHORIZE MERGE | MAINTAINER FINISH | REQUEST CHANGES | ASK AUTHOR TO MARK READY | HOLD / PERF-GATED | HOLD / PRIVATE | CLOSE>` — <1-line decision>
+- **Owner decision now** — <exact grant, existing authority or specific obstacle to preauthorization>
+- **Merge when** — <owners, observable pass criteria and stop conditions>
 - **Author / Head / Base / State:** `@<login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
 - **Closes linked issue:** <#number — VERIFIED | PARTIAL (remaining cases) | NOT CHECKED (reason), evidence per issue, or N/A if none>
 - **Why it did not land last time:** <concrete blocker>
+- **Who finishes and why** — <compare maintainer and contributor effort, risk, outstanding tests and time to land. State the strongest reason to choose the alternative, decision, owner and next step.>
 - **Engineering context (plain English):**
   - *User-visible change:* <what breaks on develop and what changes>
   - *How the code works & tradeoffs:* <files, mechanism, choke-point/single-pass check>
