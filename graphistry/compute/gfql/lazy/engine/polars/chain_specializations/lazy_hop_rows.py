@@ -65,6 +65,44 @@ def _matches_are_few(nodes: "pl.LazyFrame", edges: "pl.LazyFrame", edge_match: D
     return bool(edge_match) and rows(filter_by_dict_polars(edges, edge_match)) <= limit
 
 
+def _top_rows(
+    joined: "pl.LazyFrame", found: "pl.DataFrame", items: Sequence[Sequence[object]], paging: List[ASTCall],
+    distinct: bool, read: Set[Tuple[str, str]],
+) -> Optional["pl.LazyFrame"]:
+    """The match table cut to the rows the query can return, so it is never held whole; None keeps it whole.
+
+    Cuts only when every returned column is a plain property read and the sort is one a plain sort reproduces."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _order_keys_hold_list_like_values
+
+    source = {str(output): str(expression) for output, expression in items}
+    if not set(source.values()) <= set(joined.collect_schema().names()):
+        return None
+    counts: List[int] = []
+    for call in paging[1:]:
+        value = call.params.get("value")
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return None
+        counts.append(value)
+    # judged on every endpoint value, not only on the rows kept: the sort of list-like text differs
+    if _order_keys_hold_list_like_values(found, [pl.col(prop) for prop in sorted({prop for _, prop in read})]):
+        return None
+    if distinct:
+        joined = joined.unique(subset=list(dict.fromkeys(source.values())), keep="any")
+    sort_cols: List[str] = []
+    descending: List[bool] = []
+    seen_cols: Set[str] = set()
+    for key, direction in paging[0].params.get("keys", []):
+        col = source[str(key)]
+        if col not in seen_cols:
+            seen_cols.add(col)
+            sort_cols.append(col)
+            descending.append(str(direction).lower() == "desc")
+    # openCypher: null is the largest value
+    return joined.sort(sort_cols, descending=descending,
+                       nulls_last=[not d for d in descending]).head(sum(counts))
+
+
 def try_execute_lazy_hop_rows(
     base_graph: Plottable,
     compiled_query: "CompiledCypherQuery",
@@ -201,10 +239,16 @@ def try_execute_lazy_hop_rows(
     a_rows, b_rows = side(a, a_match, from_a), side(b, b_match, from_b)
     if a_rows is None or b_rows is None:
         return None
-    table = pairs.join(a_rows, on=from_a, how="inner").join(b_rows, on=from_b, how="inner").drop([from_a, from_b])
-    text = [column for column in table.columns if table.schema[column] == pl.String]
-    if _columns_have_temporal_constructor_text(table, text):
+    joined = (pairs.lazy().join(a_rows.lazy(), on=from_a, how="inner")
+              .join(b_rows.lazy(), on=from_b, how="inner").drop([from_a, from_b]))
+    cut = _top_rows(joined, found, items, paging, suffix[0].function == "distinct", read)
+    # a cut table does not show every value, so then the endpoint values are checked, before it is built
+    checked = (pairs.join(a_rows, on=from_a, how="inner").join(b_rows, on=from_b, how="inner").drop([from_a, from_b])
+               if cut is None else found)
+    text = [column for column in checked.columns if checked.schema[column] == pl.String]
+    if _columns_have_temporal_constructor_text(checked, text):
         return None  # the general path normalizes or declines this text; never return it raw
+    table = checked if cut is None else _collect(cut)
 
     from graphistry.compute.chain import chain as chain_impl
     from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
