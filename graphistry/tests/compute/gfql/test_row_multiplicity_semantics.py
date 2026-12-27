@@ -507,3 +507,23 @@ def test_distinct_range_prefix_keeps_endpoint_route(pattern: str) -> None:
     graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
     expected = [2, 3, 4, 5, 6] if pattern == "[*1..4]" else [4, 5, 6]
     assert sorted(graph.gfql(query, engine="pandas")._nodes["v"].to_list()) == expected
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize(
+    "src,dst",
+    [([1], [0]), ([0], [0]), ([0], [1]), ([0, 1], [1, 0]), ([1, 1, 0], [0, 0, 0])],
+)
+def test_undirected_zero_one_carried_rows(lazy: bool, src: List[int], dst: List[int]) -> None:
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": [0, 1]})
+    edges = pl.DataFrame({"s": src, "d": dst, "eid": list(range(len(src)))})
+    graph = graphistry.nodes(nodes.lazy() if lazy else nodes, "id").edges(
+        edges.lazy() if lazy else edges, "s", "d", edge="eid"
+    )
+    query = "MATCH (s {id:0})-[*0..1]-(m) WITH DISTINCT m MATCH (m)-[t]->(d) RETURN t.eid AS v"
+    result = graph.gfql(query, engine="polars")._nodes
+    if isinstance(result, pl.LazyFrame):
+        result = result.collect()
+    # Every source is the seed or its neighbor. Each outgoing edge contributes once.
+    assert sorted(result["v"].to_list()) == list(range(len(src)))
