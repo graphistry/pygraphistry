@@ -83,20 +83,20 @@ def _projection_reads_node_properties(
     alias_targets: Mapping[str, ASTObject],
     relationship_count: int,
     params: Optional[Mapping[str, object]],
-    fixed_length: bool,
     bag_preserving_whole_row_aliases: AbstractSet[str],
+    allow_shadowed_order_by_aliases: bool = False,
 ) -> bool:
     """Check projection and ordering expressions for binding-row eligibility."""
     texts = [(item.expression.text, item.span.line, item.span.column, alias_targets) for item in items]
     if order_by is not None:
         # A projected name shadows a MATCH variable in ORDER BY, including inside expressions.
         order_targets = alias_targets
-        if fixed_length:
+        if allow_shadowed_order_by_aliases:
             outputs = {item.alias for item in items if item.alias is not None}
             order_targets = {name: target for name, target in alias_targets.items() if name not in outputs}
         texts.extend(
-            (item.expression.text, item.span.line, item.span.column, order_targets)
-            for item in order_by.items
+            (order_item.expression.text, order_item.span.line, order_item.span.column, order_targets)
+            for order_item in order_by.items
         )
     saw_node_prop_ref = False
     for text, line, column, targets in texts:

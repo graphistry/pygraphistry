@@ -2560,7 +2560,7 @@ def _forces_relationship_multiplicity_projection_bindings(
     ``alias.prop`` ref, or a scalar expression reading node properties
     (``b.k + 1``) -- whole-row refs and function-wrapped alias refs
     (``keys(r)``, entity markers) keep the conservative source-table path;
-    variable-length arms are excluded."""
+    fixed patterns and bounded unnamed ranges use projected ORDER BY names."""
     if relationship_count <= 0 or not alias_targets:
         return False
     if any(clause.optional for clause in query.matches) and not _sole_leading_optional_match(query):
@@ -2569,6 +2569,16 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
+    ranges = [
+        rel
+        for clause in query.matches
+        for pattern in clause.patterns
+        for rel in pattern
+        if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
+    ] if order_by is not None else []
+    allow_shadowed_order_by_aliases = all(
+        rel.variable is None and rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
+    )
     from graphistry.compute.gfql.cypher import projection_planning as _projection
 
     return _projection._projection_reads_node_properties(
@@ -2577,7 +2587,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         relationship_count=relationship_count,
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
-        fixed_length=not any(_clause_has_variable_length_relationship(clause) for clause in query.matches),
+        allow_shadowed_order_by_aliases=allow_shadowed_order_by_aliases,
     )
 
 
