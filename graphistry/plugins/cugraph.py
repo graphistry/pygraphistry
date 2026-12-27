@@ -6,7 +6,7 @@ import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import ModuleType
-from typing_extensions import Concatenate, ParamSpec
+from typing_extensions import Concatenate, ParamSpec, TypeGuard
 
 from graphistry.constants import NODE
 from graphistry.compute.device_order import (
@@ -129,9 +129,15 @@ def _append_missing_component_nodes(
     """
     if node_col is None:
         raise ValueError('node column must be provided')
-    missing_nodes = nodes.loc[
-        ~nodes[node_col].isin(out[node_col]), [node_col]
-    ].drop_duplicates(subset=[node_col])
+    if out[node_col].dtype != nodes[node_col].dtype:
+        out = out.copy()
+        out[node_col] = out[node_col].astype(nodes[node_col].dtype)
+    if len(out) == 0:
+        missing_nodes = nodes[[node_col]].drop_duplicates(subset=[node_col])
+    else:
+        missing_nodes = nodes.loc[
+            ~nodes[node_col].isin(out[node_col]), [node_col]
+        ].drop_duplicates(subset=[node_col])
     if not len(missing_nodes):
         return out
 
@@ -147,6 +153,9 @@ def _append_missing_component_nodes(
         out[component_col] = out[component_col].astype(label_dtype)
     missing_nodes = missing_nodes.reset_index(drop=True)
     missing_nodes[component_col] = series_factory(singleton_labels, dtype=label_dtype)
+    if len(out) == 0:
+        return missing_nodes[[node_col, component_col]]
+    missing_nodes = missing_nodes[list(out.columns)]
     return concat_factory([out, missing_nodes], ignore_index=True)
 
 
@@ -847,6 +856,118 @@ def _carried(before: Plottable, after: Plottable, written: Iterable[str]) -> Plo
     return after
 
 
+_TRAVERSAL_SOURCE_PARAMS: Dict[str, str] = {
+    'bfs': 'start',
+    'bfs_edges': 'start',
+    'sssp': 'source',
+    'shortest_path': 'source',
+    'shortest_path_length': 'source',
+}
+
+
+def _series_contains_vertex(series: SeriesT, value: NodeId) -> bool:
+    if len(series) == 0:
+        return False
+    dtype = series.dtype.categories.dtype if series.dtype.name == 'category' else series.dtype
+    is_num_series = pd.api.types.is_numeric_dtype(dtype) and not pd.api.types.is_bool_dtype(dtype)
+    is_num_value = isinstance(value, (int, float, np.number)) and not isinstance(value, bool)
+    if is_num_series != is_num_value:
+        return False
+    if pd.api.types.is_unsigned_integer_dtype(dtype) and isinstance(value, (int, float, np.number)) and value < 0:
+        return False
+    return bool((series == value).any())
+
+
+def _is_scalar_vertex(value: object) -> TypeGuard[NodeId]:
+    return value is not None and not isinstance(value, (list, tuple, set, dict, pd.Series, pd.DataFrame, np.ndarray)) and not is_cudf_series(value)
+
+
+def _isolated_source_traversal_result(
+    self: Plottable,
+    alg: str,
+    out_col: Optional[str],
+    params: Dict[str, object],
+) -> Optional[Plottable]:
+    source_key = _TRAVERSAL_SOURCE_PARAMS.get(alg)
+    if source_key is None or self._nodes is None or self._node is None:
+        return None
+    if alg == 'shortest_path_length' and params.get('target') is not None:
+        return None
+    start_val = params.get(source_key)
+    if not _is_scalar_vertex(start_val):
+        return None
+    import cudf
+    if not isinstance(self._nodes, (pd.DataFrame, cudf.DataFrame)):
+        return None
+    edges = self._edges
+    if edges is not None and not isinstance(edges, (pd.DataFrame, cudf.DataFrame)):
+        return None
+
+    has_edges = edges is not None and len(edges) > 0
+    if has_edges and edges is not None and self._source is not None and self._destination is not None:
+        if (
+            _series_contains_vertex(edges[self._source], start_val)
+            or _series_contains_vertex(edges[self._destination], start_val)
+        ):
+            return None
+
+    if not _series_contains_vertex(self._nodes[self._node], start_val):
+        if not has_edges:
+            raise ValueError(f'{alg}: {source_key} vertex {start_val!r} is not in the graph')
+        return None
+
+    g = self.materialize_nodes(engine=EngineAbstract.CUDF)
+    node_col = g._node
+    assert node_col is not None
+    expected_cols = node_compute_algs_to_attr[alg]
+    if not isinstance(expected_cols, list):
+        expected_cols = [expected_cols]
+    dist_col = alg if out_col is None else out_col
+
+    if alg in ('bfs', 'bfs_edges'):
+        dist_series = cudf.Series([0], dtype=np.int32)
+    else:
+        weight_dtype: object = np.float64
+        if (
+            self._edge_weight is not None
+            and edges is not None
+            and self._edge_weight in edges.columns
+            and pd.api.types.is_numeric_dtype(edges[self._edge_weight].dtype)
+        ):
+            weight_dtype = edges[self._edge_weight].dtype
+        dist_series = cudf.Series([0], dtype=weight_dtype)
+
+    node_dtype = g._nodes[node_col].dtype
+    out_data: Dict[str, object] = {
+        node_col: cudf.Series([start_val], dtype=node_dtype),
+        dist_col: dist_series,
+    }
+    if 'predecessor' in expected_cols:
+        if pd.api.types.is_signed_integer_dtype(node_dtype):
+            out_data['predecessor'] = cudf.Series([-1], dtype=node_dtype)
+        elif pd.api.types.is_unsigned_integer_dtype(node_dtype):
+            try:
+                out_data['predecessor'] = cudf.Series([None], dtype=node_dtype)
+            except (TypeError, ValueError):
+                dtype_name = str(node_dtype)
+                nullable_dtype = (
+                    dtype_name.replace('uint', 'UInt')
+                    if dtype_name.startswith('uint')
+                    else 'object'
+                )
+                try:
+                    out_data['predecessor'] = cudf.Series([pd.NA], dtype=nullable_dtype)
+                except (TypeError, ValueError):
+                    out_data['predecessor'] = cudf.Series([None], dtype='object')
+        else:
+            out_data['predecessor'] = cudf.Series([None], dtype=node_dtype)
+
+    out = cudf.DataFrame(out_data)
+    nodes_base = g._nodes[[x for x in g._nodes.columns if x not in out.columns or x == node_col]]
+    nodes_gdf = nodes_base.merge(out, how='left', on=node_col)
+    return _carried(self, g.nodes(nodes_gdf), [c for c in out.columns if c != node_col])
+
+
 def compute_cugraph_core(
     self: Plottable,
     alg: str, out_col: Optional[str] = None, params: dict = {},
@@ -938,19 +1059,33 @@ def compute_cugraph_core(
 
     params = dict(params)
 
+    g_provided = G
     if G is None:
+        if alg in _TRAVERSAL_SOURCE_PARAMS and (
+            self._edges is None or (not is_dask_cudf_df(self._edges) and len(self._edges) == 0)
+        ):
+            isolated_result = _isolated_source_traversal_result(self, alg, out_col, params)
+            if isolated_result is not None:
+                return isolated_result
         G = _build_or_reuse(self, alg in _TRANSPOSED_ARC_ALGS and kind != 'BiPartiteGraph', kind, directed)
 
     if alg in node_compute_algs_to_attr:
-        if G.is_multi_gpu():
-            distributed = _find_cugraph_entrypoint(cugraph, f'dask.{alg}')
-            if distributed is None:
-                raise NotImplementedError(
-                    f"distributed cuGraph does not support {alg} through this plugin"
-                )
-            out = _call_cugraph(distributed, G, **params)
-        else:
-            out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
+        try:
+            if G.is_multi_gpu():
+                distributed = _find_cugraph_entrypoint(cugraph, f'dask.{alg}')
+                if distributed is None:
+                    raise NotImplementedError(
+                        f"distributed cuGraph does not support {alg} through this plugin"
+                    )
+                out = _call_cugraph(distributed, G, **params)
+            else:
+                out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
+        except ValueError:
+            if g_provided is None:
+                isolated_result = _isolated_source_traversal_result(self, alg, out_col, params)
+                if isolated_result is not None:
+                    return isolated_result
+            raise
         if isinstance(out, tuple):
             out = out[0]
         if G.is_multi_gpu():
