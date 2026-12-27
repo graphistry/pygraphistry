@@ -208,6 +208,7 @@ def _fake_rmm(monkeypatch, frame, current):
     rmm = _module(mr=_module(get_current_device_resource=lambda: current[0],
                              set_current_device_resource=lambda resource: current.__setitem__(0, resource)))
     for name, module in {
+        "cupy.cuda.runtime": _module(getDevice=lambda: 0),
         "rmm": rmm, "cudf_polars": _module(__version__="26.12.00"),
         "cudf_polars.containers": _module(DataFrame=frame), "cudf_polars.dsl": _module(),
         "cudf_polars.dsl.ir": _module(DataFrameScan=_scan_class()),
@@ -390,9 +391,9 @@ def test_the_wrapper_passes_through_unless_a_kept_column_is_read():
     assert run(table) == "uploaded as today"
     cache, _ = _cache()
     cache.keep(table)
-    dc._CACHES.add(cache)
-    assert run(table) == {"src": (1, 2, 3, 4)}
-    assert run(_table().with_columns(pl.col("src") + 1)) == "uploaded as today"
+    with dc._activate((cache,)):
+        assert run(table) == {"src": (1, 2, 3, 4)}
+        assert run(_table().with_columns(pl.col("src") + 1)) == "uploaded as today"
     assert len(scan.calls) == 2
     del cache
     gc.collect()
@@ -406,7 +407,6 @@ def _kept_scan():
     dc.install(scan)
     cache, _ = _cache()
     cache.keep(table)
-    dc._CACHES.add(cache)
 
     def run(frame):
         return scan.do_evaluate({"src": None}, frame, ("src",), context=_Context())
@@ -418,23 +418,18 @@ def _kept_scan():
 def test_each_scan_of_a_kept_graph_is_recorded_for_explain():
     index_trace = pytest.importorskip("graphistry.compute.gfql.index.api").index_trace
     run, table, cache = _kept_scan()
-    try:
-        with index_trace() as steps:
-            run(table)
-            run(table)
-            run(table.with_columns(pl.col("src") + 1))
-    finally:
-        dc._CACHES.discard(cache)
+    with dc._activate((cache,)), index_trace() as steps:
+        run(table)
+        run(table)
+        run(table.with_columns(pl.col("src") + 1))
     assert [step["served"] for step in steps if step.get("seam") == "device_cache"] == [True, True, False]
 
 
 def test_switched_off_every_scan_uploads_as_today(monkeypatch):
     run, table, cache = _kept_scan()
     monkeypatch.setattr(dc, "_serve_from_caches", lambda *args: None)  # what the route switch does
-    try:
+    with dc._activate((cache,)):
         assert run(table) == "uploaded as today" and cache.stats["uploads_held"] == 0
-    finally:
-        dc._CACHES.discard(cache)
 
 
 _TODAY = "uploaded as today"
@@ -466,7 +461,7 @@ def test_query_scope_serves_the_graphs_own_buffers_and_frees_them(monkeypatch, f
         with dc.kept_for_query(g, dc.GpuKeep(10 ** 9), "polars-gpu") as cache:
             assert _scan(scan, g._edges) == _SERVED  # the caller's own frame is served: no copy was made
             assert _scan(scan, g._edges) == _SERVED and record.uploads == ["src"]
-            assert cache not in dc._CACHES
+            assert dc._ACTIVE.get() == (cache,)
             if fails:
                 raise KeyError("the query failed")
     assert cache.stats["held_columns"] == 0 and cache.stats["kept_columns"] == 0
@@ -477,12 +472,14 @@ def test_query_scope_serves_the_graphs_own_buffers_and_frees_them(monkeypatch, f
 def test_off_overrides_a_kept_graph_and_a_nested_query_does_not_undo_it(monkeypatch):
     _, scan = _stand_in(monkeypatch)
     kept = dc.keep_on_gpu(_graph(), 10 ** 9)
-    assert _scan(scan, kept._edges) == _SERVED
+    with dc.kept_for_query(kept, None, "polars-gpu"):
+        assert _scan(scan, kept._edges) == _SERVED
     with dc.kept_for_query(kept, "off", "polars-gpu"):
         assert _scan(scan, kept._edges) == _TODAY
         with dc.kept_for_query(kept, None, "polars-gpu"):
             assert _scan(scan, kept._edges) == _TODAY
-    assert _scan(scan, kept._edges) == _SERVED
+    with dc.kept_for_query(kept, None, "polars-gpu"):
+        assert _scan(scan, kept._edges) == _SERVED
 
 
 @pytest.mark.route_engaged("device-cache")
@@ -514,7 +511,7 @@ def test_each_thread_chooses_for_itself(monkeypatch):
     for thread in threads:
         thread.join()
     assert seen == {"off": _TODAY, "own": _SERVED, "own, session table": _TODAY,
-                    "outside, session table": _SERVED, "outside, query table": _TODAY}
+                    "outside, session table": _TODAY, "outside, query table": _TODAY}
 
 
 @pytest.mark.parametrize("gpu_keep, engine, word", [
@@ -570,3 +567,48 @@ def test_keep_on_gpu_returns_a_copy_that_carries_the_cache(monkeypatch):
     assert dc.keep_on_gpu(g, 10 ** 9)._gfql_gpu_cache is not kept._gfql_gpu_cache  # a second keep is not refused
     with pytest.raises(ValueError, match="eager polars"):
         dc.keep_on_gpu(g.edges(_table().lazy(), "src", "dst"), 10 ** 9)
+
+
+def test_unrelated_thread_does_not_inherit_session_during_opt_out(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    record, scan = _stand_in(monkeypatch)
+    kept = _graph().gfql_keep_on_gpu(max_bytes=1000)
+    with dc.kept_for_query(kept, "off", "polars-gpu"), ThreadPoolExecutor(1) as pool:
+        assert pool.submit(_scan, scan, kept._edges).result(timeout=10) == _TODAY
+    assert not record.uploads
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_changed_cuda_device_refused_before_using_a_session(monkeypatch, warm):
+    current, device, uploads = ["original"], [0], []
+
+    class Frame:
+        stream = _module(synchronize=lambda: None)
+
+        def __init__(self, columns=None, stream=None):
+            self.columns = columns or [self]
+
+        def copy(self):
+            return self
+
+        def rename(self, name):
+            return self
+
+        @classmethod
+        def from_polars(cls, df, stream):
+            uploads.append(device[0])
+            return cls()
+
+    _fake_rmm(monkeypatch, Frame, current)
+    monkeypatch.setattr(sys.modules["cupy.cuda.runtime"], "getDevice", lambda: device[0])
+    backend = dc.cudf_backend("kept")
+    cache = dc.DeviceColumnCache(1000, backend.upload, backend.assemble)
+    frame = _table()
+    cache.keep(frame)
+    if warm:
+        cache.serve(frame, ["src"], None)
+    device[0] = 1
+    with pytest.raises(ValueError, match="CUDA device"):
+        cache.serve(frame, ["src"], None)
+    assert uploads == ([0] if warm else []) and current == ["original"]

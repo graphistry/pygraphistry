@@ -5,7 +5,7 @@ table to the device in one place, ``DataFrameScan.do_evaluate``; a wrapper there
 the copy made on first use. A column is recognised by its host buffers, so a renamed or selected column is the same
 column, and any other column uploads as it does without this module. Nothing is ever answered differently or on
 the CPU. The wrapper is installed only for cudf-polars versions whose method has been checked, and calls straight
-through while no graph is kept.
+through outside the active GFQL context. A session is bound to its original CUDA device.
 
 ``gfql(..., gpu_keep=...)`` chooses per query, through a context variable: None serves the graph's kept tables,
 ``"off"`` serves nothing, ``GpuKeep(max_bytes=...)`` keeps tables for that query only and frees them on the way out.
@@ -212,11 +212,19 @@ def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
     DataFrame = importlib.import_module("cudf_polars.containers").DataFrame
     DataFrameScan = importlib.import_module("cudf_polars.dsl.ir").DataFrameScan
 
+    runtime = importlib.import_module("cupy.cuda.runtime")
+    device_id = runtime.getDevice()
+
+    def check_device() -> None:
+        if runtime.getDevice() != device_id:
+            raise ValueError("kept columns belong to another CUDA device")
+
     with _RESOURCE_LOCK:
         resource = memory_resource if memory_resource is not None else rmm.mr.get_current_device_resource()
 
     def upload(series: "pl.Series", stream: CudaStream, hold: bool) -> DeviceFrame:
         with _RESOURCE_LOCK:
+            check_device()
             if not hold:
                 return DataFrame.from_polars(pl.DataFrame([series]), stream=stream)
             previous = rmm.mr.get_current_device_resource()
@@ -230,6 +238,7 @@ def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
 
     def assemble(parts: List[Tuple[str, DeviceFrame]], stream: CudaStream) -> DeviceFrame:
         with _RESOURCE_LOCK:
+            check_device()
             return DataFrame([one.columns[0].copy().rename(name) for name, one in parts], stream=stream)
 
     return Backend(DataFrameScan, str(cudf_polars.__version__), upload, assemble)
@@ -251,11 +260,9 @@ GpuKeepSetting = Optional[Union[GpuKeep, Literal["off"]]]
 EngineSetting = Union[str, Enum]
 
 
-_CACHES: "weakref.WeakSet[DeviceColumnCache]" = weakref.WeakSet()
 _WRAPPED: "weakref.WeakSet[Type[ScanClass]]" = weakref.WeakSet()
-register_exempt("_CACHES", "Live kept-table caches, held weakly; clearing it would free tables a caller is using.")
 register_exempt("_WRAPPED", "Which classes carry the wrapper; forgetting one would wrap it twice.")
-#: the caches the running gfql call of this thread may serve from; None outside one: every live session cache
+#: the caches the running gfql call of this thread may serve from; None outside a query
 _ACTIVE: "ContextVar[Optional[Tuple[DeviceColumnCache, ...]]]" = ContextVar("gfql_gpu_keep", default=None)
 _INSTALL_LOCK = threading.Lock()
 
@@ -281,7 +288,7 @@ def _serve_from_caches(frame: "pl.DataFrame", names: List[str], stream: CudaStre
     from graphistry.compute.gfql.index.api import record_fast_path_decision
 
     active = _ACTIVE.get()
-    for cache in (list(_CACHES) if active is None else active):
+    for cache in active or ():
         before = cache.stats["hits"]
         served = cache.serve(frame, names, stream)
         if served is not None:
@@ -304,7 +311,7 @@ def install(scan_class: Type[ScanClass]) -> None:
             projection: Optional[Tuple[str, ...]], *, context: _Context,
         ) -> DeviceFrame:
             active = _ACTIVE.get()
-            if (_CACHES if active is None else active) and len(schema):
+            if active and len(schema):
                 import polars as pl
 
                 frame = df if isinstance(df, pl.DataFrame) else pl.DataFrame._from_pydf(df)
@@ -337,7 +344,8 @@ def _eager_tables(g: "Plottable") -> List["pl.DataFrame"]:
 def _checked_backend(memory_resource: Optional[MemoryResource]) -> Backend:
     backend = cudf_backend(memory_resource)
     # a class already wrapped was checked then; checking again would read the wrapper
-    reason = None if backend.scan_class in _WRAPPED else unsupported_reason(backend.scan_class, backend.version)
+    with _INSTALL_LOCK:
+        reason = None if backend.scan_class in _WRAPPED else unsupported_reason(backend.scan_class, backend.version)
     if reason is not None:
         raise ValueError(f"cannot keep tables on the GPU: {reason}")
     return backend
@@ -388,7 +396,7 @@ def kept_for_query(
         cache.keep(frame)  # no copy: bound frames are immutable while a query runs
     install(backend.scan_class)
     try:
-        with _activate((cache,)):  # not in _CACHES: no other query is offered it
+        with _activate((cache,)):
             yield cache
     finally:
         cache.release()
@@ -409,6 +417,5 @@ def keep_on_gpu(
         out = out.edges(_owned(g._edges))
         cache.keep(out._edges)
     install(backend.scan_class)
-    _CACHES.add(cache)
     out._gfql_gpu_cache = cache
     return out
