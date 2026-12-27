@@ -474,3 +474,24 @@ def test_named_range_filter_keeps_endpoint_support(engine, pattern):
     })
     query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN y.id AS y ORDER BY y"
     assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [1, 2]
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("fixture,start,pattern,expected", [
+    ("LINE", "p1", "-[:KNOWS]->()<-[:KNOWS*]-", []),
+    ("LINE", "p4", "<-[:KNOWS]-()-[:KNOWS*]->", []),
+    ("PARA", "a", "-[:KNOWS]->()<-[:KNOWS*]-", ["a", "a"]),
+    ("LINE", "p1", "-[:KNOWS]->()-[:KNOWS*]->", ["p3", "p4"]),
+])
+def test_unbounded_segment_excludes_previously_used_edges(engine, fixture, start, pattern, expected):
+    """Two parallel edges permit two return trails. One edge cannot serve both hops."""
+    query = f"MATCH (a {{id:'{start}'}}){pattern}(d) RETURN d.id AS target ORDER BY target"
+    if engine == "polars-lazy":
+        nodes, edges = FIXTURES[fixture]
+        graph = graphistry.nodes(pl.from_pandas(nodes).lazy(), "id").edges(pl.from_pandas(edges).lazy(), "s", "d")
+        result = graph.gfql(query, engine="polars")._nodes
+        if isinstance(result, pl.LazyFrame):
+            result = result.collect()
+    else:
+        result = _run(fixture, query, engine)
+    assert result["target"].to_list() == expected

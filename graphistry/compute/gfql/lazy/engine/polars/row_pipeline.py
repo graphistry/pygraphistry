@@ -3801,12 +3801,21 @@ def _binding_rows_polars_outcome(
                     # above to to_fixed_point=True and a directed edge. Termination is
                     # data-dependent, so unlike the bounded branch this one cannot stay
                     # fully lazy — it collects one frontier per hop.
+                    pair_cols = [WALK_FROM_COL, WALK_TO_COL]
+                    next_edge = ops[edge_idx + 2] if edge_idx + 2 < len(ops) else None
+                    if trail_cols_pl or (
+                        isinstance(next_edge, ASTEdge) and next_edge.relationship_scope == relationship_scope
+                    ):
+                        pair_cols.append(_ident_col)
                     state, _fp_trail_cols = _directed_fixed_point_binding_rows_polars(
                         state,
-                        oriented.select([WALK_FROM_COL, WALK_TO_COL]),
+                        oriented.select(pair_cols),
                         state_cols,
                         min_hops=min_hops,
+                        trail_cols_in=trail_cols_pl,
+                        ident_col=_ident_col,
                     )
+                    trail_cols_pl = trail_cols_pl + _fp_trail_cols
                 elif sem.is_undirected:
                     # One row per orientation (a self-loop just one); a relationship binds once per
                     # path, so a same-edge backtrack dies while a PARALLEL-edge return trip is legal.
