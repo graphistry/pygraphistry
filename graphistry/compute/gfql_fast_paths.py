@@ -1374,8 +1374,8 @@ def _connected_join_two_star_fast_grouped_count(
         sort_cols: List[str] = []
         ascending: List[bool] = []
         helper_cols: List[str] = []
-        for i, (key, desc) in enumerate(order_keys):
-            indicator = f"__gfql_nullrank_{i}__"
+        for key, desc in order_keys:
+            indicator = generate_safe_column_name("nullrank", out_df)
             out_df[indicator] = out_df[key].isna()
             sort_cols.extend([indicator, key])
             ascending.extend([not desc, not desc])

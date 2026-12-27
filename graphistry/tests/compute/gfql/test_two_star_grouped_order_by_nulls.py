@@ -208,3 +208,33 @@ def test_two_star_grouped_order_by_edge_cases(mode: str) -> None:
         "RETURN count(p) AS n, c.city AS city ORDER BY n DESC, city DESC LIMIT 1"
     )
     assert _run_query(nodes_no_null, edges, q_desc, mode) == [(1, "b")]
+
+
+@pytest.mark.parametrize("mode", ["pandas", "polars", "polars_lazy", "cudf"])
+@pytest.mark.parametrize("limit", ["", " LIMIT 1"])
+@pytest.mark.parametrize("count,city", [
+    ("n", "__gfql_nullrank_0__"),
+    ("__gfql_nullrank_0__", "__gfql_nullrank_1__"),
+])
+def test_rank_columns_preserve_projected_names(mode: str, limit: str, count: str, city: str) -> None:
+    nodes, edges = _repro_graph_pandas()
+    query = (
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        f"RETURN count(p) AS {count}, c.city AS {city} ORDER BY {count} DESC, {city} ASC{limit}"
+    )
+    if mode == "cudf":
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    elif mode.startswith("polars"):
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if mode == "polars_lazy":
+            nodes, edges = nodes.lazy(), edges.lazy()
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = graph.gfql(query, engine="polars" if mode.startswith("polars") else mode)._nodes
+    if mode.startswith("polars") and isinstance(out, pl.LazyFrame):
+        out = out.collect()
+    assert list(out.columns) == [count, city]
+    frame = out if mode == "pandas" else out.to_pandas()
+    assert frame[count].tolist() == ([1] if limit else [1, 1])
+    assert frame[city].fillna("missing").tolist() == (["b"] if limit else ["b", "missing"])
