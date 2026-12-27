@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Polars fused grouped count `with_` validation** (#3111): adding `order_by` to a binding `rows()` + `with_` + `group_by` count query—such as `[rows(binding_ops=...), with_([("k", "r.s"), ("unused", "r.missing")], extend=True), group_by(["k"], [("n", "count")]), order_by([("k", "asc")])]` or `with_([("k", "r.s"), ("k", "r.d")], extend=True)`—no longer silently skips missing-property `GFQLSchemaError`/warnings or duplicate-alias `GFQLTypeError` checks.
+- **GFQL Cypher variable-length `ORDER BY` shadowing alias** (#3136): bounded unnamed variable-length queries such as `MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS y ORDER BY y` now preserve one row per path on pandas and Polars (including `LazyFrame` inputs).
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and login steps again, as 0.62.2 did. On `develop` they had moved to info-level logging, so a terminal or script showed no address at the default log level.
 - **GFQL `AND` under `OR`, `XOR` or `CASE`**: `WHERE a.id IN [1, 2] AND CASE WHEN a.g = 1 AND a.f = 0 THEN true ELSE false END` raised `GFQLValidationError`, and a `rows()` call given `pre_collect_predicates` beside a `where_rows` of the form `p OR q AND r` dropped rows on Polars. Both now keep operator precedence.
 - **GFQL Cypher `OPTIONAL MATCH` with `shortestPath` under strict mode**: `strict=True` no longer rejects an existing property such as `a.id` in `MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN a.id`, and the default mode no longer warns that the property is absent.
@@ -24,11 +26,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Documentation
 
 - The pull request template and contributing guides now invite a sentence on why you are contributing.
+- **Reusing one cuGraph graph**: the `compute_cugraph` docstring shows how to build the graph once with `g.to_cugraph()` and pass it as `G=` to several calls, and says what that does not check.
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 
 ### Performance
+- **GFQL `call('compute_cugraph', ...)` node algorithms use 8 bytes per edge less memory**: a query made only of such calls, such as `g.gfql([call('compute_cugraph', {'alg': 'leiden', 'directed': False})])`, no longer adds an internal int64 edge id column that was held through the whole solve. A graph given without a node table now comes back with its node column bound.
 - **GFQL Polars lazy one-hop top-N rows (`lazy_hop_rows`)**: on CPU with LazyFrame inputs, a one-hop query such as `MATCH (a)-[e {edge_type: 'T'}]->(b) RETURN a.id AS x ORDER BY x DESC LIMIT 1000` reads only the matching edges and their endpoint nodes instead of collecting both full tables first, when the matching edges number at most four per node; denser matches keep the general path. Results are unchanged; eager frames, policies, cross-alias `WHERE` clauses, whole-alias returns, and `polars-gpu` keep the general path. `gfql_explain` reports the route as `lazy_hop_rows`.
 - **GFQL Polars multi-hop rows with an unfiltered next node**: in seeded queries whose start set is at most 10% of a node table of 65,536 rows or more, such as `MATCH (a {seed: 1})-[]->()-[]->(d) RETURN DISTINCT d.id`, each hop whose next node has no filter now checks that destinations exist only for the nodes reached, instead of first matching every edge against the ids of the whole node table. Rows are unchanged; smaller node tables, unseeded or broad-start walks, filtered or label-probed next nodes, variable-length hops and the GPU target keep the previous plan. `gfql_explain` reports `binding_open_node`.
+- **GFQL Polars: a filtered destination cuts the edges by membership** instead of a semi join when it keeps at most one node per 100 edges, up to 50,000, on tables of a million edges or more (CPU). For example `MATCH (a)-[]->(b)-[]->(c) WHERE c.id = 1 RETURN count(*)`.
 - **GFQL Polars open-endpoint one-hop coverage**: extends the #2887 open-endpoint fast path to undirected one-open-endpoint chains (`[n({"id": 0}), e_undirected(), n()]`), both-open chains with a selective `edge_match` (`[n(), e_forward({"type": "RARE"}), n()]`), and directed chains with a broad opposite-endpoint filter (`[n({"id": 0, "label": "Person"}), e_forward(), n({"label": "Person"})]`), all gated by the same 1/16 edge-share check.
 - **GFQL `gfql_index_all()` on Polars builds faster when node ids are nearly contiguous integers** (#2906): endpoint rows come from a lookup table instead of a binary search per edge. On 144.6M edges and 240.9M nodes the whole call went from 65-86 s to 26 s, with equal results and the same peak memory.
 
@@ -63,6 +68,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Local `gfql_explain(..., include_engine_plans=True)` reports Polars collection plans, shapes and timings (#3039, #3011).
+- **`graphistry.cugraph_reuse()`**: inside `with graphistry.cugraph_reuse():`, `compute_cugraph` and `layout_cugraph` build a cuGraph graph once and reuse it while the source, destination, weight and node id columns hold the same values: across a pipeline, after `edges.assign(score=...)`, and across GFQL queries such as `CALL graphistry.cugraph.betweenness_centrality.write()`. Nothing is kept after the block. Do not write into those columns in place inside it.
 - `graphistry.api_version()` returns the API version configured on the default client (#156).
 - Export small graphs as Graphviz DOT or Mermaid text with `graphistry.dot_export.to_dot` and `to_mermaid`. Both helpers accept edges-only graphs and limit the number of nodes and edges (#2583, #855, thanks @qiaobochi040726-source).
 - **GFQL staged converging two-hop traversals** (#2700): CPU Polars seeded converging patterns collect bounded edge frontiers and exact relationship-uniqueness statistics instead of materializing all binding rows. For example, `MATCH (a)-[e1 {edge_type: 'T'}]->(x)<-[e2 {edge_type: 'T'}]-(b) WHERE a.id IN [0] AND b.id IN [2] RETURN DISTINCT x.id AS entity_id` is served.
@@ -260,6 +267,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Exact mixed numeric ID equality in GFQL scans and indexes** (#2797): with int64 node IDs `[9007199254740995, 9007199254740996, 9007199254740997]`, `g.gfql([n({"id": 9007199254740996.0})])` now returns only the middle node on pandas and Polars, with or without `gfql_index_all()`; previously the scan returned all three and the node-id index returned the first. Float predicates are matched against integer columns only when finite, integral, and in range, and integer predicates against float columns only when exactly representable, so list filters and one-hop traversals keep exact equality instead of widening IDs through float64.
 - **GFQL Polars `na=True` in string predicates** (#3127): `n({'name': contains('A', na=True)})` ignored `na=True` on `engine='polars'` and left out rows with a missing `name`, which pandas returns. The same goes for `startswith`, `endswith`, `match` and `fullmatch`, also inside `all_of`.
+- **`from_networkx()` on a graph without edges** (#3126): the edge table had no source and destination columns, so `g.gfql('MATCH (a)-[r]->(b) RETURN a')`, `g.hop()` and `g.to_igraph()` raised `KeyError: 'src'`. It is now an empty table with these columns, and an empty graph has its node column.
 
 ### Performance
 
