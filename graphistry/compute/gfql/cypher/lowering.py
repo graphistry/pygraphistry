@@ -2557,8 +2557,8 @@ def _forces_relationship_multiplicity_projection_bindings(
     the per-alias node table collapses row multiplicity (bag semantics).
 
     Scope: every projected/ordered expression must be alias-free, a bare
-    ``alias.prop`` ref, or a scalar expression reading node properties
-    (``b.k + 1``) -- whole-row refs and function-wrapped alias refs
+    ``alias.prop`` ref, or a scalar expression reading node or fixed edge properties
+    (``b.k + 1``, or ``r.w + 1`` on longer paths). Whole-row and wrapped entity refs
     (``keys(r)``, entity markers) keep the conservative source-table path;
     only bounded unnamed ranges use projected ORDER BY names here."""
     if relationship_count <= 0 or not alias_targets:
@@ -2575,7 +2575,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         for pattern in clause.patterns
         for rel in pattern
         if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
-    ] if order_by is not None else []
+    ]
     bounded_unnamed = bool(ranges) and all(
         rel.variable is None and rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
     )
@@ -2588,6 +2588,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
         allow_shadowed_order_by_aliases=bounded_unnamed,
+        allow_fixed_edge_expressions=not ranges or bounded_unnamed,
     )
 
 

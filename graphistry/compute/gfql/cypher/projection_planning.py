@@ -29,12 +29,12 @@ def _node_property_expr_aliases(
     params: Optional[Mapping[str, object]],
     line: int,
     column: int,
+    allow_fixed_edges: bool = False,
 ) -> Optional[Set[str]]:
-    """Node aliases read as ``alias.prop`` in a scalar expression over node properties.
+    """Find aliases read only through direct properties in a scalar expression.
 
-    Returns ``None`` for anything else: bare alias refs, edge aliases, nested
-    property chains, or expressions that do not parse here. Those keep the
-    conservative source-table path.
+    A fixed edge may supply a scalar when the surrounding path can multiply
+    its rows. Whole entities and nested properties remain ineligible.
     """
     try:
         node = _lowering._parse_row_expr(
@@ -51,6 +51,12 @@ def _node_property_expr_aliases(
     aliases: Set[str] = set()
     valid = True
 
+    def _eligible(target: ASTObject) -> bool:
+        return isinstance(target, ASTNode) or (
+            allow_fixed_edges and isinstance(target, ASTEdge) and target.hops == 1
+            and target.min_hops is None and target.max_hops is None and not target.to_fixed_point
+        )
+
     def _visit(current: ExprNode) -> None:
         nonlocal valid
         if not valid:
@@ -59,7 +65,7 @@ def _node_property_expr_aliases(
             if (
                 isinstance(current.value, Identifier)
                 and current.value.name in alias_targets
-                and isinstance(alias_targets[current.value.name], ASTNode)
+                and _eligible(alias_targets[current.value.name])
             ):
                 aliases.add(current.value.name)
                 return
@@ -85,6 +91,7 @@ def _projection_reads_node_properties(
     params: Optional[Mapping[str, object]],
     bag_preserving_whole_row_aliases: AbstractSet[str],
     allow_shadowed_order_by_aliases: bool = False,
+    allow_fixed_edge_expressions: bool = False,
 ) -> bool:
     """Check projection and ordering expressions for binding-row eligibility."""
     texts = [(item.expression.text, item.span.line, item.span.column, alias_targets) for item in items]
@@ -126,6 +133,7 @@ def _projection_reads_node_properties(
             params=params,
             line=line,
             column=column,
+            allow_fixed_edges=allow_fixed_edge_expressions and relationship_count >= 2,
         )
         if not prop_aliases:
             return False
