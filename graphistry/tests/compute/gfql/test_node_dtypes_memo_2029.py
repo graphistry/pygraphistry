@@ -1083,6 +1083,7 @@ def test_lazy_seeded_two_hop_execution_declines_schema_and_frontiers(tmp_path):
 
 def test_try_execute_two_hop_admission_boundaries(tmp_path):
     from types import SimpleNamespace
+    import polars as pl
     from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
     from graphistry.compute.gfql.cypher.parser import parse_cypher
     from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
@@ -1098,14 +1099,21 @@ def test_try_execute_two_hop_admission_boundaries(tmp_path):
     eager_graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     plan = SimpleNamespace(route="row_pipeline")
     context = SimpleNamespace()
-    assert try_execute_seeded_lazy_two_hop(
+    eager_served = try_execute_seeded_lazy_two_hop(
         eager_graph, compiled, plan, engine="polars", policy=None,
         context=context, start_nodes=None,
-    ) is None
-    assert try_execute_seeded_lazy_two_hop(
+    )
+    lazy_served = try_execute_seeded_lazy_two_hop(
         graph, compiled, plan, engine="polars", policy=None,
         context=context, start_nodes=None,
-    ) is not None
+    )
+    assert eager_served is not None and lazy_served is not None
+    assert isinstance(eager_served._nodes, pl.DataFrame)
+    assert sorted(eager_served._nodes["target_id"].to_list()) == sorted(lazy_served._nodes["target_id"].to_list())
+    assert try_execute_seeded_lazy_two_hop(
+        eager_graph.gfql_index_all(engine="polars"), compiled, plan, engine="polars", policy=None,
+        context=context, start_nodes=None,
+    ) is None
     rows = compiled.chain.chain[5]
     for mutation_case in ("source", "prefilters", "non-dict", "suffix", "items", "unseeded", "edge-column"):
         compiled = compile_cypher_query(parse_cypher(

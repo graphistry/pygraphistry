@@ -456,6 +456,15 @@ def try_execute_seeded_lazy_two_hop(
     ):
         return None
     nodes, edges = base_graph._nodes, base_graph._edges
+    if isinstance(nodes, pl.DataFrame) and isinstance(edges, pl.DataFrame):
+        from graphistry.compute.gfql.index.api import get_registry
+
+        if not get_registry(base_graph).is_empty():
+            return None  # a resident index serves the seeded hop on its own route
+        # eager frames take the same frontier-pushdown route through zero-copy lazy views
+        lazy_view = base_graph.bind()
+        lazy_view._nodes, lazy_view._edges = nodes.lazy(), edges.lazy()
+        base_graph, nodes, edges = lazy_view, lazy_view._nodes, lazy_view._edges
     node_column, source_column, destination_column = (
         base_graph._node, base_graph._source, base_graph._destination
     )
