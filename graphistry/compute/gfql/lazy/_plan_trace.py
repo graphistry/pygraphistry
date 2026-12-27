@@ -85,14 +85,6 @@ class _Recorder:
         # asyncio tasks and to_thread can inherit the same mutable ContextVar value.
         return self.active and self.thread is current_thread() and self.task_id == _task_id()
 
-    def collect(
-        self, lf: pl.LazyFrame, engine: Optional[Union[PolarsCollectEngine, pl.GPUEngine]],
-    ) -> pl.DataFrame:
-        with self.measure("collect", [lf], engine) as entry:
-            result = lf.collect(engine=engine) if engine is not None else lf.collect()
-            entry["output_shape"] = result.shape
-            return result
-
     @contextmanager
     def measure(
         self, op: EnginePlanOp, frames: List[pl.LazyFrame],

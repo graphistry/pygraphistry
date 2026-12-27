@@ -580,7 +580,10 @@ def collect(
     recorder = _RECORDER.get()
     try:
         if recorder is not None and recorder.owns_context():
-            return recorder.collect(lf, eng)
+            with recorder.measure("collect", [lf], eng) as entry:
+                result = lf.collect(engine=eng) if eng is not None else lf.collect()
+                entry["output_shape"] = result.shape
+                return result
         return lf.collect(engine=eng) if eng is not None else lf.collect()
     except NotImplementedError:
         raise
@@ -616,7 +619,10 @@ def collect_cpu(
     accepted = _accepted_engine(ExecutionTarget.CPU, eng)
     recorder = _RECORDER.get()
     if recorder is not None and recorder.owns_context():
-        return recorder.collect(lf, accepted)
+        with recorder.measure("collect", [lf], accepted) as entry:
+            result = lf.collect(engine=accepted) if accepted is not None else lf.collect()
+            entry["output_shape"] = result.shape
+            return result
     return lf.collect(engine=accepted) if accepted is not None else lf.collect()
 
 
