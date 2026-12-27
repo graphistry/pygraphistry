@@ -535,7 +535,17 @@ def collapse_by(
     from time import time
     
     
-    g = copy.deepcopy(self.bind())
+    from graphistry.Engine import is_polars_df
+
+    g = self.bind()
+    if is_polars_df(g._nodes) or is_polars_df(g._edges):
+        from graphistry.compute.engine_coercion import ensure_pandas
+
+        if is_polars_df(g._nodes):
+            g._nodes = ensure_pandas(g._nodes)
+        if is_polars_df(g._edges):
+            g._edges = ensure_pandas(g._edges)
+    g = copy.deepcopy(g)
     g = check_default_columns_present_and_coerce_to_string(g)
 
     n_edges = len(g._edges)

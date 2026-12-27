@@ -422,7 +422,8 @@ class ComputeMixin(Plottable):
         if len(nodes) == 0:
             return g
 
-        g2 = g
+        engine_concrete = resolve_input_engine(EngineAbstract.AUTO, g)
+        g2 = _coerce_input_formats(g, engine_concrete)
 
         if g2._nodes is not None:
             node_hits = g2._nodes[g2._node].isin(nodes)

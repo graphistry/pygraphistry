@@ -22,6 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - GFQL Cypher: after a `WITH` that groups by a node, such as `MATCH (a) WITH a, count(*) AS c`, a later `RETURN a, sum(c)`, `RETURN DISTINCT a` or `count(DISTINCT a)` no longer merges nodes that have equal properties
 - **GraphBLAS and NetworKit distances with parallel edges** (#3087): `compute_graphblas()` summed the weights of parallel edges before measuring distances, so two edges `a->b` of weight 2 and 3 gave a distance of 5 instead of 2. The Bellman-Ford and Floyd-Warshall algorithms, weighted `betweenness_centrality` and `ego_graph`, and `negative_edge_cycle` now use the lightest parallel edge, as `compute_scipy()` does. Without weights, a repeated edge counted as 2 steps in GraphBLAS Bellman-Ford and in NetworKit `dijkstra`, `closeness` and `harmonic_closeness`; it now counts as 1. PageRank and other algorithms that read weights as strengths still sum them.
 - `group_in_a_box_layout()` keeps a node column named `type`. It was overwritten with the layout name, and with `partition_key='type'` every node position came out as `NaN`.
+- `infer_labels()`, `drop_nodes()`, and `collapse_by()` now accept Polars `LazyFrame` (and eager `pl.DataFrame`) inputs instead of raising `TypeError` or `AttributeError` (#3049). `infer_labels()` and `generate_safe_column_name()` read only the schema on a `LazyFrame` without collecting or emitting `PerformanceWarning`.
 
 ### Documentation
 
