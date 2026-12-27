@@ -1360,6 +1360,7 @@ def _connected_join_alias_identity_expr(
     field: str,
     line: int,
     column: int,
+    projected_aliases: AbstractSet[str] = frozenset(),
 ) -> str:
     node = _parse_row_expr(
         expr_text,
@@ -1369,6 +1370,9 @@ def _connected_join_alias_identity_expr(
         line=line,
         column=column,
     )
+
+    if isinstance(node, Identifier) and node.name in projected_aliases:
+        return expr_text
 
     def _rewrite(node_in: ExprNode) -> ExprNode:
         if isinstance(node_in, PropertyAccessExpr) and isinstance(node_in.value, Identifier):
@@ -1417,17 +1421,15 @@ def _rewrite_connected_join_order_by_clause(
     *,
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],
-    output_names: AbstractSet[str] = frozenset(),
+    projection: ReturnClause,
 ) -> Optional[OrderByClause]:
     if clause is None:
         return None
-    # ORDER BY reads projected columns first: an output named like a MATCH alias is not its identity.
+    projected_aliases = {item.alias for item in projection.items if item.alias is not None}
     return replace(
         clause,
         items=tuple(
-            item
-            if item.expression.text.strip() in output_names
-            else replace(
+            replace(
                 item,
                 expression=ExpressionText(
                     text=_connected_join_alias_identity_expr(
@@ -1435,6 +1437,7 @@ def _rewrite_connected_join_order_by_clause(
                         alias_targets=alias_targets,
                         params=params,
                         field="order_by",
+                        projected_aliases=projected_aliases,
                         line=item.span.line,
                         column=item.span.column,
                     ),
@@ -8873,7 +8876,7 @@ def _compile_connected_match_join(
                 stage.order_by,
                 alias_targets=combined_alias_targets,
                 params=params,
-                output_names={item.alias or item.expression.text for item in stage.clause.items},
+                projection=stage.clause,
             ),
         )
         stage_steps, scope = _lower_row_column_stage(rewritten_stage, scope=scope, params=params)
@@ -8890,7 +8893,7 @@ def _compile_connected_match_join(
             query.order_by,
             alias_targets=combined_alias_targets,
             params=params,
-            output_names={item.alias or item.expression.text for item in query.return_.items},
+            projection=query.return_,
         ),
         skip=query.skip,
         limit=query.limit,

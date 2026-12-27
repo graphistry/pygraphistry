@@ -1025,8 +1025,7 @@ def _connected_join_two_star_fast_grouped_count(
         output_group_keys.append(key)
         group_prop_refs.append((key, prop_ref[1]))
 
-    # A group key named like the shared alias leaves two columns called `p` and the merge fails.
-    if shared_alias in output_group_keys or agg_alias == shared_alias:
+    if not materialized_aliases.isdisjoint(output_group_keys) or agg_alias in materialized_aliases:
         return None
 
     order_keys: List[Tuple[str, bool]] = []
