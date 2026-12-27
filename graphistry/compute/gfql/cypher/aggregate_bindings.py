@@ -83,8 +83,13 @@ def _clause_spans_multiple_match_aliases(
     return False
 
 
-def relationships_may_share_an_edge(relationships: Sequence["RelationshipPattern"]) -> bool:
+def relationships_may_share_an_edge(
+    relationships: Sequence["RelationshipPattern"], *, scalar_edge_types: bool
+) -> bool:
     """True when two relationship patterns of one MATCH could bind the same edge, which openCypher forbids."""
+    # Without a scalar type column a single edge can carry both label__R and label__S.
+    if not scalar_edge_types:
+        return len(relationships) > 1
     return any(
         not first.types or not second.types or bool(set(first.types) & set(second.types))
         for index, first in enumerate(relationships) for second in relationships[index + 1:])
@@ -97,7 +102,8 @@ def _match_relationships_may_share_an_edge(query: "CypherQuery") -> bool:
 
     return any(
         relationships_may_share_an_edge(
-            [element for element in _match_pattern_elements(clause) if isinstance(element, RelationshipPattern)]
+            [element for element in _match_pattern_elements(clause) if isinstance(element, RelationshipPattern)],
+            scalar_edge_types=query.scalar_edge_types,
         )
         for clause in query.matches
     )

@@ -502,6 +502,35 @@ def test_aggregates_keep_one_binding_per_relationship(fixture, query, engine, ex
     _assert_bag(fixture, query, engine, expected)
 
 
+@pytest.mark.parametrize("mode", ["pandas", pytest.param("polars", marks=polars_only),
+                                  pytest.param("lazy", marks=polars_only)])
+@pytest.mark.parametrize("aggregate", ["count(DISTINCT c.id)", "max(c.rank)"])
+def test_aggregate_edge_label_overlap(mode: str, aggregate: str) -> None:
+    from graphistry.compute.gfql_unified import gfql_clear_caches
+
+    query = f"MATCH (a)-[:R]->(c)<-[:S]-(b) RETURN {aggregate} AS v"
+    nodes = {"id": [5, 6, 7, 8], "rank": [0, 0, 1, 9]}
+    # Two edges reach 7. The only edge to 8 cannot satisfy both steps of this path.
+    edges = {"s": [5, 6, 6], "d": [7, 7, 8], "label__R": [True, False, True],
+             "label__S": [False, True, True]}
+    mixed = dict(edges, type=["R", "R", "S"])
+    for first, second in ((mixed, edges), (edges, mixed)):
+        gfql_clear_caches()
+        for columns in (first, second, first):
+            if mode == "pandas":
+                graph = graphistry.nodes(pd.DataFrame(nodes), "id").edges(pd.DataFrame(columns), "s", "d")
+            else:
+                n, e = pl.DataFrame(nodes), pl.DataFrame(columns)
+                graph = graphistry.nodes(n.lazy() if mode == "lazy" else n, "id").edges(
+                    e.lazy() if mode == "lazy" else e, "s", "d"
+                )
+            out = graph.gfql(query, engine="pandas" if mode == "pandas" else "polars")._nodes
+            if mode == "lazy" and isinstance(out, pl.LazyFrame):
+                out = out.collect()
+            expected = (0 if aggregate.startswith("count") else None) if "type" in columns else 1
+            assert out["v"].to_list() == [expected]
+
+
 # Repeated and mixed aggregates over multigraphs with loops and identical edge rows, against paths enumerated over
 # edge positions. The cases above use fixed simple graphs and one aggregate; the three-hop route tests are Polars only.
 
