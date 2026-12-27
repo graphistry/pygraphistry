@@ -19,6 +19,7 @@ from graphistry.compute.ast import n, e_forward, e_reverse, e_undirected
 
 pl = pytest.importorskip("polars")
 
+from graphistry.compute.gfql.lazy.engine.polars import chain as chain_mod  # noqa: E402
 from graphistry.tests.compute.gfql.polars_test_utils import graph_sig  # noqa: E402
 
 
@@ -144,3 +145,95 @@ def test_duplicate_start_nodes_do_not_change_the_result(shape):
         pytest.skip("this chain surface does not accept start_nodes")
     assert graph_sig(a) == graph_sig(b), \
         f"[{shape}] duplicate start_nodes changed the result"
+
+
+# The results above are the same with or without a dedup on a key side, so these read the plan.
+
+def _semi_key_sides(lf):
+    """(join column, key-side subplan) of every semi-join in the plan as written. Unoptimized, so
+    a dedup the optimizer would drop still shows."""
+    lines = lf.explain(optimized=False).splitlines()
+    sides = []
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith("RIGHT PLAN ON"):
+            continue
+        indent = line[:len(line) - len(line.lstrip())]
+        end = next(j for j in range(i + 1, len(lines)) if lines[j].startswith(indent + "END "))
+        if lines[end].strip() == "END SEMI JOIN":
+            sides.append((line.strip(), "\n".join(lines[i + 1:end])))
+    return sides
+
+
+def test_semi_does_not_dedup_its_key_side():
+    left = pl.LazyFrame({"s": [0, 1, 2]})
+    keys = pl.LazyFrame({"key": [1, 1, 2]})
+
+    # control: a dedup on the key side is visible to the helper
+    [(_, deduped)] = _semi_key_sides(chain_mod._semi(left, keys.unique(), "s", "key"))
+    assert "UNIQUE" in deduped
+
+    [(_, side)] = _semi_key_sides(chain_mod._semi(left, keys, "s", "key"))
+    assert "UNIQUE" not in side, side
+
+
+@pytest.mark.parametrize("gate", ["hop_window", "next_forward", "next_reverse", "next_undirected"])
+def test_node_alias_gates_do_not_dedup_their_key_side(gate):
+    """Only the alias frame keeps its dedup: it feeds a how="left" join. The hop-window and
+    next-edge gates that narrow it are semi-joins."""
+    hop_col = "hop"
+    nodes = pl.DataFrame({"key": [0, 1, 2]})
+    edges = pl.DataFrame({"eid": [0, 1, 2], "s": [0, 0, 1], "d": [1, 1, 0]})
+    named = pl.DataFrame({"key": [0, 1, 1, 2], "p": [True] * 4})
+    g_lz = chain_mod._LazyShim(nodes.lazy(), edges.lazy(), "key", "s", "d", "eid")
+
+    def step(nodes_df, edges_df):
+        return chain_mod._LazyShim.step(
+            graphistry.edges(edges_df, "s", "d", edge="eid").nodes(nodes_df, "key"))
+
+    if gate == "hop_window":
+        named = named.with_columns(pl.Series(hop_col, [None, 1, 1, 3], dtype=pl.Int64))
+        steps = [(e_forward(min_hops=1, max_hops=2), step(nodes, edges)),
+                 (n(name="p"), step(named, edges.clear()))]
+        expected = [1]
+    else:
+        edge_op = {"next_forward": e_forward, "next_reverse": e_reverse,
+                   "next_undirected": e_undirected}[gate]
+        steps = [(n(name="p"), step(named, edges.clear())), (edge_op(), step(nodes, edges))]
+        expected = [0, 1]
+
+    out = chain_mod._apply_node_names(nodes.lazy(), g_lz, steps, auto_hop_col=hop_col)
+    [(_, side)] = _semi_key_sides(out)
+    assert "UNIQUE" not in side, side
+    assert out.collect().filter(pl.col("p"))["key"].sort().to_list() == expected
+
+
+@pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
+def test_single_hop_gates_do_not_dedup_their_key_sides(direction, monkeypatch):
+    """The seed, source, destination and target gates of a one-hop plan. The edge-id semi-join is
+    left out: its key side is the hop's own set of matched edges, which is deduplicated."""
+    import graphistry.compute.gfql.lazy as lazy_mod
+
+    _, edges = _clean_frames()
+    edges["eid"] = range(len(edges))
+    nodes = pl.from_pandas(_clean_frames()[0])
+    g = graphistry.edges(pl.from_pandas(edges), "s", "d", edge="eid").nodes(nodes, "key")
+
+    captured = []
+    orig = lazy_mod.collect_all
+
+    def spy(frames, *a, **k):
+        captured.append(list(frames))
+        return orig(frames, *a, **k)
+
+    monkeypatch.setattr(lazy_mod, "collect_all", spy)
+    g.hop(nodes=nodes, hops=1, direction=direction, source_node_match={"grp": 1},
+          destination_node_match={"grp": 2}, target_wave_front=nodes,
+          return_as_wave_front=True, engine="polars")
+
+    [(edges_plan, _)] = captured
+    sides = [(on, side) for on, side in _semi_key_sides(edges_plan) if '"eid"' not in on]
+    # seed on the FROM column; target and destination on the TO column
+    assert sum("_from_" in on for on, _ in sides) == 1, sides
+    assert sum("_to_" in on for on, _ in sides) == 2, sides
+    for on, side in sides:
+        assert "UNIQUE" not in side, f"{on}\n{side}"

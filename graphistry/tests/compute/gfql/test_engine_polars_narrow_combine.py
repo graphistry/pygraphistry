@@ -216,6 +216,49 @@ def test_node_rows_are_materialized_in_one_pass_over_the_node_table():
         "the combine should union the id sides and scan it once")
 
 
+@pytest.mark.parametrize("edge_id", [None, "eid"], ids=["synthetic_id", "bound_id"])
+def test_general_combine_builds_one_row_index_over_the_edges(edge_id, monkeypatch):
+    """A synthesized edge id already numbers the edges in input order, so the combine sorts by it
+    instead of attaching a second order column. A bound edge id says nothing about input order:
+    that chain still builds its own order column, and hands the user's id column back."""
+    nodes, edges = _clean_frames()
+    if edge_id is not None:
+        edges[edge_id] = [15, 14, 13, 12, 11, 10]
+    g_pl = graphistry.edges(pl.from_pandas(edges), "s", "d", edge=edge_id).nodes(
+        pl.from_pandas(nodes), "key")
+
+    edge_indexes = []
+
+    def spy_on(frame_type):
+        orig = frame_type.with_row_index
+
+        def spy(self, name="index", *a, **k):
+            if {"s", "d"} <= set(self.collect_schema().names()):
+                edge_indexes.append(name)
+            return orig(self, name, *a, **k)
+
+        monkeypatch.setattr(frame_type, "with_row_index", spy)
+
+    spy_on(pl.DataFrame)
+    spy_on(pl.LazyFrame)
+
+    combines = []
+    orig_combine = chain_mod._combine_edges
+
+    def combine_spy(*a, **k):
+        combines.append(1)
+        return orig_combine(*a, **k)
+
+    monkeypatch.setattr(chain_mod, "_combine_edges", combine_spy)
+
+    out = g_pl.chain([n({"id": "a"}), e_forward(), n(), e_forward(), n()], engine="polars")
+
+    assert combines == [1], "the chain did not go through the general combine"
+    assert len(edge_indexes) == 1, f"expected one row index over the edges, got {edge_indexes}"
+    assert out._edges.columns == list(edges.columns)
+    assert out._edges.rows() == list(edges.iloc[:4].itertuples(index=False, name=None))
+
+
 # --------------------------------------------------------------------------- semantics
 
 @pytest.mark.parametrize("frames", sorted(BUILDERS))

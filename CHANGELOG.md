@@ -385,6 +385,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Tests
 
+- **Polars edge order and semi-join key plans are pinned** (#1810): tests now fail if a chain without an edge binding builds a second row index over its edges, or if the `.unique()` calls return on the semi-join key sides in the Polars chain combine and single-hop plan. Tests only.
 - **CPU graph tests for the Polars GPU gate and HITS parity** (#2637, #2638): gate only the unavailable Polars GPU cases and use a fixture with a unique dominant HITS pair.
 - **CPU graph algorithm output checks** (#2633): add explicit tests for PageRank normalization, graph conversion, and result frame types across the supported CPU backends.
 
