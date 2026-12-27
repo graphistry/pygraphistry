@@ -157,10 +157,11 @@ class DeviceColumnCache:
         self, names: List[str], columns: List["pl.Series"], keys: List[Optional[ColumnKey]], stream: CudaStream,
     ) -> Optional[DeviceFrame]:
         parts: List[Tuple[str, DeviceFrame]] = []
+        hits = 0
         for name, series, key in zip(names, columns, keys):
             device = self._held.get(key) if key is not None else None
             if device is not None:
-                self.stats["hits"] += 1
+                hits += 1
             else:
                 refused = self._why_not_held(key, series)
                 try:
@@ -173,7 +174,9 @@ class DeviceColumnCache:
                 else:
                     self.stats[refused or "uploads_not_kept"] += 1
             parts.append((name, device))
-        return self._assemble(parts, stream)
+        result = self._assemble(parts, stream)
+        self.stats["hits"] += hits
+        return result
 
     def _why_not_held(self, key: Optional[ColumnKey], series: "pl.Series") -> Optional[str]:
         """None to hold this column, else the counter that says why not."""
@@ -262,8 +265,21 @@ EngineSetting = Union[str, Enum]
 
 _WRAPPED: "weakref.WeakSet[Type[ScanClass]]" = weakref.WeakSet()
 register_exempt("_WRAPPED", "Which classes carry the wrapper; forgetting one would wrap it twice.")
-#: the caches the running gfql call of this thread may serve from; None outside a query
-_ACTIVE: "ContextVar[Optional[Tuple[DeviceColumnCache, ...]]]" = ContextVar("gfql_gpu_keep", default=None)
+
+
+@dataclass
+class _QueryScope:
+    caches: Optional[Tuple[DeviceColumnCache, ...]]
+
+
+_ACTIVE: ContextVar[Optional[_QueryScope]] = ContextVar("gfql_gpu_keep", default=None)
+
+
+def _active_caches() -> Optional[Tuple[DeviceColumnCache, ...]]:
+    scope = _ACTIVE.get()
+    return scope.caches if scope is not None else None
+
+
 _INSTALL_LOCK = threading.Lock()
 
 
@@ -287,7 +303,7 @@ def _serve_from_caches(frame: "pl.DataFrame", names: List[str], stream: CudaStre
     """A live cache's device frame for this scan, or None. ``gfql_explain`` sees one step per scan."""
     from graphistry.compute.gfql.index.api import record_fast_path_decision
 
-    active = _ACTIVE.get()
+    active = _active_caches()
     for cache in active or ():
         before = cache.stats["hits"]
         served = cache.serve(frame, names, stream)
@@ -310,7 +326,7 @@ def install(scan_class: Type[ScanClass]) -> None:
             cls: Type[ScanClass], schema: Dict[str, "pl.DataType"], df: "pl.DataFrame",
             projection: Optional[Tuple[str, ...]], *, context: _Context,
         ) -> DeviceFrame:
-            active = _ACTIVE.get()
+            active = _active_caches()
             if active and len(schema):
                 import polars as pl
 
@@ -353,10 +369,12 @@ def _checked_backend(memory_resource: Optional[MemoryResource]) -> Backend:
 
 @contextlib.contextmanager
 def _activate(caches: Tuple[DeviceColumnCache, ...]) -> Iterator[None]:
-    token = _ACTIVE.set(caches)
+    scope = _QueryScope(caches)
+    token = _ACTIVE.set(scope)
     try:
         yield
     finally:
+        scope.caches = None  # invalidate copies inherited by tasks that outlive this query
         _ACTIVE.reset(token)
 
 
@@ -370,7 +388,7 @@ def kept_for_query(
     ``GpuKeep``: a cache of this graph's own tables, without a host copy, released when the block ends."""
     if gpu_keep is None:
         session = g._gfql_gpu_cache
-        if session is None or _ACTIVE.get() is not None:
+        if session is None or _active_caches() is not None:
             yield None
             return
         with _activate((session,)):

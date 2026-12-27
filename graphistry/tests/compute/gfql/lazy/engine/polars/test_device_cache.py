@@ -461,7 +461,7 @@ def test_query_scope_serves_the_graphs_own_buffers_and_frees_them(monkeypatch, f
         with dc.kept_for_query(g, dc.GpuKeep(10 ** 9), "polars-gpu") as cache:
             assert _scan(scan, g._edges) == _SERVED  # the caller's own frame is served: no copy was made
             assert _scan(scan, g._edges) == _SERVED and record.uploads == ["src"]
-            assert dc._ACTIVE.get() == (cache,)
+            assert dc._active_caches() == (cache,)
             if fails:
                 raise KeyError("the query failed")
     assert cache.stats["held_columns"] == 0 and cache.stats["kept_columns"] == 0
@@ -612,3 +612,21 @@ def test_changed_cuda_device_refused_before_using_a_session(monkeypatch, warm):
     with pytest.raises(ValueError, match="CUDA device"):
         cache.serve(frame, ["src"], None)
     assert uploads == ([0] if warm else []) and current == ["original"]
+
+    assert cache.stats["hits"] == 0
+
+
+def test_copied_context_cannot_serve_after_query(monkeypatch):
+    from contextvars import copy_context
+
+    _, scan = _stand_in(monkeypatch)
+    kept = _graph().gfql_keep_on_gpu(max_bytes=1000)
+    with dc.kept_for_query(kept, None, "polars-gpu"):
+        copied = copy_context()
+    assert copied.run(_scan, scan, kept._edges) == _TODAY
+
+    def fresh_query():
+        with dc.kept_for_query(kept, None, "polars-gpu") as cache:
+            assert cache is kept._gfql_gpu_cache
+
+    copied.run(fresh_query)
