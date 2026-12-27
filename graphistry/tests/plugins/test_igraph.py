@@ -1468,3 +1468,35 @@ def test_igraph_edge_column_named_index_round_trip(values, engine):
         table = result._edges if engine == "pandas" else result._edges.to_pandas()
         assert sorted(table.columns) == ["d", "index", "s", "w"]
         assert table["index"].tolist() == [values[i] for i in kept]
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("engine", ["pandas", "polars", pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1"))])
+@pytest.mark.parametrize("bind_id", [False, True])
+def test_partial_igraph_edge_attributes_preserve_user_columns(engine, bind_id):
+    """An omitted edge ID is data to restore, even when its values differ from the row numbers."""
+    edges = pd.DataFrame({
+        "s": [1, 1, 2], "d": [2, 2, 2], "eid": [40, 70, 10], "w": [3, 7, 8],
+        "index": [9, 8, 7], "__edge_index__": [8, 6, 7],
+    }, index=[8, 3, 3])
+    frame = edges if engine == "pandas" else pytest.importorskip(engine).from_pandas(edges)
+    g = graphistry.edges(frame, "s", "d", "eid" if bind_id else None)
+    native = g.to_igraph(edge_attributes=["w"])
+    native.es["rank"] = [2, 0, 1]
+    out = g.from_igraph(native)._edges
+    actual = out if engine == "pandas" else out.to_pandas()
+    assert actual.to_dict("list") == edges.assign(rank=[2, 0, 1]).to_dict("list")
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("bind_id", [False, True])
+def test_igraph_edge_attribute_is_not_an_implicit_join_key(bind_id):
+    edges = _RANKED_EDGES.assign(eid=[40, 70, 10])
+    g = graphistry.edges(edges, "s", "d", "eid" if bind_id else None)
+    native = g.to_igraph(edge_attributes=["eid"] if bind_id else [])
+    if bind_id:
+        native.es["eid"] = [10, 40, 70]
+    native.es["__edge_index__"] = [2, 0, 1]
+    actual = g.from_igraph(native)._edges
+    assert actual["w"].tolist() == ([7, 5, 6] if bind_id else [5, 6, 7])
+    assert actual["__edge_index__"].tolist() == [2, 0, 1]
