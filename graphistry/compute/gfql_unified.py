@@ -2654,19 +2654,7 @@ def detect_query_type(query: Any) -> QueryType:
 
 _COMPILED_STRING_QUERY_CACHE_MAX = 128
 
-#: Compiled plans, keyed by everything compilation actually depends on.
-#:
-#: The key includes edge type representation because disjoint types can share an edge
-#: on graphs with label flags. The plan for a given key is the same
-#: no matter which ``Plottable`` asked for it. This cache used to hang off the caller's
-#: Plottable by ``setattr``, which partitioned it by something that cannot change the
-#: answer -- so a ONE-SHOT query on a fresh graph recompiled a plan the process was already
-#: holding, so the FIRST query on a Plottable paid a recompile the second did not --
-#: measurably, across every benchmarked query shape.
-#:
-#: Bounded LRU rather than clear-on-full so a hot query cannot be evicted by a burst of
-#: cold ones. Values are ``@dataclass(frozen=True)`` chains and plans -- no DataFrame is
-#: reachable from a compiled query, so a process-lifetime cache cannot pin user data.
+#: Shared plans must never retain a graph or conflate scalar edge types with overlapping label flags.
 _COMPILED_STRING_QUERY_CACHE: "OrderedDict[Tuple[str, str, Tuple[Tuple[str, Any], ...], Optional[Tuple[Tuple[str, str], ...]], str, bool], Any]" = OrderedDict()
 #: Guards the LRU. Plain dict ops are individually atomic under the GIL, but
 #: get-then-move_to_end and insert-then-evict are not, and this cache is now shared across
