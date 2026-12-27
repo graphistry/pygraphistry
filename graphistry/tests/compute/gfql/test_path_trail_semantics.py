@@ -11,6 +11,8 @@ Fixtures: DIAMOND a->b1->c, a->b2->c, c->d; TRI directed 3-cycle; SELF
 self-loop s->s plus s->t; PARA parallel a->b x2 plus b->c; LINE p1->p2->p3->p4
 with disconnected q1.
 """
+import random
+
 import pandas as pd
 import pytest
 
@@ -47,6 +49,10 @@ FIXTURES = {
     "PARA": (
         pd.DataFrame({"id": ["a", "b", "c"]}),
         pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "b", "c"], "type": ["KNOWS"] * 3}),
+    ),
+    "BACK": (
+        pd.DataFrame({"id": ["a", "b"]}),
+        pd.DataFrame({"s": ["a", "b"], "d": ["b", "a"], "type": ["KNOWS"] * 2}),
     ),
     "LINE": (
         pd.DataFrame({"id": ["p1", "p2", "p3", "p4", "q1"]}),
@@ -474,3 +480,119 @@ def test_named_range_filter_keeps_endpoint_support(engine, pattern):
     })
     query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN y.id AS y ORDER BY y"
     assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [1, 2]
+
+
+# ===========================================================================
+# #3119: distinct, min and max aggregates must not count paths that reuse an edge
+# ===========================================================================
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("fixture,query,expected", [
+    ("BACK", "MATCH (x {id:'a'})-[]->()-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [0]),
+    ("BACK", "MATCH (x {id:'a'})-[]->()-[]->()-[]->(y) RETURN count(DISTINCT y) AS y", [0]),
+    ("SELF", "MATCH (x {id:'s'})-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [1]),
+    ("SELF", "MATCH (x {id:'s'})-[]->()-[]->(y) RETURN min(y.id) AS y", ["t"]),
+    ("LINE", "MATCH (x {id:'p1'})-[]-()-[]-(y) RETURN count(DISTINCT y.id) AS y", [1]),
+    ("PARA", "MATCH (x {id:'a'})-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [1]),
+    ("BACK", "MATCH (x {id:'a'})-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [1]),
+], ids=["two_cycle", "two_cycle_bare_node", "self_loop", "self_loop_min", "undirected_backtrack",
+        "parallel_edges_control", "two_hop_cycle_control"])
+def test_aggregates_keep_one_binding_per_relationship(fixture, query, engine, expected):
+    _assert_bag(fixture, query, engine, expected)
+
+
+@pytest.mark.parametrize("mode", ["pandas", pytest.param("polars", marks=polars_only),
+                                  pytest.param("lazy", marks=polars_only)])
+@pytest.mark.parametrize("aggregate", ["count(DISTINCT c.id)", "max(c.rank)"])
+def test_aggregate_edge_label_overlap(mode: str, aggregate: str) -> None:
+    from graphistry.compute.gfql_unified import gfql_clear_caches
+
+    query = f"MATCH (a)-[:R]->(c)<-[:S]-(b) RETURN {aggregate} AS v"
+    nodes = {"id": [5, 6, 7, 8], "rank": [0, 0, 1, 9]}
+    # Two edges reach 7. The only edge to 8 cannot satisfy both steps of this path.
+    edges = {"s": [5, 6, 6], "d": [7, 7, 8], "label__R": [True, False, True],
+             "label__S": [False, True, True]}
+    mixed = dict(edges, type=["R", "R", "S"])
+    for first, second in ((mixed, edges), (edges, mixed)):
+        gfql_clear_caches()
+        for columns in (first, second, first):
+            if mode == "pandas":
+                graph = graphistry.nodes(pd.DataFrame(nodes), "id").edges(pd.DataFrame(columns), "s", "d")
+            else:
+                n, e = pl.DataFrame(nodes), pl.DataFrame(columns)
+                graph = graphistry.nodes(n.lazy() if mode == "lazy" else n, "id").edges(
+                    e.lazy() if mode == "lazy" else e, "s", "d"
+                )
+            out = graph.gfql(query, engine="pandas" if mode == "pandas" else "polars")._nodes
+            if mode == "lazy" and isinstance(out, pl.LazyFrame):
+                out = out.collect()
+            expected = (0 if aggregate.startswith("count") else None) if "type" in columns else 1
+            assert out["v"].to_list() == [expected]
+
+
+# Repeated and mixed aggregates over multigraphs with loops and identical edge rows, against paths enumerated over
+# edge positions. The cases above use fixed simple graphs and one aggregate; the three-hop route tests are Polars only.
+
+#: name: (edges, ends after two hops from 0, ends after three)
+ROW_IDENTITY = {
+    "one_loop": ([(0, 0)], [], []),
+    "two_identical_loops": ([(0, 0), (0, 0)], [0], []),
+    "three_identical_loops": ([(0, 0)] * 3, [0], [0]),
+    "identical_pair_and_back": ([(0, 1), (0, 1), (1, 0)], [0], [1]),
+    "loop_then_edge": ([(0, 0), (0, 1)], [1], []),
+}
+
+
+def _enumerated(edges, hops):
+    """Ends of paths of ``hops`` edges from 0 that use no edge position twice."""
+    paths = [((), 0)]
+    for _ in range(hops):
+        paths = [(used + (i,), d) for used, at in paths for i, (s, d) in enumerate(edges) if s == at and i not in used]
+    return sorted({d for _, d in paths})
+
+
+def _summary(edges, hops, engine):
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    frame = pd.DataFrame({"s": [s for s, _ in edges], "d": [d for _, d in edges]})
+    if engine != "pandas":
+        nodes, frame = pl.from_pandas(nodes), pl.from_pandas(frame)
+        if engine == "polars-lazy":
+            nodes, frame = nodes.lazy(), frame.lazy()
+    query = ("MATCH (x {id: 0})" + "-[]->()" * (hops - 1) + "-[]->(y) "
+             "RETURN count(DISTINCT y.id) AS n, count(DISTINCT y.id) AS again, min(y.id) AS lo, max(y.id) AS hi")
+    name = "pandas" if engine == "pandas" else "polars"
+    out = graphistry.nodes(nodes, "id").edges(frame, "s", "d").gfql(query, engine=name)._nodes
+    if hasattr(out, "collect"):
+        out = out.collect()
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    assert len(out) == 1, out
+    return [None if pd.isna(out[c].iloc[0]) else int(out[c].iloc[0]) for c in ("n", "again", "lo", "hi")]
+
+
+def _expected(ends):
+    return [len(ends), len(ends), ends[0] if ends else None, ends[-1] if ends else None]
+
+
+AGGREGATE_ENGINES = ["pandas"] + [pytest.param(name, marks=polars_only) for name in ("polars", "polars-lazy")]
+
+
+@pytest.mark.parametrize("engine", AGGREGATE_ENGINES)
+@pytest.mark.parametrize("hops", [2, 3])
+@pytest.mark.parametrize("case", sorted(ROW_IDENTITY))
+def test_identical_edge_rows_are_distinct_relationships(case, hops, engine):
+    edges, two, three = ROW_IDENTITY[case]
+    want = two if hops == 2 else three
+    assert _enumerated(edges, hops) == want  # the oracle itself, on graphs small enough to read
+    assert _summary(edges, hops, engine) == _expected(want)
+
+
+@pytest.mark.parametrize("engine", AGGREGATE_ENGINES)
+@pytest.mark.parametrize("hops", [2, 3])
+@pytest.mark.parametrize("trial", range(8))
+def test_mixed_aggregates_match_enumerated_paths(trial, hops, engine):
+    rng = random.Random(trial)
+    edges = [(rng.randrange(4), rng.randrange(4)) for _ in range(rng.randint(3, 9))]
+    edges += [(0, 0)] * (trial % 3) + edges[: trial % 2 * 2]  # loops at the start, and repeated rows
+    assert _summary(edges, hops, engine) == _expected(_enumerated(edges, hops))

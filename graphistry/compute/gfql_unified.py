@@ -37,7 +37,7 @@ from graphistry.compute.gfql.same_path_types import (
 )
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
-from graphistry.compute.gfql.cypher.ast import CypherParams
+from graphistry.compute.gfql.cypher.ast import CypherParams, CypherQuery
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
 from graphistry.compute.gfql.identifiers import identifier_tokens
 from graphistry.compute.gfql.cypher.parser import parse_cypher
@@ -52,7 +52,7 @@ from graphistry.compute.gfql.cypher.lowering import (
     ConnectedOptionalMatchPlan,
     compile_cypher_query,
 )
-from graphistry.compute.filter_by_dict import _node_dtypes_for_pushdown
+from graphistry.compute.filter_by_dict import _lazy_frame_columns, _node_dtypes_for_pushdown
 from graphistry.compute.gfql.cypher.reentry.carried_outputs import (
     carried_output_sources as _carried_output_sources,
     optional_reentry_aggregate_fill_values as _optional_reentry_aggregate_fill_values,
@@ -2654,20 +2654,8 @@ def detect_query_type(query: Any) -> QueryType:
 
 _COMPILED_STRING_QUERY_CACHE_MAX = 128
 
-#: Compiled plans, keyed by everything compilation actually depends on.
-#:
-#: ``compile_cypher_query(parse_cypher(query), params=..., node_dtypes=...)`` takes exactly
-#: those inputs and never sees the graph, so the plan for a given key is the same plan
-#: no matter which ``Plottable`` asked for it. This cache used to hang off the caller's
-#: Plottable by ``setattr``, which partitioned it by something that cannot change the
-#: answer -- so a ONE-SHOT query on a fresh graph recompiled a plan the process was already
-#: holding, so the FIRST query on a Plottable paid a recompile the second did not --
-#: measurably, across every benchmarked query shape.
-#:
-#: Bounded LRU rather than clear-on-full so a hot query cannot be evicted by a burst of
-#: cold ones. Values are ``@dataclass(frozen=True)`` chains and plans -- no DataFrame is
-#: reachable from a compiled query, so a process-lifetime cache cannot pin user data.
-_COMPILED_STRING_QUERY_CACHE: "OrderedDict[Tuple[str, str, Tuple[Tuple[str, Any], ...], Optional[Tuple[Tuple[str, str], ...]], str], Any]" = OrderedDict()
+#: Shared plans must never retain a graph or conflate scalar edge types with overlapping label flags.
+_COMPILED_STRING_QUERY_CACHE: "OrderedDict[Tuple[str, str, Tuple[Tuple[str, Any], ...], Optional[Tuple[Tuple[str, str], ...]], str, bool], Any]" = OrderedDict()
 #: Guards the LRU. Plain dict ops are individually atomic under the GIL, but
 #: get-then-move_to_end and insert-then-evict are not, and this cache is now shared across
 #: threads rather than isolated per graph.
@@ -2786,12 +2774,21 @@ def gfql_clear_caches() -> None:
     clear_all()
 
 
+def _has_scalar_edge_types(graph: Plottable, query: str) -> bool:
+    # Two typed relationships require at least two colons. Skip lazy schema resolution otherwise.
+    if query.count(":") < 2 or graph._edges is None:
+        return False
+    columns = _lazy_frame_columns(graph._edges)
+    return "type" in (graph._edges.columns if columns is None else columns)
+
+
 def _compile_string_query(
     query: str,
     *,
     language: Optional[Literal["cypher", "gremlin"]],
     params: Optional[CypherParams],
     engine_key: str,
+    scalar_edge_types: bool = False,
     node_dtypes: Optional[NodeDtypes] = None,
 ) -> Any:
     query_language = language or "cypher"
@@ -2812,7 +2809,7 @@ def _compile_string_query(
     node_dtypes_key = _node_dtypes_cache_key(node_dtypes)
     # params that cannot be keyed (unhashable / opaque values) are simply not cached.
     cache_key = (
-        (query_language, query, params_key, node_dtypes_key, engine_key)
+        (query_language, query, params_key, node_dtypes_key, engine_key, scalar_edge_types)
         if params_key is not None else None)
     if cache_key is not None:
         with _COMPILED_STRING_QUERY_CACHE_LOCK:
@@ -2821,7 +2818,10 @@ def _compile_string_query(
                 _COMPILED_STRING_QUERY_CACHE.move_to_end(cache_key)
                 return hit
 
-    compiled = compile_cypher_query(parse_cypher(query), params=params, node_dtypes=node_dtypes)
+    parsed = parse_cypher(query)
+    if scalar_edge_types and isinstance(parsed, CypherQuery) and not (parsed.graph_bindings or parsed.use):
+        parsed = replace(parsed, scalar_edge_types=True)
+    compiled = compile_cypher_query(parsed, params=params, node_dtypes=node_dtypes)
     if cache_key is not None:
         with _COMPILED_STRING_QUERY_CACHE_LOCK:
             _COMPILED_STRING_QUERY_CACHE[cache_key] = compiled
@@ -3304,6 +3304,7 @@ def _gfql_with_strictness(
                         EngineAbstract(engine) if isinstance(engine, str) else engine,
                         self).value,
                     node_dtypes=_node_dtypes_for_pushdown(self, engine),
+                    scalar_edge_types=_has_scalar_edge_types(self, query),
                 )
             except GFQLValidationError as exc:
                 _fire_postcompile_policy(

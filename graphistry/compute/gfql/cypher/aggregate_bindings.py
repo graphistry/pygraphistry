@@ -19,7 +19,7 @@ from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN
 
 if TYPE_CHECKING:
-    from graphistry.compute.gfql.cypher.ast import CypherQuery, ReturnClause, ReturnItem
+    from graphistry.compute.gfql.cypher.ast import CypherQuery, RelationshipPattern, ReturnClause, ReturnItem
     from graphistry.compute.gfql.cypher.lowering import _AggregateSpec
 
 
@@ -83,6 +83,32 @@ def _clause_spans_multiple_match_aliases(
     return False
 
 
+def relationships_may_share_an_edge(
+    relationships: Sequence["RelationshipPattern"], *, scalar_edge_types: bool
+) -> bool:
+    """True when two relationship patterns of one MATCH could bind the same edge, which openCypher forbids."""
+    # Without a scalar type column a single edge can carry both label__R and label__S.
+    if not scalar_edge_types:
+        return len(relationships) > 1
+    return any(
+        not first.types or not second.types or bool(set(first.types) & set(second.types))
+        for index, first in enumerate(relationships) for second in relationships[index + 1:])
+
+
+def _match_relationships_may_share_an_edge(query: "CypherQuery") -> bool:
+    """Check each MATCH separately because separate clauses can reuse an edge."""
+    from graphistry.compute.gfql.cypher.ast import RelationshipPattern
+    from graphistry.compute.gfql.cypher.lowering import _match_pattern_elements
+
+    return any(
+        relationships_may_share_an_edge(
+            [element for element in _match_pattern_elements(clause) if isinstance(element, RelationshipPattern)],
+            scalar_edge_types=query.scalar_edge_types,
+        )
+        for clause in query.matches
+    )
+
+
 def requires_aggregate_bindings(
     *,
     aggregate_specs: Sequence["_AggregateSpec"],
@@ -90,8 +116,12 @@ def requires_aggregate_bindings(
     clause: "ReturnClause",
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- untyped Cypher query-params mapping
+    query: Optional["CypherQuery"] = None,
 ) -> bool:
     """True when this clause's aggregates must route to the binding-rows table."""
+    # a node-set traversal cannot enforce one binding per edge, so even count(DISTINCT), min and max need paths
+    if aggregate_specs and query is not None and _match_relationships_may_share_an_edge(query):
+        return True
     if requires_relationship_multiplicity_bindings(
         aggregate_specs=aggregate_specs,
         relationship_count=relationship_count,

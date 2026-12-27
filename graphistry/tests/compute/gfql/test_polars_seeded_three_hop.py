@@ -187,7 +187,6 @@ OTHER_SHAPES = {
     "alias_named_like_a_column": (
         "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(kind) WHERE a.id IN [0] RETURN DISTINCT kind.id AS id ORDER BY id"),
     "all_rows": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN d.id AS id ORDER BY id",
-    "counted": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN count(DISTINCT d.id) AS id",
 }
 
 
@@ -332,3 +331,45 @@ def test_a_returned_nan_is_null_and_one_distinct_row(lazy):
     if isinstance(out, pl.LazyFrame):
         out = out.collect()
     assert out.rows() == [(None,)]
+
+
+ANONYMOUS = "MATCH (a)-[]->()-[]->()-[]->(d) WHERE a.id IN [0] RETURN DISTINCT d.id AS id ORDER BY id"
+COUNTED = "MATCH (a)-[]->()-[]->()-[]->(d) WHERE a.id IN [0] RETURN count(DISTINCT d.id) AS id"
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("case", sorted(LOOPS))
+def test_unnamed_patterns_and_distinct_counts_follow_trails(case):
+    pairs, want = LOOPS[case]
+    graph = _graph([(s, d, "R") for s, d in pairs], False)
+    got, served = _run(graph, ANONYMOUS)
+    assert served and got == want
+    got, served = _run(graph, COUNTED)
+    assert got == [len(want)]
+    assert served is bool(want)  # a zero count is left to the general path, which supplies the row
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_unnamed_patterns_and_distinct_counts_match_brute_force(lazy):
+    for trial in range(TRIALS):
+        edges = [(s, d, "R") for s, d, _ in _edges(trial, R3)]
+        want = _trails(edges, [0], R3)
+        graph = _graph(edges, lazy)
+        got, served = _run(graph, ANONYMOUS)
+        assert served and got == want, (trial, edges)
+        got, served = _run(graph, COUNTED)
+        assert served is bool(want) and got == [len(want)], (trial, edges)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_the_same_count_twice_is_one_column_of_targets(monkeypatch):
+    query = ("MATCH (a)-[]->()-[]->()-[]->(d) WHERE a.id IN [0] "
+             "RETURN count(DISTINCT d.id) AS id, count(DISTINCT d.id) AS again, count(DISTINCT d.kind) AS kinds")
+    graph = _graph(_edges(3, R3), False)
+    with index_trace() as trace:
+        on = graph.gfql(query, engine="polars")._nodes
+    assert any(step.get("seam") == "seeded_three_hop" and step.get("served") for step in map(dict, trace))
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert on.rows() == graph.gfql(query, engine="polars")._nodes.rows()
+    assert on["id"].item() == on["again"].item() == len(_trails(_edges(3, R3), [0], R3))

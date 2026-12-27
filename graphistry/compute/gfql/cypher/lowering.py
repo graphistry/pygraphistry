@@ -4682,6 +4682,7 @@ def _build_initial_row_scope(
         clause=stage_clause,
         alias_targets=alias_targets,
         params=params,
+        query=query,
     ):
         return_has_whole_row_alias = any(
             item.expression.text in alias_targets
@@ -7149,6 +7150,7 @@ def _lower_general_row_projection(
         clause=query.return_,
         alias_targets=alias_targets,
         params=params,
+        query=query,
     )
     if requires_bindings and _per_path_aggregate_bindings_apply(
         query,
