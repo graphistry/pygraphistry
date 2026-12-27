@@ -161,3 +161,32 @@ def test_supplied_graph_uses_its_edge_attribute(weight: Optional[str]) -> None:
     nodes = _graph([]).compute_networkx("pagerank", out_col="pr", params=params, G=supplied)._nodes
 
     assert dict(zip(nodes["id"], nodes["pr"])) == pytest.approx(_exact(edges, True, weight is not None), abs=1e-9)
+
+
+@pytest.mark.parametrize("run", ENTRY_POINTS)
+def test_finite_weight_rescaling(run: Run) -> None:
+    edges = [("a", "b", 1.0), ("a", "c", 1.0), ("b", "a", 0.0)]
+    large = [(s, d, w * 1e308) for s, d, w in edges]
+    scores = run(_graph(large), True, "w")
+    assert scores == pytest.approx(_exact(edges, True, True), abs=1e-9)
+    assert sum(scores.values()) == pytest.approx(1.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("weight", ["w", "missing"])
+def test_supplied_graph_missing_attribute_defaults_to_one(weight: str) -> None:
+    supplied = nx.MultiDiGraph()
+    supplied.add_nodes_from(NODES)
+    supplied.add_edge("a", "b", w=3.0)
+    supplied.add_edge("a", "c")
+    params = {**PARAMS, "weight": weight}
+    result = _graph([]).compute_networkx("pagerank", out_col="pr", params=params, G=supplied)._nodes
+    expected = _exact([("a", "b", 3.0), ("a", "c", 1.0)], True, weight == "w")
+    assert dict(zip(result["id"], result["pr"])) == pytest.approx(expected, abs=1e-9)
+
+
+def test_supplied_out_of_range_weight() -> None:
+    supplied = nx.MultiDiGraph()
+    supplied.add_nodes_from(NODES)
+    supplied.add_edge("a", "b", w=10**400)
+    with pytest.raises(ValueError):
+        _graph([]).compute_networkx("pagerank", params={"weight": "w"}, G=supplied)

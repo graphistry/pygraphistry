@@ -77,6 +77,8 @@ def networkx_pagerank_scores(
         return {}
     node_count = len(nodes)
     positions = {node: position for position, node in enumerate(nodes)}
+    if weight is not None and not isinstance(weight, str):
+        raise ValueError(f"PageRank weight {weight!r} must name an edge attribute")
     edges = list(graph_nx.edges() if weight is None else graph_nx.edges(data=weight, default=1))
     sources = np.array([positions[edge[0]] for edge in edges], dtype=np.int64)
     targets = np.array([positions[edge[1]] for edge in edges], dtype=np.int64)
@@ -86,7 +88,7 @@ def networkx_pagerank_scores(
         values = pd.Series([edge[2] for edge in edges], dtype=object)
         try:
             weights = values.to_numpy(dtype=np.float64, na_value=np.nan)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"PageRank weight {weight!r} must be numeric") from exc
         validate_nonnegative_finite_weights(weights, context=f"PageRank weight {weight!r}:")
     if not graph_nx.is_directed():
@@ -97,6 +99,12 @@ def networkx_pagerank_scores(
             np.concatenate([weights, weights[between]]),
         )
 
+    if weight is not None and len(weights):
+        # Scaling each row preserves transition probabilities without overflowing its sum.
+        scale = np.zeros(node_count, dtype=np.float64)
+        np.maximum.at(scale, sources, weights)
+        scale[scale == 0] = 1.0
+        weights = weights / scale[sources]
     out_weights = np.bincount(sources, weights=weights, minlength=node_count)
     dangling = out_weights == 0
     used = weights > 0
