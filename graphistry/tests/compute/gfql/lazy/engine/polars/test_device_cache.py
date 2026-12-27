@@ -1,26 +1,16 @@
-"""The column cache without a GPU: the device calls are stand-ins that record what they were given. UNRUN.
-
-In the repository this is graphistry/tests/compute/gfql/lazy/engine/polars/test_device_cache.py. Run beside
-device_cache.py here: ``pytest test_device_cache.py``."""
+"""Test column caching on CPU with recording stand-ins for device calls."""
 import contextlib
 import gc
 import importlib
 import sys
 import threading
 import types
-from pathlib import Path
 
 import pytest
 
 pl = pytest.importorskip("polars")
 pytest.importorskip("pyarrow")
-pytest.importorskip("graphistry.compute.gfql.cache_registry")  # the module registers its two sets there
-
-try:
-    dc = importlib.import_module("graphistry.compute.gfql.lazy.device_cache")
-except ImportError:  # outside a patched tree: the module beside this file
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    dc = importlib.import_module("device_cache")
+dc = importlib.import_module("graphistry.compute.gfql.lazy.device_cache")
 
 
 class Recorder:
@@ -228,30 +218,66 @@ def test_types_without_a_stable_view_are_not_held():
     assert cache.stats["unkeepable_columns"] == 2 and cache.serve(table, ["c", "l"], None) is None
 
 
-def _parity():
-    """gpu_parity_ab.py, which sits beside this file outside the repository."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    return pytest.importorskip("gpu_parity_ab")
-
-
 @pytest.mark.parametrize("shape", ["plain", "nulls_first", "all_null", "strings", "empty_edges", "sliced"])
 def test_awkward_tables_are_served_their_own_values(shape):
-    ab = _parity()
-    nodes, edges = ab.frames(pl, shape, *ab.rows_of(shape))
-    assert ab.check_cache(pl, shape, nodes, edges, dc.DeviceColumnCache) == []
+    ids = [1, 2, 3, 4]
+    if shape == "strings":
+        ids = [f"account-with-long-prefix-ß-{i}" for i in ids]
+    nodes = pl.DataFrame({"id": ids, "name": ["alpha", "ß", "gamma", "delta"], "note": [1, 2, 3, 4]})
+    edges = pl.DataFrame({"src": ids, "dst": ids[::-1], "w": [10, 20, 30, 40]})
+    if shape == "nulls_first":
+        nodes = nodes.with_columns(pl.all().shift(1))
+        edges = edges.with_columns(pl.all().shift(1))
+    elif shape == "all_null":
+        nodes = nodes.with_columns(pl.col("name", "note").shift(nodes.height))
+    elif shape == "empty_edges":
+        edges = edges.clear()
+    elif shape == "sliced":
+        nodes, edges = nodes.slice(1), edges.slice(1)
+
     cache, _ = _cache()
+    cache.keep(nodes)
     cache.keep(edges)
-    if edges.height:  # not vacuous: the kept table itself is served
-        assert cache.serve(edges, edges.columns, None) == {c: tuple(edges[c].to_list()) for c in edges.columns}
+    for frame in (nodes, edges, edges, edges.slice(1), edges.head(3)):
+        served = cache.serve(frame, frame.columns, None)
+        if served is not None or (frame is edges and edges.height):
+            assert served == {c: tuple(frame[c].to_list()) for c in frame.columns}
+    if edges.height:
+        edges[0, "w"] = 12345
+        served = cache.serve(edges, edges.columns, None)
+        if served is not None:
+            assert served["w"] == tuple(edges["w"].to_list())
 
 
-def test_the_expected_answers_on_the_awkward_tables_are_not_empty():
-    ab = _parity()
-    for shape in ab.SHAPES:
-        nodes, edges = ab.rows_of(shape)
-        for query in ab.QUERIES:
-            want = ab.expected(nodes, edges, query)
-            assert bool(edges) == bool(want if query == "cypher" else want[1]), (shape, query)
+_CYPHER = "MATCH (a {kind: 1})-[]->(b) RETURN b.id AS id"
+
+
+def test_cypher_without_gpu_keep_returns_the_same_rows():
+    graphistry = pytest.importorskip("graphistry")
+    nodes = pl.DataFrame({"id": [1, 2, 3], "kind": [1, 0, 0]})
+    edges = pl.DataFrame({"src": [1, 2], "dst": [2, 3]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    plain = g.gfql(_CYPHER, engine="polars")
+    assert plain._nodes["id"].to_list() == [2]
+    assert g.gfql(_CYPHER, engine="polars", gpu_keep="off")._nodes.equals(plain._nodes)
+
+
+def test_cypher_entry_selects_session_cache_and_honors_off(monkeypatch):
+    record, scan = _stand_in(monkeypatch)
+    kept = _graph().gfql_keep_on_gpu(max_bytes=10 ** 9)
+
+    def scan_edges(graph, query, engine):
+        assert query == _CYPHER and engine == "polars-gpu"
+        return _scan(scan, graph._edges)
+
+    monkeypatch.setattr(importlib.import_module("graphistry.compute.ComputeMixin"), "gfql_base", scan_edges)
+    assert kept.gfql(_CYPHER, engine="polars-gpu") == _SERVED
+    assert kept.gfql(_CYPHER, engine="polars-gpu", gpu_keep="off") == _TODAY
+    assert kept.gfql(query=_CYPHER, engine="polars-gpu") == _SERVED
+    assert record.uploads == ["src"]
+    assert kept.gfql_gpu_memory()["hits"] == 1
+    kept.gfql_release_gpu()
+    assert kept.gfql(_CYPHER, engine="polars-gpu") == _TODAY
 
 
 def test_release_forgets_everything():
@@ -446,8 +472,6 @@ def test_query_scope_is_refused_on_an_unchecked_version(monkeypatch):
 
 def test_gfql_takes_gpu_keep():
     g = _graph()
-    if not hasattr(g, "gfql_keep_on_gpu"):
-        pytest.skip("device_cache.diff is not applied to this tree")
     from graphistry.compute import n
 
     plain = g.gfql([n()], engine="polars")
