@@ -232,6 +232,68 @@ def test_default_policy_without_indexes_skips(engine):
     assert _consulted(graph(engine), query, engine, "use") == {True}
 
 
+# nothing lands on the first node's pattern: no condition, or one that needs two aliases
+UNSEEDED = {
+    "no_where": ("MATCH (p)-[r]->(q) RETURN p.id AS p, q.id AS q, r.since AS s ORDER BY s", 8),
+    "join_predicate": ("MATCH (p)-[r1]->(q)-[r2]->(o) WHERE r1.since < r2.since "
+                       "WITH r1.since AS s, count(*) AS c RETURN s, c ORDER BY s", 2),
+    "cross_alias_where": ("MATCH (p)-[r]->(q) WHERE r.since > p.id + 20 WITH p.id AS s, count(*) AS c RETURN s, c ORDER BY s", 4),
+}
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("shape", sorted(UNSEEDED))
+@pytest.mark.parametrize("index_policy,served", [("use", True), ("auto", True), ("force", False)])
+def test_a_resident_index_that_cannot_seed_the_traversal_does_not_block_the_skip(engine, shape, index_policy, served):
+    """No step has a condition, so only ``force`` would still use the index."""
+    query, expected_rows = UNSEEDED[shape]
+    g = graph(engine).gfql_index_all(engine=engine)
+    assert _consulted(g, query, engine, index_policy) == {served}
+    expected = _run(g, query, engine)
+    assert len(expected._nodes) == expected_rows
+    assert_same_frame(g.gfql(query, engine=engine, index_policy=index_policy)._nodes, expected._nodes, engine)
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("query", [
+    "MATCH (p)-[r {type: 'KNOWS'}]->(q) WITH r.since AS s, count(*) AS c RETURN s, c ORDER BY s",
+    "MATCH (p)-[r]->(q:Person) WITH r.since AS s, count(*) AS c RETURN s, c ORDER BY s",
+], ids=["edge_condition", "destination_condition"])
+def test_a_condition_on_any_step_keeps_the_traversal(engine, query):
+    """An index on that step's property could narrow it, so its decisions stay visible."""
+    assert _consulted(graph(engine).gfql_index_all(engine=engine), query, engine, "use") == {False}
+    assert _consulted(graph(engine), query, engine, "use") == {True}
+
+
+@pytest.mark.route_engaged(ROUTE, "index-hop")
+def test_a_seeded_query_still_traverses_through_the_index(engine, route_context):
+    """A pinned first node with an edge WHERE: the index serves a hop, so the skip must stay out of the way."""
+    if route_context != "default":
+        pytest.skip("this context switches the index hop off")
+    cons = df_cons(Engine(engine))
+    size = 400
+    g = graphistry.nodes(cons({"id": list(range(size))}), "id").edges(
+        cons({"s": list(range(size - 1)), "d": list(range(1, size)), "w": [1] * (size - 1)}), "s", "d"
+    ).gfql_index_all(engine=engine)
+    query = "MATCH (a {id: 7})-[r1]->(b)-[r2]->(c) WHERE r1.w > 0 RETURN c.id AS c, r2.w AS w ORDER BY c, w"
+    with index_trace() as steps:
+        out = g.gfql(query, engine=engine)
+    assert len(out._nodes) == 1
+    assert [s for s in steps if s.get("op") == "hop" and s.get("path") == "index"], steps
+    assert [s["served"] for s in steps if s.get("seam") == SEAM] == [False], steps
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_carried_seeds_keep_the_traversal(engine):
+    """With start nodes the first hop begins at them, so a resident index may serve it."""
+    from graphistry.compute.gfql.rows_skip_traversal import may_skip_unread_middle_traversal
+
+    g = graph(engine).gfql_index_all(engine=engine)
+    middle = [n(name="p"), e_forward(name="r"), n(name="q")]
+    assert may_skip_unread_middle_traversal(g, middle, [rows()], engine)
+    assert not may_skip_unread_middle_traversal(g, middle, [rows()], engine, has_start_nodes=True)
+
+
 def test_policy_keeps_the_traversal():
     g = graph("pandas")
     seen = []

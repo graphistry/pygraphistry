@@ -992,7 +992,8 @@ def _handle_boundary_calls(
             g_temp = g_temp.edges(handoff.state.edge_template)
         return finish(g_temp, suffix)
 
-    if not prefix and not policy and may_skip_unread_middle_traversal(g_temp, middle, suffix, engine):
+    if not prefix and not policy and may_skip_unread_middle_traversal(
+            g_temp, middle, suffix, engine, has_start_nodes=start_nodes is not None):
         if validate_schema:
             validate_chain_schema(g_temp, middle, collect_all=False)
         twin_answer = run_without_traversal(
