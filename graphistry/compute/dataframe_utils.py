@@ -10,11 +10,13 @@ from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
 def loaded_cudf() -> Optional[ModuleType]:
     """Inspect an already initialized cuDF without importing it during CPU dispatch."""
     module = sys.modules.get("cudf")
-    if module is None or not all(
-        isinstance(vars(module).get(name), type) for name in ("DataFrame", "Series", "Index")
-    ):
+    if module is None:
         return None
-    return module
+    try:
+        classes = (module.DataFrame, module.Series, module.Index)
+    except (AttributeError, ImportError, OSError, RuntimeError):
+        return None
+    return module if all(isinstance(cls, type) for cls in classes) else None
 
 
 def _cudf_for(obj: object) -> Optional[ModuleType]:  # hygiene-ok: object-annotation -- runtime check accepts arbitrary CPU and GPU values

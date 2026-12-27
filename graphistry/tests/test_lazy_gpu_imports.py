@@ -115,3 +115,19 @@ def test_partial_cudf_import_keeps_pandas_dispatch() -> None:
         assert not is_cudf_obj(df)
         assert not _is_cudf_df(df)
         pd.testing.assert_frame_equal(_to_pandas(df), df)
+
+
+def test_broken_cudf_does_not_block_cpu_detection() -> None:
+    from types import ModuleType
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from graphistry.compute.dataframe_utils import is_cudf_obj
+
+    class Broken(ModuleType):
+        def __getattr__(self, name: str) -> type:
+            raise RuntimeError("GPU driver unavailable")
+
+    with patch.dict(sys.modules, {"cudf": Broken("cudf")}):
+        assert not is_cudf_obj(pd.Series([1]))
