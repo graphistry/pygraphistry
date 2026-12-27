@@ -90,6 +90,19 @@ def relationships_may_share_an_edge(relationships: Sequence["RelationshipPattern
         for index, first in enumerate(relationships) for second in relationships[index + 1:])
 
 
+def _match_relationships_may_share_an_edge(query: "CypherQuery") -> bool:
+    """Check each MATCH separately because separate clauses can reuse an edge."""
+    from graphistry.compute.gfql.cypher.ast import RelationshipPattern
+    from graphistry.compute.gfql.cypher.lowering import _match_pattern_elements
+
+    return any(
+        relationships_may_share_an_edge(
+            [element for element in _match_pattern_elements(clause) if isinstance(element, RelationshipPattern)]
+        )
+        for clause in query.matches
+    )
+
+
 def requires_aggregate_bindings(
     *,
     aggregate_specs: Sequence["_AggregateSpec"],
@@ -97,11 +110,11 @@ def requires_aggregate_bindings(
     clause: "ReturnClause",
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- untyped Cypher query-params mapping
-    relationships_may_share: bool = False,
+    query: Optional["CypherQuery"] = None,
 ) -> bool:
     """True when this clause's aggregates must route to the binding-rows table."""
     # a node-set traversal cannot enforce one binding per edge, so even count(DISTINCT), min and max need paths
-    if relationships_may_share and aggregate_specs:
+    if aggregate_specs and query is not None and _match_relationships_may_share_an_edge(query):
         return True
     if requires_relationship_multiplicity_bindings(
         aggregate_specs=aggregate_specs,

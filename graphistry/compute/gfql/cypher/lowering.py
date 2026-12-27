@@ -73,7 +73,6 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
     distinct_aggregate_expr_text as _distinct_aggregate_expr_text,
     is_multiplicity_sensitive_aggregate as _is_multiplicity_sensitive_aggregate,
     per_path_aggregate_bindings_apply as _per_path_aggregate_bindings_apply,
-    relationships_may_share_an_edge as _relationships_may_share_an_edge,
     requires_aggregate_bindings as _requires_aggregate_bindings,
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import (
@@ -2503,14 +2502,6 @@ def _collect_aggregate_specs_for_clause(
     return aggregate_specs
 
 
-def _match_relationships_may_share_an_edge(query: CypherQuery) -> bool:
-    # per MATCH clause: separate clauses may bind the same edge
-    return any(
-        _relationships_may_share_an_edge(
-            [element for element in _match_pattern_elements(clause) if isinstance(element, RelationshipPattern)])
-        for clause in query.matches)
-
-
 def _match_relationship_count(clause: MatchClause) -> int:
     return sum(1 for element in _match_pattern_elements(clause) if isinstance(element, RelationshipPattern))
 
@@ -4691,7 +4682,7 @@ def _build_initial_row_scope(
         clause=stage_clause,
         alias_targets=alias_targets,
         params=params,
-        relationships_may_share=_match_relationships_may_share_an_edge(query),
+        query=query,
     ):
         return_has_whole_row_alias = any(
             item.expression.text in alias_targets
@@ -7159,7 +7150,7 @@ def _lower_general_row_projection(
         clause=query.return_,
         alias_targets=alias_targets,
         params=params,
-        relationships_may_share=_match_relationships_may_share_an_edge(query),
+        query=query,
     )
     if requires_bindings and _per_path_aggregate_bindings_apply(
         query,
