@@ -764,3 +764,21 @@ def test_gpu_fused_result_preserves_order_and_schema(query):
     assert actual.columns == expected.columns
     assert actual.schema == expected.schema
     assert actual.rows() == expected.rows()
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("strict", [True, False])
+def test_fusion_does_not_expose_current_binding(strict):
+    from graphistry.compute.ast import group_by, order_by, rows, with_
+    from graphistry.compute.gfql.index import index_trace
+
+    graph = _single_edge()
+    calls = [
+        rows(binding_ops=serialize_binding_ops([n(), e_forward(name="r"), n()])),
+        with_([("k", "__current__"), ("other", "r.d")], extend=True),
+        group_by(["k"], [("n", "count")]),
+        order_by([("k", "asc")]),
+    ]
+    with index_trace() as trace, pytest.raises(NotImplementedError):
+        graph.gfql(calls, engine="polars", strict=strict)
+    assert [step["served"] for step in trace if step.get("seam") == SEAM] == [False]

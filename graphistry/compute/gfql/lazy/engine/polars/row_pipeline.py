@@ -1548,7 +1548,7 @@ def _fused_row_finish_frame(
     import polars as pl
     from graphistry.compute.gfql.agg_types import polars_conform_agg_dtype
 
-    joined_names = set(joined_state.collect_schema().names())
+    joined_names = set(_active_table(rows_graph).columns)
     aliases: Dict[str, str] = {}
     for alias, ref in fused.aliases:
         if ref.text not in joined_names:
@@ -1564,14 +1564,14 @@ def _fused_row_finish_frame(
             return FusedRowFinishFrame(None, f"where_rows expression {text!r} is not lowerable")
         state = state.filter(lowered)
     state_schema = state.collect_schema()
-    state_names = set(state_schema.names())
+
     aggs: List[pl.Expr] = []
     for agg in fused.aggregates:
         if agg.input_column is None:
             aggs.append(polars_conform_agg_dtype(pl.len().fill_null(0), agg.kind, None, agg.output))
             continue
         src = aliases.get(agg.input_column.text, agg.input_column.text)
-        if src not in state_names:
+        if src not in joined_names:
             return FusedRowFinishFrame(None, f"count input column {src!r} is not a binding-rows column")
         aggs.append(polars_conform_agg_dtype(
             pl.col(src).count().fill_null(0), agg.kind, state_schema.get(src), agg.output))
