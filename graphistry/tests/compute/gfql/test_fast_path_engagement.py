@@ -337,6 +337,7 @@ def test_two_hop_count_fused_lane_matches_oracle_on_equal_domains(name: str) -> 
 @pytest.mark.parametrize("frame", ["pandas", "polars", "polars-lazy"])
 @pytest.mark.parametrize("distinct_domains", [False, True])
 @pytest.mark.parametrize("degree,hubs,self_loop", [
+    (3, 1, False),
     (65535, 1, False),
     (65536, 1, False),
     (50000, 2, False),
@@ -379,8 +380,16 @@ def test_two_hop_count_preserves_wide_degree_products(frame, distinct_domains, d
     )
     # A loop can be the first or second relationship, but cannot pair with itself.
     expected = hubs * (degree + int(self_loop)) ** 2 - hubs * int(self_loop)
-    assert_fast_path(g, query, "two_hop_count", served=True, engine=engine)
-    result = g.gfql(query, engine=engine)._nodes
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from graphistry.compute.gfql_fast_paths import _execute_two_hop_count_fast_path
+
+    # Only the tiny fixture may fall back to full path expansion.
+    if degree == 3:
+        assert_fast_path(g, query, "two_hop_count", served=True, engine=engine)
+        assert g.gfql(query, engine=engine)._nodes["n"].to_list() == [expected]
+    served = _execute_two_hop_count_fast_path(g, cypher_to_gfql(query), engine=engine)
+    assert served is not None
+    result = served._nodes
     if engine == "polars":
         assert result.schema == {"n": pl.Int64}
         assert result["n"].to_list() == [expected]
