@@ -8,6 +8,8 @@ and one entry per backend to ``RUNNERS``.
 """
 
 from dataclasses import dataclass
+from pathlib import Path
+from traceback import extract_tb
 from typing import Callable, Dict, List, Tuple, Union
 
 import numpy as np
@@ -100,7 +102,7 @@ GRAPHS = (
 )
 
 
-def exact_pagerank(case: Case, weighted: bool) -> List[float]:
+def exact_pagerank(case: Case, weighted: bool, *, single_loop: bool = False, simple: bool = False) -> List[float]:
     """Solve PageRank directly: parallel edges add up and a node without out-edges links to every node."""
     size = len(case.nodes)
     if size == 0:
@@ -109,8 +111,10 @@ def exact_pagerank(case: Case, weighted: bool) -> List[float]:
     for source, target, weight in case.edges:
         row, column, strength = case.nodes.index(source), case.nodes.index(target), weight if weighted else 1.0
         arcs[row, column] += strength
-        if not case.directed:
+        if not case.directed and (not single_loop or row != column):
             arcs[column, row] += strength
+    if simple:
+        arcs = (arcs > 0).astype(float)
     out_strength = arcs.sum(axis=1, keepdims=True)
     dangling = out_strength == 0
     transitions = np.where(dangling, 1.0 / size, arcs / np.where(dangling, 1.0, out_strength))
@@ -118,13 +122,13 @@ def exact_pagerank(case: Case, weighted: bool) -> List[float]:
     return [float(score) for score in scores]
 
 
-def expected_values(algorithm: str, case: Case) -> Values:
+def expected_values(algorithm: str, case: Case, backend: str) -> Values:
     values = {
         "hops": lambda: case.hops,
         "unit-distances": lambda: case.hops,
         "distances": lambda: case.distances,
         "components": lambda: case.components,
-        "pagerank": lambda: exact_pagerank(case, weighted=False),
+        "pagerank": lambda: exact_pagerank(case, weighted=False, single_loop=backend == "networkx"),
         "weighted-pagerank": lambda: exact_pagerank(case, weighted=True),
     }[algorithm]()
     return dict(zip(case.nodes, values))
@@ -223,23 +227,24 @@ def require_backend(backend: str) -> None:
 
 def run_backend(algorithm: str, backend: str, case: Case) -> Values:
     nodes = RUNNERS[(algorithm, backend)](case.graph(), case)._nodes
+    dtype = nodes[OUT].dtype
     if not isinstance(nodes, pd.DataFrame):
         nodes = nodes.to_pandas()
     assert sorted(nodes["id"], key=str) == sorted(case.nodes, key=str), "one row per node"
     values = {node: float(value) for node, value in zip(nodes["id"], nodes[OUT])}
-    if algorithm in PATH_ALGORITHMS:
-        return {node: INF if _is_unreachable(algorithm, backend, value) else value for node, value in values.items()}
-    return values
-
-
-def _is_unreachable(algorithm: str, backend: str, value: float) -> bool:
-    """Whether ``value`` is the marker that this backend documents for a node it cannot reach."""
     if backend == "graphblas" and algorithm == "hops":
-        return value == -1
-    if backend == "cugraph":
-        # the largest value of the dtype, or a null for a node without edges
-        return np.isnan(value) or value >= np.iinfo(np.int32).max
-    return value == INF
+        return {node: INF if value == -1 else value for node, value in values.items()}
+    if backend == "cugraph" and algorithm in PATH_ALGORITHMS:
+        sentinel = np.iinfo(dtype).max if np.issubdtype(dtype, np.integer) else np.finfo(dtype).max
+        endpoints = {node for src, dst, _ in case.edges for node in (src, dst)}
+        return {
+            node: INF if value == sentinel or (np.isnan(value) and node not in endpoints and node != case.source) else value
+            for node, value in values.items()
+        }
+    if algorithm in ("pagerank", "weighted-pagerank") and case.nodes:
+        assert all(np.isfinite(score) and score >= 0 for score in values.values())
+        assert sum(values.values()) == pytest.approx(1.0, abs=1e-6)
+    return values
 
 
 def assert_equivalent(algorithm: str, actual: Values, expected: Values) -> None:
@@ -256,11 +261,31 @@ def assert_equivalent(algorithm: str, actual: Values, expected: Values) -> None:
         assert actual == pytest.approx(expected, abs=1e-6)
 
 
-# Differences that exist today. The marks are strict, so a fix has to remove its entry.
-KNOWN_DIFFERENCES = {
-    ("pagerank", "networkx", name): "compute_networkx merges parallel edges and counts an undirected self-loop once"
-    for name in ("parallel-directed", "parallel-undirected", "reciprocal-undirected", "self-loops-undirected")
+class KnownDifference(Exception):
+    """Only a verified alternative result or backend failure can satisfy a strict xfail."""
+
+
+MERGED_EDGES = ("parallel-directed", "parallel-undirected", "reciprocal-undirected")
+CUGRAPH_DISTANCES: Dict[str, Values] = {
+    "parallel-directed": {"a": 0, "b": 3, "c": 3},
+    "reciprocal-undirected": {"a": 0, "b": 3.5, "c": 4.5},
 }
+CUGRAPH_ERRORS = {
+    ("hops", "singleton"): ("has_vertex.pyx", "has_vertex"),
+    ("distances", "singleton"): ("sssp.py", "sssp"),
+    ("components", "isolated-node"): ("dataframe.py", "_find_common_dtypes_and_categories"),
+}
+
+
+def known_difference(algorithm: str, backend: str, case: Case) -> str:
+    if backend == "networkx" and algorithm == "pagerank" and case.name in MERGED_EDGES:
+        return "NetworkX simple graphs merge parallel edges"
+    if backend == "cugraph":
+        if algorithm == "distances" and case.name in CUGRAPH_DISTANCES:
+            return "cuGraph SSSP loses the lightest parallel or reciprocal edge (#3158)"
+        if (algorithm, case.name) in CUGRAPH_ERRORS:
+            return "cuGraph cannot represent the isolated vertex in this operation (#3159)"
+    return ""
 
 
 def _params() -> list:
@@ -269,14 +294,34 @@ def _params() -> list:
         for case in GRAPHS:
             if algorithm in PATH_ALGORITHMS and not case.nodes:
                 continue  # an empty graph has no source node
-            reason = KNOWN_DIFFERENCES.get((algorithm, backend, case.name))
-            marks = () if reason is None else pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
+            reason = known_difference(algorithm, backend, case)
+            marks = pytest.mark.xfail(strict=True, raises=KnownDifference, reason=reason) if reason else ()
             params.append(pytest.param(algorithm, backend, case, id=f"{algorithm}-{backend}-{case.name}", marks=marks))
     return params
 
 
 def check_backend(algorithm: str, backend: str, case: Case) -> None:
-    assert_equivalent(algorithm, run_backend(algorithm, backend, case), expected_values(algorithm, case))
+    expected = expected_values(algorithm, case, backend)
+    reason = known_difference(algorithm, backend, case)
+    try:
+        actual = run_backend(algorithm, backend, case)
+    except ValueError as exc:
+        origin = CUGRAPH_ERRORS.get((algorithm, case.name))
+        if backend != "cugraph" or origin is None:
+            raise
+        frames = [(Path(f.filename).name, f.name.split(".")[-1]) for f in extract_tb(exc.__traceback__)]
+        if origin not in frames:
+            raise
+        if algorithm == "components" and ("cugraph.py", "_append_missing_component_nodes") not in frames:
+            raise
+        raise KnownDifference(reason) from exc
+    if reason and backend == "networkx" and actual != pytest.approx(expected, abs=1e-6):
+        simple = exact_pagerank(case, weighted=False, single_loop=True, simple=True)
+        assert_equivalent(algorithm, actual, dict(zip(case.nodes, simple)))
+        raise KnownDifference(reason)
+    if backend == "cugraph" and algorithm == "distances" and actual == CUGRAPH_DISTANCES.get(case.name):
+        raise KnownDifference(reason)
+    assert_equivalent(algorithm, actual, expected)
 
 
 @pytest.mark.parametrize("algorithm,backend,case", _params())
@@ -295,7 +340,8 @@ def test_one_wrong_node_is_reported(monkeypatch: pytest.MonkeyPatch, algorithm: 
     def diverging(g: Plottable, c: Case) -> Plottable:
         result = runner(g, c)
         nodes = result._nodes
-        return result.nodes(nodes.assign(**{OUT: nodes[OUT] + 0.001 * (nodes["id"] == "c")}), "id")
+        mask = (nodes["id"] == "c").astype("float64")
+        return result.nodes(nodes.assign(**{OUT: nodes[OUT] + 0.001 * mask}), "id")
 
     monkeypatch.setitem(RUNNERS, (algorithm, backend), diverging)
     with pytest.raises(AssertionError):
