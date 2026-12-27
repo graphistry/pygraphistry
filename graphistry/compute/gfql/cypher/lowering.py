@@ -1360,6 +1360,7 @@ def _connected_join_alias_identity_expr(
     field: str,
     line: int,
     column: int,
+    projected_aliases: AbstractSet[str] = frozenset(),
 ) -> str:
     node = _parse_row_expr(
         expr_text,
@@ -1369,6 +1370,9 @@ def _connected_join_alias_identity_expr(
         line=line,
         column=column,
     )
+
+    if isinstance(node, Identifier) and node.name in projected_aliases:
+        return expr_text
 
     def _rewrite(node_in: ExprNode) -> ExprNode:
         if isinstance(node_in, PropertyAccessExpr) and isinstance(node_in.value, Identifier):
@@ -1395,16 +1399,13 @@ def _rewrite_connected_join_return_clause(
         items=tuple(
             replace(
                 item,
-                expression=ExpressionText(
-                    text=_connected_join_alias_identity_expr(
-                        item.expression.text,
-                        alias_targets=alias_targets,
-                        params=params,
-                        field=clause.kind,
-                        line=item.span.line,
-                        column=item.span.column,
-                    ),
-                    span=item.expression.span,
+                expression=_rewrite_connected_join_expr(
+                    item.expression,
+                    alias_targets=alias_targets,
+                    params=params,
+                    field=clause.kind,
+                    line=item.span.line,
+                    column=item.span.column,
                 ),
             )
             for item in clause.items
@@ -1417,24 +1418,24 @@ def _rewrite_connected_join_order_by_clause(
     *,
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],
+    projection: ReturnClause,
 ) -> Optional[OrderByClause]:
     if clause is None:
         return None
+    projected_aliases = {item.alias for item in projection.items if item.alias is not None}
     return replace(
         clause,
         items=tuple(
             replace(
                 item,
-                expression=ExpressionText(
-                    text=_connected_join_alias_identity_expr(
-                        item.expression.text,
-                        alias_targets=alias_targets,
-                        params=params,
-                        field="order_by",
-                        line=item.span.line,
-                        column=item.span.column,
-                    ),
-                    span=item.expression.span,
+                expression=_rewrite_connected_join_expr(
+                    item.expression,
+                    alias_targets=alias_targets,
+                    params=params,
+                    field="order_by",
+                    projected_aliases=projected_aliases,
+                    line=item.span.line,
+                    column=item.span.column,
                 ),
             )
             for item in clause.items
@@ -1443,24 +1444,19 @@ def _rewrite_connected_join_order_by_clause(
 
 
 def _rewrite_connected_join_expr(
-    expr: Optional[ExpressionText],
+    expr: ExpressionText,
     *,
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],
     field: str,
     line: int,
     column: int,
-) -> Optional[ExpressionText]:
-    if expr is None:
-        return None
+    projected_aliases: AbstractSet[str] = frozenset(),
+) -> ExpressionText:
     return ExpressionText(
         text=_connected_join_alias_identity_expr(
-            expr.text,
-            alias_targets=alias_targets,
-            params=params,
-            field=field,
-            line=line,
-            column=column,
+            expr.text, alias_targets=alias_targets, params=params, field=field,
+            line=line, column=column, projected_aliases=projected_aliases,
         ),
         span=expr.span,
     )
@@ -8836,8 +8832,6 @@ def _compile_connected_match_join(
             line=expr.span.line,
             column=expr.span.column,
         )
-        if rewritten is None:
-            continue
         row_steps.append(
             where_rows(
                 expr=_row_expr_arg(
@@ -8868,7 +8862,7 @@ def _compile_connected_match_join(
                 alias_targets=combined_alias_targets,
                 params=params,
             ),
-            where=_rewrite_connected_join_expr(
+            where=None if stage.where is None else _rewrite_connected_join_expr(
                 stage.where,
                 alias_targets=combined_alias_targets,
                 params=params,
@@ -8880,6 +8874,7 @@ def _compile_connected_match_join(
                 stage.order_by,
                 alias_targets=combined_alias_targets,
                 params=params,
+                projection=stage.clause,
             ),
         )
         stage_steps, scope = _lower_row_column_stage(rewritten_stage, scope=scope, params=params)
@@ -8896,6 +8891,7 @@ def _compile_connected_match_join(
             query.order_by,
             alias_targets=combined_alias_targets,
             params=params,
+            projection=query.return_,
         ),
         skip=query.skip,
         limit=query.limit,
@@ -8984,8 +8980,7 @@ def _apply_where_to_ops(
                 line=where_expr.span.line,
                 column=where_expr.span.column,
             )
-            if rewritten is not None:
-                row_expr_filters.append(rewritten)
+            row_expr_filters.append(rewritten)
     for predicate in where.predicates:
         if isinstance(predicate, WherePatternPredicate):
             if predicate.negated:
