@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
+from functools import wraps
+from inspect import signature
+from typing import TYPE_CHECKING, Callable, Mapping, Optional, Sequence, Tuple, Type, Union
+from typing_extensions import ParamSpec
 
 import numpy as np
 import pandas as pd
@@ -10,6 +13,7 @@ import pandas as pd
 from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
+from graphistry.util import setup_logger
 from graphistry.plugins._cpu_graph_substrate import (
     guard_output_columns,
     prepare_dense_graph_input,
@@ -102,6 +106,38 @@ def _triangle_counts(adjacency: gb.Matrix) -> np.ndarray:
     return np.rint(values / 2.0).astype(np.int64)
 
 
+logger = setup_logger(__name__)
+_Arguments = ParamSpec("_Arguments")
+
+def _unchecked_errors() -> Tuple[Type[Exception], ...]:
+    """What the library raises for an input the parameter checks did not anticipate."""
+    errors = (TypeError, KeyError, IndexError, ZeroDivisionError)
+    try:
+        from graphblas_algorithms.algorithms.exceptions import GraphBlasAlgorithmException  # type: ignore[import-not-found]
+    except ImportError:
+        return errors
+    return (*errors, GraphBlasAlgorithmException)
+
+
+def _report_unchecked_errors(run: Callable[_Arguments, Plottable]) -> Callable[_Arguments, Plottable]:
+    """Raise ValueError, and log the traceback, when an algorithm fails in a way the parameter checks should have caught."""
+
+    parameters = signature(run)
+
+    @wraps(run)
+    def checked(*args: _Arguments.args, **kwargs: _Arguments.kwargs) -> Plottable:
+        parameters.bind(*args, **kwargs)  # a call that does not fit the signature is the caller's TypeError
+        try:
+            return run(*args, **kwargs)
+        except _unchecked_errors() as exc:
+            alg = kwargs.get("alg", args[1] if len(args) > 1 else None)
+            logger.warning("GraphBLAS %s raised an error its parameter checks do not cover", alg, exc_info=True)
+            raise ValueError(f"GraphBLAS {alg} cannot run with these parameters on this graph: {type(exc).__name__}: {exc}") from exc
+
+    return checked
+
+
+@_report_unchecked_errors
 def compute_graphblas(
     self: Plottable,
     alg: str,

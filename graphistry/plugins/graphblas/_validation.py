@@ -150,6 +150,8 @@ def validate_graphblas_graph_constraints(
                 constraint, f"GraphBLAS {spec.name} requires directed=False."
             )
             raise ValueError(message)
+        if constraint == "directed-needs-weights" and directed and weights is None:
+            raise ValueError(f"GraphBLAS {spec.name} with directed=True needs weights; pass weights or directed=False.")
         if constraint == "directed-true" and not directed:
             message = messages.get(
                 constraint, f"GraphBLAS {spec.name} requires directed=True."
@@ -215,6 +217,10 @@ def validate_graphblas_call_spec(
 ) -> tuple[bool, bool, GraphBLASRuntimeValue, dict[str, GraphBLASRuntimeValue], GraphBLASRuntimeValue, GraphBLASRuntimeValue, GraphBLASRuntimeValue]:
     """Validate top-level dispatch and PageRank options from the selected spec."""
     alg = spec.name
+    if params is not None and not isinstance(params, Mapping):
+        raise ValueError(f"GraphBLAS {alg} params must be a mapping of names to values, or None.")
+    if weights is not None and not isinstance(weights, str) and np.isscalar(weights):
+        raise ValueError(f"GraphBLAS {alg} weights must be a column name or one value per edge.")
     if weights is not None and params is not None and "weights" in params:
         raise ValueError("GraphBLAS weights cannot be specified both at top level and in params.")
     if directed is None:
@@ -528,4 +534,11 @@ def validate_graphblas_algorithm_spec(
     if unsupported:
         raise ValueError(f"unsupported GraphBLAS {alg} parameters: {sorted(unsupported)}.")
 
+    # last, so checks above keep their wording; a name the runtime defaults (ego_graph center) is not required
+    mandatory = {
+        item.name for item in signature(algorithm).parameters.values() if item.default is item.empty
+    } if algorithm is not None else set()
+    for name, declaration in spec.params.items():
+        if declaration.required and name in mandatory and name not in options:
+            raise ValueError(declaration.required_error_message or f"GraphBLAS {alg} requires params.{name}.")
     return options, precomputed_result, algorithm
