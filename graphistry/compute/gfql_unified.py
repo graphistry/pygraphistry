@@ -1698,20 +1698,18 @@ def _run_fast_path_on_requested_target(
 ) -> Tuple[Optional[_FastPathOut], str]:
     """Run one Cypher fast path with its lazy collects on the requested engine's target.
 
-    ONE seam for every fast-path arm so the arms cannot drift onto different targets. Returns
-    ``(result, reason)``; a ``None`` result is a decline the caller falls back from. On the GPU
-    target a non-GPU-executable plan surfaces as ``NotImplementedError`` (``lazy._gpu_raise``)
-    and is converted to a decline, so the caller's generic route re-runs the shape on the SAME
-    GPU target -- which itself is GPU-or-raise, never a silent CPU answer. On the CPU target a
-    ``NotImplementedError`` is a real bug and propagates.
+    A None result declines the fast path. On GPU a bare NotImplementedError also
+    allows the generic route to try the same target. A chained error can wrap a
+    failed allocation or another backend failure, even with suppressed context.
+    Propagate it before a second plan can repeat the work.
     """
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
     target = _fast_path_execution_target(engine)
     try:
         with target_mode(target):
             out = run()
-    except NotImplementedError:
-        if target != ExecutionTarget.GPU:
+    except NotImplementedError as exc:
+        if target != ExecutionTarget.GPU or exc.__cause__ is not None or exc.__context__ is not None:
             raise
         return None, "declined; plan not GPU-executable, generic route answers"
     return out, ("served" if out is not None else "declined; caller falls back")
