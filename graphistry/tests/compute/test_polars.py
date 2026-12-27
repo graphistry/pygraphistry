@@ -10,6 +10,7 @@ polars.DataFrame and polars.LazyFrame should work everywhere pd.DataFrame works 
   - hypergraph()
 """
 import math
+import sys
 import pandas as pd
 import pyarrow as pa
 import unittest
@@ -216,8 +217,12 @@ class TestPolarsNativeDegrees(NoAuthTestCase):
 
     def test_get_degrees_stays_native_without_pandas_bridge(self):
         g = self._graph(EDGES_PL)
-        with mock.patch(
-            "graphistry.compute.ComputeMixin.df_to_engine",
+        # Patch the module attribute directly: `graphistry.compute.ComputeMixin`
+        # resolves to the re-exported class on Python 3.9/3.10's string patcher.
+        compute_mixin_module = sys.modules["graphistry.compute.ComputeMixin"]
+        with mock.patch.object(
+            compute_mixin_module,
+            "df_to_engine",
             side_effect=AssertionError("pandas bridge used"),
         ):
             out = g.get_degrees()
