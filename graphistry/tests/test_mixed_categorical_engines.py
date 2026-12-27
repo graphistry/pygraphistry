@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import types
-from typing import Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 import warnings
 
 import pandas as pd
@@ -30,6 +30,9 @@ from graphistry.Engine import (
 from graphistry.arrow_uploader import ArrowUploader as RealArrowUploader
 from graphistry.exceptions import ArrowConversionError
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
+
+if TYPE_CHECKING:
+    import polars as pl
 
 ALL_ENGINES = ["pandas", "polars", "cudf", "polars-gpu"]
 
@@ -210,11 +213,23 @@ def test_lazy_scan_parquet_mixed_and_mismatched_dictionaries_to_arrow(
     assert len(buf) > 0
 
 
+def _write_lazy_pair(tmp_path: Path, kind: str) -> Tuple[List[Path], List[str]]:
+    """Partitions whose `cat` disagrees by ``kind``, with the values autofix should produce."""
+    pl = pytest.importorskip("polars")
+    if kind == "mixed_dict_types":
+        return _write_mixed_dict_parquet_pair(tmp_path), ["1", "x"]
+    paths = _write_mismatched_enum_parquet_pair(tmp_path)
+    if pl.scan_parquet(paths[0]).collect_schema()["cat"] == pl.scan_parquet(paths[1]).collect_schema()["cat"]:
+        pytest.skip("this Polars release does not store Enum categories in Parquet")
+    return paths, ["alpha", "beta"]
+
+
+@pytest.mark.parametrize("kind", ["mixed_dict_types", "mismatched_enums"])
 @pytest.mark.parametrize("engine", ALL_ENGINES)
-def test_df_to_engine_lazy_scan_parquet_mixed_dictionaries(tmp_path: Path, engine: str) -> None:
+def test_df_to_engine_lazy_scan_parquet_mixed_dictionaries(tmp_path: Path, engine: str, kind: str) -> None:
     _require_engine_runtime(engine)
     pl = pytest.importorskip("polars")
-    paths = _write_mixed_dict_parquet_pair(tmp_path)
+    paths, expected_cat = _write_lazy_pair(tmp_path, kind)
     target = Engine(engine)
     expected_exc = ArrowConversionError if target == Engine.CUDF else NotImplementedError
 
@@ -226,8 +241,125 @@ def test_df_to_engine_lazy_scan_parquet_mixed_dictionaries(tmp_path: Path, engin
 
     arr = graphistry.bind().to_arrow(out, validate="strict")
     assert arr is not None
-    assert arr.column("cat").to_pylist() == ["1", "x"]
+    assert arr.column("cat").to_pylist() == expected_cat
     assert pa.types.is_dictionary(arr.schema.field("ok").type)
+
+
+def _read_parquet_like_cudf(path: str) -> "pl.DataFrame":
+    """Read dictionary columns as plain values, as libcudf's Parquet reader does."""
+    import polars as pl
+
+    tbl = pq.read_table(path)
+    cols = {
+        name: tbl[name].cast(tbl[name].type.value_type)
+        if pa.types.is_dictionary(tbl[name].type)
+        else tbl[name]
+        for name in tbl.column_names
+    }
+    return pl.DataFrame(pl.from_arrow(pa.table(cols)))
+
+
+@pytest.fixture
+def emulated_gpu_collects(monkeypatch: pytest.MonkeyPatch) -> List[bool]:
+    """Stand in for cudf-polars on CPU runners; returns one is-GPU flag per Parquet collect.
+
+    Like cudf-polars, it rejects Categorical/Enum in any optimized plan node and runs Parquet
+    scans through its own reader, so plans the GPU engine would refuse fail here too."""
+    pl = pytest.importorskip("polars")
+    real_collect = pl.LazyFrame.collect
+    is_gpu_collect: List[bool] = []
+
+    def _translate(traverser, *_args) -> None:  # type: ignore[no-untyped-def]
+        root = traverser.get_node()
+        scans = []
+        pending = [root]
+        while pending:
+            node_id = pending.pop()
+            traverser.set_node(node_id)
+            node = traverser.view_current_node()
+            schema = dict(traverser.get_schema())
+            for dtype in schema.values():
+                if dtype in (pl.Categorical, pl.Enum):
+                    raise NotImplementedError(f"dtype={dtype!r} conversion not supported")
+            if type(node).__name__ == "Scan":
+                scans.append((node_id, [str(p) for p in node.paths], schema))
+            pending.extend(traverser.get_inputs())
+        for node_id, paths, schema in scans:
+
+            def _read(*_a, paths=paths, schema=schema, **_k):  # type: ignore[no-untyped-def]
+                out = pl.concat([_read_parquet_like_cudf(p) for p in paths]).select(list(schema))
+                assert dict(out.schema) == schema
+                return out
+
+            traverser.set_node(node_id)
+            traverser.set_udf(_read)
+        traverser.set_node(root)
+
+    def _collect(lf, *args, engine="auto", **kwargs):  # type: ignore[no-untyped-def]
+        on_gpu = isinstance(engine, pl.GPUEngine)
+        assert not on_gpu or engine.config.get("raise_on_fail"), "GPU engine may fall back to CPU"
+        if "Parquet SCAN" in lf.explain(optimized=False):  # older Polars also collects for eager ops
+            is_gpu_collect.append(on_gpu)
+        if on_gpu:
+            return real_collect(lf, *args, post_opt_callback=_translate, **kwargs)
+        return real_collect(lf, *args, engine=engine, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", _collect)
+    return is_gpu_collect
+
+
+@pytest.mark.parametrize("kind", ["mixed_dict_types", "mismatched_enums"])
+def test_lazy_polars_gpu_mixed_dictionaries_emulated(
+    tmp_path: Path, emulated_gpu_collects: List[bool], kind: str
+) -> None:
+    pl = pytest.importorskip("polars")
+    paths, expected_cat = _write_lazy_pair(tmp_path, kind)
+    lf = pl.scan_parquet(paths).filter(pl.col("src") >= 0).rename({"cat": "label", "ok": "kept"})
+    emulated_gpu_collects.clear()
+
+    with pytest.raises(NotImplementedError, match=r"mixed-type column\(s\): \['cat'\]"):
+        df_to_engine(lf, Engine.POLARS_GPU, validate="strict")
+
+    with pytest.warns(RuntimeWarning, match=r"\['cat'\]"):
+        out = df_to_engine(lf, Engine.POLARS_GPU, validate="autofix")
+    assert out["label"].to_list() == expected_cat
+    assert out["kept"].dtype == pl.Categorical
+    assert len(emulated_gpu_collects) == 3 and all(emulated_gpu_collects), "no CPU fallback"
+
+
+def test_lazy_polars_gpu_homogeneous_enum_restored_only_for_bare_scan(
+    tmp_path: Path, emulated_gpu_collects: List[bool]
+) -> None:
+    """An Enum sorts by category order, so running operators on its strings could reorder rows."""
+    pl = pytest.importorskip("polars")
+    enum = pl.Enum(["z", "a"])
+    paths = [tmp_path / "e0.parquet", tmp_path / "e1.parquet"]
+    for path, cat, ok in zip(paths, [pl.Series([1]), pl.Series(["x"])], ["a", "z"]):
+        pl.DataFrame({"cat": cat, "ok": pl.Series([ok], dtype=enum)}).write_parquet(path)
+    if pl.scan_parquet(paths[0]).collect_schema()["ok"] != enum:
+        pytest.skip("this Polars release does not store Enum categories in Parquet")
+
+    emulated_gpu_collects.clear()
+    with pytest.warns(RuntimeWarning, match="cat"):
+        out = df_to_engine(pl.scan_parquet(paths), Engine.POLARS_GPU, validate="autofix")
+    assert out.schema["ok"] == enum
+    assert out["ok"].to_list() == ["a", "z"]
+
+    with pytest.raises(NotImplementedError, match="conversion not supported"):
+        df_to_engine(pl.scan_parquet(paths).sort("ok"), Engine.POLARS_GPU, validate="autofix")
+    assert all(emulated_gpu_collects)
+
+
+def test_lazy_polars_gpu_unrelated_failure_is_not_renamed(
+    tmp_path: Path, emulated_gpu_collects: List[bool]
+) -> None:
+    pl = pytest.importorskip("polars")
+    path = tmp_path / "one.parquet"
+    pl.DataFrame({"ok": pl.Series(["a"], dtype=pl.Categorical)}).write_parquet(path)
+    emulated_gpu_collects.clear()
+    with pytest.raises(NotImplementedError, match="conversion not supported"):
+        df_to_engine(pl.scan_parquet(path), Engine.POLARS_GPU, validate="autofix")
+    assert emulated_gpu_collects == [True]
 
 
 def test_lazy_scan_parquet_three_plus_files_glob_and_chained_ops(tmp_path: Path) -> None:

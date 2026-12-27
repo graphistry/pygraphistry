@@ -700,8 +700,17 @@ def _find_mismatched_parquet_columns(
 
 
 def _rewrite_parquet_scans_in_lazyframe(
-    lf: "pl.LazyFrame", exc: Exception
+    lf: "pl.LazyFrame",
+    exc: Optional[Exception] = None,
+    *,
+    dictionaries_as_strings: bool = False,
 ) -> Tuple[Optional["pl.LazyFrame"], List[str]]:
+    """Rewrite mismatched Parquet scans to read offending columns as strings.
+
+    ``dictionaries_as_strings`` declares dictionary columns as String in the scan schema itself,
+    because cudf-polars rejects any plan node carrying Categorical/Enum, even one that is cast
+    next. Homogeneous Enums are only declared so for a bare scan: later operators may depend on
+    their category order, which strings do not keep."""
     import io
     import json
     import polars as pl
@@ -715,6 +724,7 @@ def _rewrite_parquet_scans_in_lazyframe(
 
     all_bad: List[str] = []
     rewritten_any = False
+    is_bare_scan = isinstance(tree, dict) and "Scan" in tree
 
     def _transform_scan(scan_sub: Mapping[str, _JsonVal]) -> Optional[Dict[str, _JsonVal]]:
         nonlocal rewritten_any
@@ -744,13 +754,23 @@ def _rewrite_parquet_scans_in_lazyframe(
         bad_set = set(scan_bad)
         frames: List[pl.LazyFrame] = []
         for p in paths:
-            part_lf = (
-                pl.scan_parquet(p, include_file_paths=inc_fp)
-                if inc_fp is not None
-                else pl.scan_parquet(p)
-            )
+            part_lf = pl.scan_parquet(p, include_file_paths=inc_fp)
             part_schema = part_lf.collect_schema()
-            cast_exprs = [pl.col(c).cast(pl.String) for c in part_schema.names() if c in bad_set]
+            if dictionaries_as_strings:
+                file_schema = {
+                    c: pl.String()
+                    if dt == pl.Categorical or (dt == pl.Enum and (c in bad_set or is_bare_scan))
+                    else dt
+                    for c, dt in part_schema.items()
+                    if c != inc_fp
+                }
+                part_lf = pl.scan_parquet(p, include_file_paths=inc_fp, schema=file_schema)
+                part_schema = part_lf.collect_schema()
+            cast_exprs = [
+                pl.col(c).cast(pl.String)
+                for c, dt in part_schema.items()
+                if c in bad_set and dt != pl.String
+            ]
             frames.append(part_lf.with_columns(cast_exprs) if cast_exprs else part_lf)
 
         merged_lf = pl.concat(frames, how="vertical_relaxed")
@@ -796,16 +816,23 @@ def _collect_polars_lazy_validated(
     warn: bool = True,
     raise_arrow_error: bool = True,
 ) -> "pl.DataFrame":
-    """Collect a Polars LazyFrame on the active target, handling mismatched Parquet dictionaries."""
+    """Collect a Polars LazyFrame on the active target, handling mismatched Parquet dictionaries.
+
+    On the GPU target, autofix re-collects on the GPU engine too; only the String -> Categorical/Enum
+    restore of homogeneous result columns runs on host, as cudf-polars has no such dtypes."""
     import polars as pl
-    from graphistry.compute.gfql.lazy import collect as _lazy_collect
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect as _lazy_collect
     from graphistry.validate.common import normalize_validation_params
 
     validate_mode, should_warn = normalize_validation_params(validate, warn)
+    on_gpu = active_target() == ExecutionTarget.GPU
+    # collect() reports every GPU failure as NotImplementedError.
+    handled = (NotImplementedError,) if on_gpu else (pl.exceptions.SchemaError, pl.exceptions.ComputeError)
     try:
         return _lazy_collect(lf)
-    except (pl.exceptions.SchemaError, pl.exceptions.ComputeError) as exc:
-        rebuilt_lf, bad = _rewrite_parquet_scans_in_lazyframe(lf, exc)
+    except handled as exc:
+        # GPU errors describe the plan, not a column, so name columns from file schemas alone.
+        rebuilt_lf, bad = _rewrite_parquet_scans_in_lazyframe(lf, None if on_gpu else exc)
         if not bad:
             raise
         if validate_mode in ("strict", "strict-fast") or rebuilt_lf is None:
@@ -817,7 +844,19 @@ def _collect_polars_lazy_validated(
                 f"(mixed-type column(s): {bad}); use engine='pandas', or validate='autofix' to coerce to string"
             ) from exc
 
-        out = _lazy_collect(rebuilt_lf)
+        if on_gpu:
+            gpu_lf, _ = _rewrite_parquet_scans_in_lazyframe(lf, dictionaries_as_strings=True)
+            if gpu_lf is None:
+                raise
+            out = _lazy_collect(gpu_lf)
+            restore = [
+                pl.col(name).cast(dt)
+                for name, dt in rebuilt_lf.collect_schema().items()
+                if dt in (pl.Categorical, pl.Enum) and out.schema[name] == pl.String
+            ]
+            out = out.with_columns(restore) if restore else out
+        else:
+            out = _lazy_collect(rebuilt_lf)
         if should_warn:
             warnings.warn(
                 f"Coerced mixed-type columns to string for Arrow conversion: {bad}. "
