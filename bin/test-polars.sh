@@ -405,6 +405,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_result_order_repeatability.py
     graphistry/tests/compute/gfql/test_cudf_varlen_order_amplification.py
     graphistry/tests/compute/gfql/test_single_node_grouped.py
+    # #3150 ORDER BY a projected scalar named like a MATCH alias is engine-parametrized; the
+    # Polars case is the control that must keep answering the grouped rows.
+    graphistry/tests/compute/gfql/cypher/test_issue_3150_order_by_projected_alias.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out
