@@ -74,3 +74,19 @@ def test_policy_keeps_input_columns(observed_graph, hooks):
     assert seen == set(hooks)
     if hooks != ("preload",):
         assert schemas and all(cols == edges.columns for cols in schemas)
+
+
+@pytest.mark.parametrize("name", ["__gfql_shadow_restore__extra", "__gfql_edge_index__", "*", "^e.*$"])
+def test_special_names_keep_canonical_schema(observed_graph, name):
+    graph, edges, scans = observed_graph
+    source = edges.rename({"unused": name})
+    bound = graph.edges(source.lazy(), "s", "d")
+    if name == "__gfql_edge_index__":
+        with pytest.raises(pl.exceptions.DuplicateError):
+            bound.gfql(QUERY, engine="polars")
+    else:
+        result = bound.gfql(QUERY, engine="polars")
+        assert result._nodes.rows() == [(2,), (2,)]
+        expected = [col for col in source.columns if not col.startswith("__gfql_shadow_restore__")]
+        assert result._edges.columns == expected
+    assert scans == [source.columns]

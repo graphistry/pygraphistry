@@ -1244,6 +1244,9 @@ def _binding_edge_columns(
     from graphistry.compute.gfql.rows_skip_traversal import bindings_rows_call
     from graphistry.compute.gfql.call.executor import _attached_policy
 
+    # Preserve internal column handling and avoid treating literal names as Polars selectors.
+    if any(name.startswith("__gfql_") or name == "*" or (name.startswith("^") and name.endswith("$")) for name in names):
+        return None
     if _attached_policy():
         return None
 
