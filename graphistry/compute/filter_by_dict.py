@@ -11,7 +11,7 @@ from graphistry.util import setup_logger
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.node_dtypes_memo import memo_get, memo_put
 from .predicates.ASTPredicate import ASTPredicate
-from .predicates.is_in import integer_column_isin_options
+from .predicates.is_in import IsIn, integer_column_isin_options
 from .typing import DataFrameT, DType, FilterDict, FilterValue, NodeDtypes, SeriesT
 
 
@@ -276,6 +276,24 @@ def resolve_filter_column_or_absent(
         raise
 
 
+def type_flag_columns(columns: Iterable[str], value: Optional[FilterValue]) -> List[str]:
+    """Resolve string membership through the same label flags as scalar type equality."""
+    if not isinstance(value, IsIn) or "type" in columns:
+        return []
+    from graphistry.compute.gfql.strictness import absent_filter_key_is_lenient
+
+    flags: List[str] = []
+    for option in value.options:
+        if not isinstance(option, str):
+            return []
+        name = f"label__{option}"
+        if name in columns:
+            flags.append(name)
+        elif not absent_filter_key_is_lenient(name, True):
+            return []
+    return flags
+
+
 def filter_by_dict(df: DataFrameT, filter_dict: Optional[dict] = None, engine: Union[EngineAbstract, str] = EngineAbstract.AUTO) -> DataFrameT:
     """
     return df where rows match all values in filter_dict
@@ -401,6 +419,14 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
     gather it directly (``df.loc[mask, cols]``) without materializing the
     full-width filtered frame.
     """
+    flags = type_flag_columns(df.columns, filter_dict.get("type")) if "type" in filter_dict else []
+    if flags:
+        any_type = df[flags[0]].eq(True)
+        for name in flags[1:]:
+            any_type = any_type | df[name].eq(True)
+        any_type = any_type.fillna(False).astype(bool)
+        rest = {k: v for k, v in filter_dict.items() if k != "type"}
+        return any_type & filter_mask_by_dict(df, rest, engine=engine) if rest else any_type
     predicates, concrete_filters, absent_never_matches = _prepare_filter_dict(df, filter_dict)
 
     engine = resolve_engine(EngineAbstract.AUTO, df) if engine is None else engine

@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
 ### Fixed
+- Cypher `[:R|S]` and GFQL `type` membership filters now match either label on tables with `label__R` and `label__S` flags. An edge with both labels matches once. A `type` column still takes precedence.
 
 - **GraphBLAS `square_clustering` and `bethe_hessian_matrix` count each node pair once**: repeated or two-way edges were summed into a weight of 2 or more, and self-loops gave `square_clustering` values such as `-1.0` or `4.0`. Both now match the same simple graph.
 
