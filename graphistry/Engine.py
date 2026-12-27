@@ -1101,10 +1101,8 @@ def _pl_concat(frames, *, ignore_index: bool = True, sort: bool = False, **_kw):
         # Series concat only supports the default vertical strategy.
         return pl.concat(frames)
     try:
-        res = pl.concat(frames, how="vertical_relaxed")
-        if isinstance(res, pl.LazyFrame):
-            res.collect_schema()
-        return res
+        # Lazy inputs stay unresolved here: resolving the schema per concat costs planning time.
+        return pl.concat(frames, how="vertical_relaxed")
     except pl.exceptions.SchemaError:
         schemas = [fr.collect_schema() for fr in frames]
         all_cols: List[str] = []

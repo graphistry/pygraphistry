@@ -468,8 +468,28 @@ def test_pl_concat_mismatched_enums_and_categorical_supertype() -> None:
     with pytest.raises(pl.exceptions.PolarsError):
         _pl_concat([df_cat, df_list])
 
-    lf_merged = _pl_concat([df_a.lazy(), df_b.lazy()]).collect()
-    assert lf_merged["k"].to_list() == ["a", "b"]
+    lf_same = _pl_concat([df_a.lazy(), df_a.lazy()])
+    assert isinstance(lf_same, pl.LazyFrame)
+    assert lf_same.collect()["k"].to_list() == ["a", "a"]
+
+
+def test_pl_concat_lazy_inputs_do_not_resolve_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lazy concat must stay a plan: no schema resolution until the caller collects."""
+    pl = pytest.importorskip("polars")
+    calls: List[int] = []
+    original = pl.LazyFrame.collect_schema
+
+    def counting(self: "pl.LazyFrame") -> "pl.Schema":
+        calls.append(1)
+        return original(self)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect_schema", counting)
+    lf = pl.LazyFrame({"k": [1, 2]})
+    merged = _pl_concat([lf, lf])
+    assert isinstance(merged, pl.LazyFrame)
+    assert calls == []
+    monkeypatch.undo()
+    assert merged.collect()["k"].to_list() == [1, 2, 1, 2]
 
 
 def test_cudf_style_category_dtype_detected_without_pandas_categorical_inheritance() -> None:
