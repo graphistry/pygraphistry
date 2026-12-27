@@ -39,7 +39,7 @@ def _networkit_graph(
     *,
     simple: bool = False,
     pagerank: bool = False,
-    unweighted_betweenness: bool = False,
+    unit_distances: bool = False,
     aggregate_parallel_edges: bool = True,
     prepared_data: Optional[DenseGraphInput] = None,
 ) -> Tuple["Graph", DenseGraphInput]:
@@ -56,7 +56,8 @@ def _networkit_graph(
         pairs = np.column_stack((np.minimum(pairs[:, 0], pairs[:, 1]), np.maximum(pairs[:, 0], pairs[:, 1])))
 
     if edge_weights is None:
-        if not unweighted_betweenness:
+        # A multiplicity weight would be read as a longer edge by distance algorithms.
+        if not unit_distances:
             unique_pairs, multiplicity = edge_multiplicity(pairs)
             pairs = unique_pairs
             if multiplicity.size and bool((multiplicity != 1).any()):

@@ -171,6 +171,7 @@ def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
     if engine == "polars":
         expected.update({
             "seeded_lazy_two_hop": False,
+            "lazy_hop_rows": False,
             "seeded_lazy_converging": False,
             "binding_order_insensitive": False,
             "row_finish_aggregate_fused": False,

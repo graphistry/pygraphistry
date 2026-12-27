@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry import e_forward, n
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher.procedures.networkx import (
     NETWORKX_PROCEDURES,
@@ -392,3 +393,62 @@ def test_compute_networkx_edge_output_named_self():
     pd.testing.assert_frame_equal(result._edges.drop(columns=["self"]), edges)
     assert result._edges["self"].tolist() == pytest.approx([1 / 3] * 3)
     assert "self" not in edges.columns
+
+
+@pytest.mark.parametrize("ids", [[1, 2], ["a", "b"], []], ids=["numbers", "text", "empty"])
+@pytest.mark.parametrize("kind", ["Graph", "DiGraph", "MultiGraph", "MultiDiGraph"])
+def test_from_networkx_without_edges_has_the_endpoint_columns(kind, ids):
+    native = getattr(nx, kind)()
+    native.add_nodes_from(ids)
+    graph = graphistry.bind().from_networkx(native)
+    assert list(graph._edges.columns) == [graph._source, graph._destination]
+    assert list(graph._nodes.columns) == [graph._node]
+    assert graph._nodes[graph._node].tolist() == ids
+    assert len(graph.gfql([n(), e_forward(), n()])._nodes) == 0
+    assert len(graph.gfql("MATCH (a)-[r]->(b) RETURN a")._nodes) == 0
+    assert graph.get_degrees()._nodes["degree"].tolist() == [0] * len(ids)
+
+
+def test_from_networkx_without_edges_uses_the_bound_names():
+    native = nx.Graph()
+    native.add_node("a", color="red")
+    graph = graphistry.bind(source="from", destination="to", node="name").from_networkx(native)
+    assert list(graph._edges.columns) == ["from", "to"]
+    assert graph._nodes.to_dict("records") == [{"name": "a", "color": "red"}]
+
+
+@pytest.mark.parametrize("column", ["n", "id"])
+@pytest.mark.parametrize("ids, properties", [
+    ([1, 2], ["a", "b"]),
+    (["a", "b"], [1, 2]),
+    ([1, 2], [3, 4]),
+])
+def test_edgeless_endpoint_types_follow_restored_ids(column, ids, properties):
+    nx = pytest.importorskip("networkx")
+    graph = nx.MultiDiGraph()
+    for key, prop in zip(ids, properties):
+        graph.add_node(key, **{column: prop})
+    result = graphistry.bind(node=column).from_networkx(graph)
+    assert result._nodes[column].tolist() == ids
+    assert result._nodes[column + "_property"].tolist() == properties
+    assert result._edges.empty
+    for endpoint in (result._source, result._destination):
+        assert result._edges[endpoint].dtype == result._nodes[column].dtype
+
+
+@pytest.mark.parametrize("filled", [False, True])
+@pytest.mark.parametrize("attribute", [None, 1.5])
+def test_partial_node_attribute_collision_preserves_large_ids(filled, attribute):
+    nx = pytest.importorskip("networkx")
+    ids = [2**53 + offset for offset in (1, 3, 5)]
+    graph = nx.MultiDiGraph()
+    graph.add_nodes_from(ids)
+    graph.nodes[ids[1]]["id"] = attribute
+    if filled:
+        graph.add_edge(ids[0], ids[-1])
+    result = graphistry.bind(node="id").from_networkx(graph)
+    assert result._nodes["id"].tolist() == ids
+    if attribute is None:
+        assert result._nodes["id_property"].isna().all()
+    else:
+        assert result._nodes["id_property"].iloc[1] == attribute

@@ -12,6 +12,11 @@ graphistry.plugins.cugraph module
    :undoc-members:
    :show-inheritance:
 
+graphistry.plugins.cugraph\_reuse module
+----------------------------------------
+
+.. autofunction:: graphistry.plugins.cugraph_reuse.cugraph_reuse
+
 graphistry.plugins.gexf module
 ------------------------------
 
