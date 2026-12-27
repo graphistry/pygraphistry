@@ -474,3 +474,39 @@ def test_named_range_filter_keeps_endpoint_support(engine, pattern):
     })
     query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN y.id AS y ORDER BY y"
     assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [1, 2]
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("projection, expected", [
+    ("c.city AS p ORDER BY p", ["a", "a", "z", "z", None]),
+    ("c.city AS p ORDER BY p SKIP 1 LIMIT 2", ["a", "z"]),
+    ("c.city AS city ORDER BY city", ["a", "a", "z", "z", None]),
+    ("DISTINCT c.city AS p ORDER BY p", ["a", "z", None]),
+])
+def test_fixed_path_order_by_preserves_each_match(engine, projection, expected):
+    """Two items for person 2 give two a's. Two people in the same city give two z's."""
+    nodes = pd.DataFrame({
+        "id": [8, 7, 9, 1, 2, 3, 4, 5, 6],
+        "city": ["z", "a", None, None, None, None, None, None, None],
+    })
+    edges = pd.DataFrame({
+        "s": [1, 2, 2, 3, 4, 1, 2, 3, 4],
+        "d": [5, 5, 6, 6, 6, 8, 7, 9, 8],
+        "type": ["LIKES"] * 5 + ["IN"] * 4,
+    })
+    query = "MATCH (p)-[:LIKES]->(i), (p)-[:IN]->(c) RETURN " + projection
+    result = _run_varlen_graph(nodes, edges, query, engine)
+    assert result.columns.tolist() == (["city"] if "AS city" in projection else ["p"])
+    actual = [None if pd.isna(value) else value for value in result.iloc[:, 0]]
+    assert actual == expected
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("distinct, expected", [("", ["a", "a"]), ("DISTINCT ", ["a"])])
+def test_fixed_path_order_by_excludes_reused_edge(engine, distinct, expected):
+    """Only city a has two incoming edges. City z cannot match by using its one edge twice."""
+    nodes = pd.DataFrame({"id": [5, 6, 7, 8], "city": [None, None, "a", "z"]})
+    edges = pd.DataFrame({"s": [5, 6, 6], "d": [7, 7, 8]})
+    query = f"MATCH (a)-->(c)<--(b) RETURN {distinct}c.city AS a ORDER BY a"
+    result = _run_varlen_graph(nodes, edges, query, engine)
+    assert result["a"].tolist() == expected
