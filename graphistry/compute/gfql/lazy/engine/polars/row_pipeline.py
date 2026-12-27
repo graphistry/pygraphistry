@@ -19,6 +19,7 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
+from uuid import uuid4
 
 from typing_extensions import Literal, Protocol, assert_never
 
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     import polars as pl
     from graphistry.compute.gfql.lazy import RowFinishShape
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
-    from graphistry.compute.ast import ASTEdge, ASTObject
+    from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
     from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
@@ -91,6 +92,7 @@ from .row_finish_suffix import RowFinishAggregate
 # shared cypher-lowering constant, NOT a local literal.
 from .lowering_context import (
     SCHEMA as _SCHEMA,
+    SCHEMA_PROBE as _SCHEMA_PROBE,
     ALL_NULL_COLUMNS as _ALL_NULL_COLUMNS,
     NODE_ID as _NODE_ID,
     NODE_ALIASES as _NODE_ALIASES,
@@ -646,11 +648,21 @@ def _expr_output_dtype(expr: pl.Expr) -> Optional[pl.DataType]:
     """Output dtype of a lowered expr under the active schema (None if unresolvable). Schema-only
     (empty LazyFrame, no data); catches what AST inference misses — int/int → Float (NaN-capable),
     function results (abs/coalesce), Categorical/Enum. Drives the NaN + cross-type guards."""
-    import polars as pl
     try:
-        return pl.LazyFrame(schema=_SCHEMA.get()).select(expr.alias("__gfql_dt__")).collect_schema()["__gfql_dt__"]
+        return _schema_probe_frame().select(expr.alias("__gfql_dt__")).collect_schema()["__gfql_dt__"]
     except Exception:
         return None
+
+
+def _schema_probe_frame() -> "pl.LazyFrame":
+    """The empty frame of the active schema, built once while that schema dict stays active."""
+    import polars as pl
+    schema = _SCHEMA.get()
+    held = _SCHEMA_PROBE.get()
+    if held is None or held[0] is not schema:
+        held = (schema, pl.LazyFrame(schema=schema))
+        _SCHEMA_PROBE.set(held)
+    return held[1]
 
 
 def _is_cross_type(ldt: Optional[pl.DataType], rdt: Optional[pl.DataType]) -> bool:
@@ -1232,7 +1244,7 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         if node.op == "+":
             return operand
         if node.op == "-":
-            return -operand
+            return operand if _expr_output_dtype(operand) == pl.Null else -operand
         if node.op == "not":
             # Cast to Boolean so NOT null (Null-dtype lit) yields null (Cypher 3VL: NOT null =
             # null) instead of raising `dtype Null not supported in 'not' operation`; no-op
@@ -1427,11 +1439,13 @@ def _lower_single_alias_predicate_uncached(
     if bare is None:
         return None
     schema_token = _SCHEMA.set(dict(schema))
+    probe_token = _SCHEMA_PROBE.set(None)
     node_id_token = _NODE_ID.set(None)
     nan_free_token = _COLUMNS_NAN_FREE.set(columns_nan_free)
     try:
         return lower_expr(bare, list(schema))
     finally:
+        _SCHEMA_PROBE.reset(probe_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
         _COLUMNS_NAN_FREE.reset(nan_free_token)
@@ -1576,6 +1590,20 @@ def _fused_row_finish_frame(
     return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
 
 
+#: Holds the row count of a binding table with nothing to carry. Dropped by name, so no user column or alias may match it.
+ROWS_HEIGHT_COL = f"__gfql_rows_height_{uuid4().hex}__"
+
+
+def drop_rows_height_column(g: Plottable) -> Plottable:
+    """Return ``g`` without the row-count column of an empty-schema binding table."""
+    table = g._nodes
+    if table is None or ROWS_HEIGHT_COL not in table.columns:
+        return g
+    out = g.bind()
+    out._nodes = table.drop(ROWS_HEIGHT_COL)
+    return out
+
+
 def _apply_pre_collect_predicates(
     joined_state: "pl.LazyFrame",
     specs: "Optional[PreCollectPredicates]",
@@ -1676,7 +1704,8 @@ def _finish_binding_rows_polars(
     try:
         alias_columns = {alias: names(frame) for alias, frame in alias_frames.items()}
         property_names = [f"{alias}.{col}" for alias, columns in alias_columns.items() for col in columns]
-        binding_order = generate_safe_column_name_from("__gfql_binding_order__", names(state) + property_names)
+        state_names = names(state)
+        binding_order = generate_safe_column_name_from("__gfql_binding_order__", state_names + property_names)
         joined_state = state.lazy()
         if preserve_order:
             joined_state = joined_state.with_row_index(binding_order)
@@ -1803,11 +1832,15 @@ def _finish_binding_rows_polars(
                     fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
         if out_df is None:
             if preserve_order:
-                joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
+                finished = joined_state.sort(binding_order)
+                dropped = [WALK_CURRENT_COL, binding_order]
             else:
-                joined_state = joined_state.drop([WALK_CURRENT_COL])
+                finished = joined_state
+                dropped = [WALK_CURRENT_COL]
+            if all(col == WALK_CURRENT_COL for col in state_names):  # Polars 1.x: a frame without columns has no rows
+                finished = finished.with_columns(pl.lit(True).alias(ROWS_HEIGHT_COL))
             out_df = _lazy_collect(
-                joined_state, site=CpuCollectSite.ROW_FINISH,
+                finished.drop(dropped), site=CpuCollectSite.ROW_FINISH,
                 known_rows=known_edge_rows, shape_key=row_finish_shape,
             )
     except pl.exceptions.SchemaError:
@@ -1863,7 +1896,7 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
     value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
     try:
         return _lower_with_schema_map(
-            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases,
+            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases, source=table,
         )
     finally:
         _VALUE_COLUMNS.reset(value_token)
@@ -1905,10 +1938,13 @@ def _is_reserved_row_column(name: str) -> bool:
 
 def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[], _LowerT],
                            node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
-                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None) -> _LowerT:
+                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None,
+                           source: "Optional[pl.DataFrame]" = None) -> _LowerT:
     """`_lower_with_schema` for callers holding a schema mapping rather than an eager frame
     (LazyFrame call sites resolve via ``collect_schema`` — no ``.schema`` warning/collect)."""
     schema_token = _SCHEMA.set(dict(schema))
+    # an empty slice of the table being lowered is the same probe, without building it column by column
+    probe_token = _SCHEMA_PROBE.set(None if source is None else (_SCHEMA.get(), source.clear().lazy()))
     node_id_token = _NODE_ID.set(node_id)
     node_aliases_token = _NODE_ALIASES.set(frozenset(node_aliases))
     frame_columns_token = _ALIAS_FRAME_COLUMNS.set(alias_frame_columns)
@@ -1917,6 +1953,7 @@ def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[],
     finally:
         _ALIAS_FRAME_COLUMNS.reset(frame_columns_token)
         _NODE_ALIASES.reset(node_aliases_token)
+        _SCHEMA_PROBE.reset(probe_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
 
@@ -1980,6 +2017,27 @@ def _origins_thunk(
 ) -> "Callable[[], Mapping[str, str]]":
     """Memoized ``_alias_column_origins`` bound to THIS alias's frame (a function scope, so later hops cannot rebind it)."""
     return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
+
+
+#: Node tables smaller than this keep the pre-join destination semi-join.
+BINDING_OPEN_NODE_MIN_NODE_ROWS = 1 << 16
+
+
+def _defers_destination_check(
+    next_op: "ASTNode", label_col: Optional[str], alias_prefilters: "Optional[AliasPrefilters]",
+    bound_aliases: Collection[str], seeded: bool = True,
+) -> bool:
+    """True when a narrow seeded walk's next node is unconstrained, so only its existence needs checking on reached ids."""
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    return (
+        seeded
+        and active_target() != ExecutionTarget.GPU
+        and not next_op.filter_dict
+        and label_col is None
+        and not (alias_prefilters and next_op._name in alias_prefilters)
+        and next_op._name not in bound_aliases
+    )
 
 
 def _seed_first_restrict(
@@ -3462,6 +3520,29 @@ def _binding_rows_polars_outcome(
                 alias_frames[first_alias] = seed_nodes
             node_aliases.append(first_alias)
 
+        _open_node_node_count = nodes.height if isinstance(nodes, pl.DataFrame) else None
+        _open_node_size_ok = (
+            _open_node_node_count is not None
+            and _open_node_node_count >= BINDING_OPEN_NODE_MIN_NODE_ROWS
+            and reentry_token_col is None
+            and seed_row_col is None
+        )
+        _start_has_constraint = (
+            seed_ids_lf is not None
+            or bool(first_op.filter_dict)
+            or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters)
+        )
+        _start_is_narrow = False
+        if (
+            _open_node_size_ok
+            and _open_node_node_count is not None
+            and _start_has_constraint
+            and active_target() != ExecutionTarget.GPU
+        ):
+            _start_df = _lazy_collect_cpu(state)
+            _start_is_narrow = _start_df.height <= max(1, int(_open_node_node_count * CPU_SEED_FIRST_MAX_SEED_SHARE))
+            state = _start_df.lazy()
+
         for edge_idx in range(1, len(ops), 2):
             edge_op = ops[edge_idx]
             if not isinstance(edge_op, ASTEdge):
@@ -3606,7 +3687,24 @@ def _binding_rows_polars_outcome(
                 categorical_columns=_source_categorical_columns(g, "nodes"),
             )
             next_node_ids = next_nodes.select(node_id).unique()
-            if not sem.is_multihop:
+            defers_check = False
+            if not sem.is_multihop and _open_node_size_ok and active_target() != ExecutionTarget.GPU:
+                from graphistry.compute.gfql.index.api import record_fast_path_decision
+
+                defers_check = bool(_defers_destination_check(
+                    next_op, dis_label_col, alias_prefilters, alias_frames, _start_is_narrow,
+                ))
+                record_fast_path_decision(
+                    path="binding_open_node",
+                    served=defers_check,
+                    reason=(
+                        "destinations checked after the join" if defers_check
+                        else "start set not narrow" if not _start_is_narrow
+                        else "next node constrained or bound"
+                    ),
+                    engine="polars",
+                )
+            if not sem.is_multihop and not defers_check:
                 # Filter endpoint candidates before joining from the current state.
                 # For graph-bench q5/q6/q7, pushed Interest/City predicates make
                 # this turn an all-edges scan into a small-domain edge semi-join.
@@ -3758,9 +3856,19 @@ def _binding_rows_polars_outcome(
                     how="semi",
                     maintain_order="left",
                 )
-            # Non-multihop: the pre-join semi on next_node_ids already guarantees WALK_CURRENT_COL membership.
+            # Non-multihop: WALK_CURRENT_COL is a node id, checked by the pre-join semi or just below when deferred.
             if not sem.is_multihop and path_order is not None and _new_trail is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
+            if defers_check:
+                state = state.cache()  # read twice: for the ids reached, then to drop rows without a node
+                next_nodes = nodes_lf.join(
+                    state.select(WALK_CURRENT_COL).unique(),
+                    left_on=node_id, right_on=WALK_CURRENT_COL, how="semi", maintain_order="left",
+                ).cache()
+                state = state.join(
+                    next_nodes.select(node_id), left_on=WALK_CURRENT_COL, right_on=node_id,
+                    how="semi", maintain_order="left",
+                )
             next_alias = next_op._name
             if isinstance(next_alias, str):
                 state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(next_alias))

@@ -8,6 +8,10 @@
 - [ ] AI assistance: this pull request was written with the help of an AI coding agent (yes / no, and which)
 - [ ] In English, our shared working language (machine translation is fine)
 
+Why are you contributing? A sentence is plenty, for example using GFQL in a project or trying out agentic coding.
+
+> _your answer (optional)_
+
 ## Validation
 
 Paste the commands you ran and the last lines of their output (not just a tick).
