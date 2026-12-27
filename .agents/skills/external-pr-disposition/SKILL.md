@@ -55,6 +55,35 @@ decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
    Keep the issue open and, with approval, comment with the remaining repros.
    Hold the merge if unintended closure is still possible.
 
+## Who should finish the change?
+
+Before asking for revisions, compare a maintainer finish with returning work
+to the contributor. Include the choice and its strongest counterargument in
+each disposition. Base it on the actual diff and reproducer.
+
+- Estimate the remaining implementation, positive and negative tests,
+  integration and contributor turnaround for both options. Count work we
+  already owe, including performance verification, only once. Note ownership,
+  recent activity, overlap, credit, branch permissions and the risk of
+  conflicting edits. Age alone does not decide ownership.
+- Prefer a maintainer finish when the change is narrow, the intended behavior
+  is clear, and we can prove the correction with less work than another review
+  round. Try it in a disposable tree first. Keep contributor authorship and
+  tests. Avoid competing branches or changes to a fork without authority.
+- Ask the contributor when they can resolve a real design choice or wider
+  implementation more effectively. Explain why. Consolidate all known issues,
+  repros, expected behavior, controls, documentation and stacking guidance
+  into one reply. Keep our own validation responsibilities explicit.
+- For either path, compare base, submitted head and repair. Include a failing
+  case, nearby unaffected queries and independent expected results. For hot
+  paths, measure representative workloads across relevant engines and datasets,
+  including commercial cases privately, with two matched baseline runs. Use
+  existing queries where they exercise the change or add a targeted query.
+  Check correctness before timing. Record skips, fallbacks and remaining gaps.
+- Record the owner, next step and exact authority. Execute standing approvals
+  once evidenced. A maintainer finish does not waive review, CI, issue closure
+  checks or merge permissions. Recheck the head and discussion before acting.
+
 ## Which decisions belong in the report
 
 Apply this filter at every queue size, including a single PR. Check current owner
@@ -110,10 +139,11 @@ CI approval grants no code review approval, public reply or merge.
 ### PR #<number> — <title>
 https://github.com/graphistry/pygraphistry/pull/<number>
 
-- **ACTION:** `<MERGE | PREAUTHORIZE MERGE | REQUEST CHANGES | ASK AUTHOR TO MARK READY | HOLD / PERF-GATED | HOLD / PRIVATE | CLOSE>` — <1-line decision>
+- **ACTION:** `<MERGE | PREAUTHORIZE MERGE | MAINTAINER FINISH | REQUEST CHANGES | ASK AUTHOR TO MARK READY | HOLD / PERF-GATED | HOLD / PRIVATE | CLOSE>` — <1-line decision>
 - **Author / Head / Base / State:** `@<login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
 - **Closes linked issue:** <#number — VERIFIED | PARTIAL (remaining cases) | NOT CHECKED (reason), evidence per issue, or N/A if none>
 - **Why it did not land last time:** <concrete blocker>
+- **Who finishes and why** — <compare maintainer and contributor effort, risk, outstanding tests and time to land. State the strongest reason to choose the alternative, decision, owner and next step.>
 - **Engineering context (plain English):**
   - *User-visible change:* <what breaks on develop and what changes>
   - *How the code works & tradeoffs:* <files, mechanism, choke-point/single-pass check>
