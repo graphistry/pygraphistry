@@ -57,6 +57,13 @@ environments so maintainers can pick up those checks.
 
 ## When CI reports several failures
 
+When syncing with develop, check the base branch and compare the changed
+files again. A previous green run covers the earlier commit. If a job was
+cancelled, look for a replacement on the latest commit before changing code.
+For a failed test, include the expected and actual result, the exact test
+name and the Python and engine versions. Link the run if you cannot read
+the log so a maintainer can retrieve the first failure.
+
 Start with the earliest failing prerequisite on your latest commit. If a
 coverage job cannot download a report, check whether the test job ran and
 uploaded it. Include the first failing job link and the local command you

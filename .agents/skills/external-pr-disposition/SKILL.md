@@ -118,6 +118,23 @@ drafting requires reconciliation before posting.
   evidence, next owner and resume condition. After a maintainer push, verify
   the resulting SHA and restart affected checks before proposing a merge.
 
+### Queue reports and interrupted CI
+
+Count open drafts and other base branches separately. For non-draft changes
+targeting develop, split passing checks by mergeability. Keep review holds
+visible even on clean heads. Check issue comments, inline reviews, linked
+issues and prior maintainer replies before calling a thread unanswered.
+Report how many changes landed in the stated interval. Never infer throughput
+from the number of passing jobs.
+
+Separate a cancelled job from a failed test. Check for a replacement run,
+the required gate and the first failing dependency. For missing coverage
+artifacts, identify the producer. Before asking for another push, collect
+independent failures from the same head and give one reproducible request.
+If the author has already received a specific request, avoid repeating it.
+On a changed head, screen again before approving eligible non-draft
+pull_request runs. A draft or a different base needs separate triage.
+
 ## Which decisions belong in the report
 
 Apply this filter at every queue size, including a single PR. Check current owner
