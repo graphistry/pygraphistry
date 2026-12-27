@@ -132,6 +132,7 @@ def strip_unreferenced_multihop_edge_aliases(
     attach_prop_aliases: Optional[Sequence[str]] = None,
     attach_prop_columns: Optional[Dict[str, List[str]]] = None,
     residual_where_texts: Sequence[str] = (),
+    referenced_aliases: Sequence[str] = (),
 ) -> Tuple[List[Dict[str, Any]], Optional[List[str]], Optional[Dict[str, List[str]]]]:  # hygiene-ok: explicit-any -- serialized JSON AST ops
     """Strip names from multihop ASTEdge ops not referenced in row-pipeline clauses.
 
@@ -184,9 +185,11 @@ def strip_unreferenced_multihop_edge_aliases(
         for order_item in query.order_by.items:
             texts.append(order_item.expression.text)
 
-    referenced: Set[str] = set()
+    referenced: Set[str] = set(referenced_aliases)
     for text in texts:
         referenced.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+        for quoted in re.findall(r"`((?:``|[^`])+)`", text):
+            referenced.add(quoted.replace("``", "`"))
 
     stripped_aliases: Set[str] = set()
     updated_ops = list(binding_ops)
@@ -229,13 +232,48 @@ def binding_rows(
     from graphistry.compute.ast import rows, serialize_binding_ops
     from graphistry.compute.gfql.same_path_types import where_to_row_expr
 
-    residual_where_texts: List[str] = [
-        where_to_row_expr(clause) for clause in lowered.where
-    ]
+    residual_where_texts: List[str] = []
+    referenced_aliases: Set[str] = set()
+    for clause in lowered.where:
+        residual_where_texts.append(where_to_row_expr(clause))
+        for side in (getattr(clause, "left", None), getattr(clause, "right", None)):
+            alias = getattr(side, "alias", None)
+            if isinstance(alias, str):
+                referenced_aliases.add(alias)
     if lowered.row_where is not None:
         residual_where_texts.append(lowered.row_where.text)
     if lowered.row_pre_filters:
-        residual_where_texts.extend(str(pf) for pf in lowered.row_pre_filters)
+        for pf in lowered.row_pre_filters:
+            pf_params = getattr(pf, "params", None)
+            if not isinstance(pf_params, Mapping):
+                continue
+            join_aliases = pf_params.get("join_aliases")
+            if isinstance(join_aliases, (list, tuple, set, frozenset)):
+                for alias in join_aliases:
+                    if isinstance(alias, str):
+                        referenced_aliases.add(alias)
+            req_cols = pf_params.get("requested_property_columns")
+            if isinstance(req_cols, Mapping):
+                for alias in req_cols.keys():
+                    if isinstance(alias, str):
+                        referenced_aliases.add(alias)
+            neq = pf_params.get("neq")
+            if isinstance(neq, (list, tuple)):
+                for item in neq:
+                    if isinstance(item, str):
+                        referenced_aliases.add(item)
+                    elif isinstance(item, (list, tuple)):
+                        for alias in item:
+                            if isinstance(alias, str):
+                                referenced_aliases.add(alias)
+            col = pf_params.get("column")
+            if isinstance(col, str):
+                residual_where_texts.append(col)
+            cols = pf_params.get("columns")
+            if isinstance(cols, (list, tuple)):
+                for c in cols:
+                    if isinstance(c, str):
+                        residual_where_texts.append(c)
 
     raw_ops = serialize_binding_ops(lowered.query)
     raw_cols = binding_edge_property_columns(query, alias_targets, params)
@@ -246,6 +284,7 @@ def binding_rows(
         attach_prop_aliases=attach_prop_aliases,
         attach_prop_columns=raw_cols,
         residual_where_texts=residual_where_texts,
+        referenced_aliases=sorted(referenced_aliases),
     )
     if attach_prop_aliases is not None:
         return rows(

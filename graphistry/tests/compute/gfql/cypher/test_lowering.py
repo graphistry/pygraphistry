@@ -12155,6 +12155,24 @@ def test_string_cypher_executes_named_multihop_row_bindings() -> None:
             None,
             "variable-length relationship aliases",
         ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE NOT (a)-[r]->(b) RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE (a)-[r]->(b) RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[`r-1`:R*1..2]->(b) WHERE NOT (a)-[`r-1`]->(b) RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
+        ),
     ],
 )
 def test_string_cypher_failfast_rejects_remaining_unsupported_multihop_row_bindings(
@@ -12165,6 +12183,17 @@ def test_string_cypher_failfast_rejects_remaining_unsupported_multihop_row_bindi
 ) -> None:
     with pytest.raises(GFQLValidationError, match=match):
         graph_factory().gfql(query, params=params)
+
+
+def test_string_cypher_lowering_preserves_backtick_multihop_edge_alias_in_where() -> None:
+    compiled = cypher_to_gfql(
+        "MATCH (a:A)-[`r-1`:R*1..2]->(b) WHERE a.id = 'a' AND `r-1`.type <> b.id RETURN b.id AS b ORDER BY b"
+    )
+    rows_ops = [op for op in compiled.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert len(rows_ops) == 1
+    binding_ops = rows_ops[0].params["binding_ops"]
+    assert binding_ops[1].get("name") == "r-1"
+    assert "r-1" in (rows_ops[0].params.get("attach_prop_columns") or {})
 
 
 def test_string_cypher_executes_unbounded_cycle_trail_termination() -> None:
