@@ -8,7 +8,7 @@ from typing import Optional
 
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, resolve_engine
 from graphistry.Plottable import Plottable
-from .dtypes import is_lazy, colnames, col_dtype
+from .dtypes import is_lazy, colnames, col_dtype, is_numeric
 from .hop_eager import ensure_nodes_polars
 
 
@@ -20,11 +20,24 @@ def _index_engine(engine: Optional[EngineAbstractType] = None) -> Engine:
 
 
 def _endpoint_counts(edges, key_col: str, node_dt, node_col: str, alias: str):
-    """group_by-count on ONE edge endpoint, key cast to node-id dtype so left-join keys match
-    when node/endpoint dtypes diverge (polars won't auto-cast int<->float keys; pandas merges fine)."""
+    """Group_by-count on ONE edge endpoint, aligned to the node-id dtype for the left join."""
     import polars as pl
-    return edges.group_by(pl.col(key_col).cast(node_dt).alias(node_col)).agg(
-        pl.len().alias(alias)
+
+    key = pl.col(key_col)
+    key_dt = col_dtype(edges, key_col)
+    if key_dt == node_dt:
+        return edges.select(key.alias(node_col)).group_by(node_col).agg(
+            pl.len().alias(alias)
+        )
+    cast_key = key.cast(node_dt, strict=False)
+    if is_numeric(key_dt) and is_numeric(node_dt):
+        cast_key = pl.when(cast_key.cast(key_dt, strict=False) == key).then(cast_key)
+    return (
+        edges.select(key)
+        .with_columns(cast_key.alias(node_col))
+        .filter(pl.col(node_col).is_not_null())
+        .group_by(node_col)
+        .agg(pl.len().alias(alias))
     )
 
 
@@ -46,11 +59,22 @@ def get_degrees_polars(
     """
     import polars as pl
 
+    if len({col, degree_in, degree_out}) != 3:
+        raise ValueError(
+            "get_degrees output column names must be distinct: "
+            f"col={col!r}, degree_in={degree_in!r}, degree_out={degree_out!r}"
+        )
     g = ensure_nodes_polars(g)
     node_col, src, dst = g._node, g._source, g._destination
     nodes, edges = g._nodes, g._edges
     if node_col is None or src is None or dst is None or nodes is None or edges is None:
         raise ValueError("get_degrees requires edges plus node, source and destination bindings; set via .bind(), .nodes() or .edges()")
+    if is_lazy(nodes) or is_lazy(edges):
+        if not is_lazy(nodes):
+            nodes = nodes.lazy()
+        if not is_lazy(edges):
+            edges = edges.lazy()
+            g = g.edges(edges, src, dst)
 
     # GFQL #1658 index fast path (#5 degree-cache / #3 membership): degrees from a
     # resident CSR index (O(N) gather) instead of the group_by below. Eager-only
@@ -118,6 +142,12 @@ def _single_direction_degree_polars(g: Plottable, key_col: str, col: str) -> Plo
     nodes, edges = g._nodes, g._edges
     if node_col is None or nodes is None or edges is None:
         raise ValueError("degree computation requires edges and a node binding; set via .bind(), .nodes() or .edges()")
+    if is_lazy(nodes) or is_lazy(edges):
+        if not is_lazy(nodes):
+            nodes = nodes.lazy()
+        if not is_lazy(edges):
+            edges = edges.lazy()
+            g = g.edges(edges, g._source, g._destination)
 
     if is_lazy(edges):
         from graphistry.compute.gfql.lazy import collect_cpu

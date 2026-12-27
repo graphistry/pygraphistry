@@ -1480,7 +1480,8 @@ def test_cpu_collect_covers_remaining_lazy_polars_paths():
         empty_edges, "src", "dst",
     )
     degree_graph = get_indegrees_polars(degree_graph)
-    assert degree_graph._nodes.get_column("degree_in").to_list() == [0, 0]
+    assert isinstance(degree_graph._nodes, pl.LazyFrame)
+    assert degree_graph._nodes.collect().get_column("degree_in").to_list() == [0, 0]
 
     seed_graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}), "id")
     seed_graph._gfql_start_nodes = pl.DataFrame({"id": [1]}).lazy()
