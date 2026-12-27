@@ -148,3 +148,11 @@ Remaining limitations
 
 Re-run affected cases after code changes. If the GPU runtime is unavailable,
 keep the implementation off the review queue until the evidence exists.
+
+Leave a short note on your PR or issue about what helped you get a GPU run
+working. Include the runtime, package versions, a command or notebook cell
+that worked, and any setup or quota problem you solved. A failed attempt
+is useful too. Share reusable tips in [#3165](https://github.com/graphistry/pygraphistry/issues/3165)
+so the next contributor can pick up where you left off. Remove credentials,
+private paths, account identifiers and private data first. Keep the actual
+base and head results on the PR.

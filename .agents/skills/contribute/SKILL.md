@@ -42,6 +42,8 @@ side effects and failure handling. Provide a failing example and a successful co
 7. **Performance**: for a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch), include a before-and-after measurement for the changed case and two unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](../../../benchmarks/gfql/README.md#contributor-before-and-after-recipe).
 8. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, add a `CHANGELOG.md` line in the appropriate `[Development]` subsection (near related entries when possible, never inside a released version section), and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
 
+For GPU work, record a reusable setup tip in the PR or issue, including what worked, what failed and the relevant versions. Remove sensitive details. Share reusable findings in [#3165](https://github.com/graphistry/pygraphistry/issues/3165).
+
 ## Common first-review pitfalls (check before pushing)
 
 - **Base branch:** always target `develop` (targeting `master` fails lint/mypy on older errors already fixed on `develop`).

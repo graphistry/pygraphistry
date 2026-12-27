@@ -497,6 +497,8 @@ Each wave writes `wave-report.md` with:
 - finding resolution ledger (`FIXED`, `UNFIXED`, `DEFERRED`)
 - convergence signal
 
+When a contributor should lead a substantial revision, follow the [first-pass feedback guidance](../external-pr-disposition/SKILL.md#when-the-author-should-lead-the-next-revision). Communicate known blockers together, name remaining review areas and keep the review open.
+
 ## Phase 3: Convergence Report
 
 ### Requirement-to-evidence closure

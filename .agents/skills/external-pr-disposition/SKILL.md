@@ -102,6 +102,31 @@ required changes from checks maintainers own. Do not repeat pending requests.
 Record the verified permalink, owner and next trigger. A new push during
 drafting requires reconciliation before posting.
 
+### When the author should lead the next revision
+
+If the remaining design or implementation is too broad for a small maintainer
+finish, complete a substantive first pass before asking for changes. Check the
+full diff for independent blockers. In one appreciative reply, label the review
+partial, include the smallest repro and expected result for each known problem,
+and explain which changes would unblock the next pass. Name the areas still
+to review and link the relevant [review criteria](../review/SKILL.md) and
+[contributor guidance](../contribute/SKILL.md). Translate those criteria into
+specific requests the author can complete. Keep private workloads and wider
+platform checks with maintainers. Invite questions and say when you will
+review again. A partial review leaves the acceptance gates open.
+
+For example, adapt this to the actual evidence and use public links in the reply.
+
+> Thanks for the new parser tests. This is a first pass. The empty-input case
+> still returns a row where the documented result is empty. Could you add the
+> reproducer above as a regression test and fix that case? We still need to
+> check the lazy path and measure larger inputs here. Please flag any cases
+> we missed. We look forward to reviewing the next revision.
+
+When closing a resolved or superseded contribution, thank the people involved,
+point to the landed change and preserved credit, and invite missed cases or
+reproduction details on the thread. Track substantive replies after closure.
+
 ## Triage before requesting another contributor round
 
 - Match the PR head to its checks, statuses, review and CI approval. Refresh

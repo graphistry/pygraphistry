@@ -56,6 +56,8 @@ GFQL runs on several dataframe engines. For a change under `graphistry/compute/`
 
 **GPU-specific changes, including cuGraph plugins.** Before opening even a draft that changes GPU behavior, run the changed path on a compatible GPU. Include the tested commit, GPU model, runtime and library versions, commands, expected and actual results on base and head, a nearby control and skip counts. A mock, import, CPU fallback or skipped GPU test cannot establish GPU behavior. Without GPU access, contribute a separate CPU reproducer, pandas or Polars reference, fixture or independent expected results. Leave GPU implementation to someone who can run it. See the [GPU notebook and evidence guide](https://github.com/graphistry/pygraphistry/blob/develop/docs/contributing/gfql-gpu-colab.md).
 
+Please leave a short setup tip in the PR or issue for the next GPU contributor. Share what worked or blocked you, including versions and a sanitized command. Reusable tips are welcome in [#3165](https://github.com/graphistry/pygraphistry/issues/3165).
+
 New tests should run on every engine the change can affect. Copy the pattern of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py` (`ALL_ENGINES`, `_require_engine`, `_frame`): it parametrizes over `pandas`, `polars`, `cudf` and `polars-gpu` and skips the GPU engines when they are not available.
 
 ### GFQL changes that can affect performance
