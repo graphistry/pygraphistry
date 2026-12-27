@@ -130,9 +130,10 @@ def _projection_reads_node_properties(
             line=line,
             column=column,
         )
-        if not prop_aliases:
+        if prop_aliases is None:
             return False
-        saw_node_prop_ref = True
+        if prop_aliases:
+            saw_node_prop_ref = True
     return saw_node_prop_ref
 
 
@@ -838,7 +839,8 @@ def _whole_node_projection_routing(
             relationship_count=relationship_count,
             items=query.return_.items,
             order_by=query.order_by,
-                bag_preserving_whole_row_aliases=_bag_preserving_whole_row_aliases(query, plan=plan),
+            distinct=query.return_.distinct,
+            bag_preserving_whole_row_aliases=_bag_preserving_whole_row_aliases(query, plan=plan),
         )
     )
     return (

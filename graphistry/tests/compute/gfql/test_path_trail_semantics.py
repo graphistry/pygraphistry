@@ -477,3 +477,67 @@ def test_varlen_named_range_cycle_filters_and_distinct(
     assert _run_col(
         f"MATCH (x {{id:0}})-[r*1..3 {{w:99}}]->(y) RETURN y.id AS {out_alias} ORDER BY {out_alias}"
     ) == []
+
+
+@pytest.mark.parametrize("engine_mode", ["pandas", "polars-eager", "polars-lazy"])
+def test_varlen_scope_aware_alias_and_unbounded_distinct_controls(
+    engine_mode: str,
+) -> None:
+    """#3141: scope-aware multihop alias stripping ignores property names and quoted
+    literals, while unbounded DISTINCT and fixed-length DISTINCT/LIMIT controls remain intact."""
+    if engine_mode.startswith("polars") and not HAS_POLARS:
+        pytest.skip("polars not installed")
+    nodes_pd = pd.DataFrame({"id": [0, 1, 2]})
+    edges_pd = pd.DataFrame(
+        {
+            "s": [0, 0, 1, 1, 2],
+            "d": [1, 1, 1, 2, 0],
+            "w": [1, 2, 1, 1, 1],
+        }
+    )
+
+    if engine_mode == "pandas":
+        g = graphistry.nodes(nodes_pd, "id").edges(edges_pd, "s", "d")
+        engine = "pandas"
+    elif engine_mode == "polars-eager":
+        g = graphistry.nodes(pl.from_pandas(nodes_pd), "id").edges(pl.from_pandas(edges_pd), "s", "d")
+        engine = "polars"
+    else:
+        g = graphistry.nodes(pl.from_pandas(nodes_pd).lazy(), "id").edges(pl.from_pandas(edges_pd).lazy(), "s", "d")
+        engine = "polars"
+
+    def _run_col(query: str, col: str = "y") -> list[int]:
+        res = g.gfql(query, engine=engine)._nodes
+        if hasattr(res, "collect"):
+            res = res.collect()
+        return res[col].to_list() if hasattr(res[col], "to_list") else res[col].tolist()
+
+    # 1. Relationship alias matching a property name (`id` vs `y.id`) or quoted literal (`'r'`)
+    assert _run_col(
+        "MATCH (x {id:0})-[id*1..2]->(y) RETURN y.id AS y ORDER BY y"
+    ) == [1, 1, 1, 1, 2, 2]
+    assert _run_col(
+        "MATCH (x {id:0})-[r*1..2]->(y) RETURN y.id AS y, 'r' AS tag ORDER BY y"
+    ) == [1, 1, 1, 1, 2, 2]
+
+    # 2. Unbounded DISTINCT preserves reachable node set [0, 1, 2]
+    assert _run_col(
+        "MATCH (x {id:0})-[*]->(y) RETURN DISTINCT y.id AS y ORDER BY y"
+    ) == [0, 1, 2]
+
+    # 3. Filtered 3-row case (only w=1 edges: 0->1, 1->1, 1->2 => trails to 1, 1, 2)
+    assert _run_col(
+        "MATCH (x {id:0})-[r*1..2 {w:1}]->(y) RETURN y.id AS y ORDER BY y"
+    ) == [1, 1, 2]
+
+    # 4. Fixed-length controls with DISTINCT and LIMIT
+    assert _run_col(
+        "MATCH (x {id:0})-[]->(y) RETURN DISTINCT y.id AS y ORDER BY y"
+    ) == [1]
+    assert _run_col(
+        "MATCH (x {id:0})-[]->(y) RETURN y.id AS y ORDER BY y LIMIT 1"
+    ) == [1]
+    assert _run_col(
+        "MATCH (x {id:0})-[]->(y)-[]->(z) RETURN DISTINCT z.id AS z ORDER BY z LIMIT 1",
+        col="z",
+    ) == [1]

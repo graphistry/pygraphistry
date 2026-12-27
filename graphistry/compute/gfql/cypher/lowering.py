@@ -2552,6 +2552,7 @@ def _forces_relationship_multiplicity_projection_bindings(
     order_by: Optional[OrderByClause],
     params: Optional[Mapping[str, object]] = None,
     bag_preserving_whole_row_aliases: AbstractSet[str] = frozenset(),
+    distinct: bool = False,
 ) -> bool:
     """Non-aggregate projections over relationship patterns run on binding rows:
     the per-alias node table collapses row multiplicity (bag semantics).
@@ -2562,6 +2563,12 @@ def _forces_relationship_multiplicity_projection_bindings(
     (``keys(r)``, entity markers) keep the conservative source-table path;
     variable-length arms are excluded."""
     if relationship_count <= 0 or not alias_targets:
+        return False
+    if distinct and any(
+        isinstance(element, RelationshipPattern) and element.to_fixed_point
+        for clause in query.matches
+        for element in _match_pattern_elements(clause)
+    ):
         return False
     if any(clause.optional for clause in query.matches) and not _sole_leading_optional_match(query):
         return False
@@ -4653,6 +4660,7 @@ def _build_initial_row_scope(
             items=stage_clause.items,
             order_by=stage_order_by,
             params=params,
+            distinct=stage_clause.distinct,
             bag_preserving_whole_row_aliases=(
                 {
                     item.expression.text
@@ -7278,6 +7286,7 @@ def _lower_general_row_projection(
             items=query.return_.items,
             order_by=query.order_by,
             params=params,
+            distinct=query.return_.distinct,
         )
     ):
         binding_row_aliases = set(alias_targets.keys())
@@ -9855,6 +9864,7 @@ def compile_cypher_query(
                         items=query.return_.items,
                         order_by=query.order_by,
                         params=params,
+                        distinct=query.return_.distinct,
                     ):
                         return _attach_graph_context(_lower_general())
                     raise _multi_alias_exc2

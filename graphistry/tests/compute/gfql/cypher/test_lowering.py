@@ -12196,6 +12196,19 @@ def test_string_cypher_lowering_preserves_backtick_multihop_edge_alias_in_where(
     assert "r-1" in (rows_ops[0].params.get("attach_prop_columns") or {})
 
 
+def test_single_hop_lowering_skips_multihop_alias_expr_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.gfql.cypher import edge_property_columns as epc
+
+    def _fail_if_called(*args: object, **kwargs: object) -> object:
+        raise AssertionError("_expr_referenced_aliases should not run for single-hop queries")
+
+    monkeypatch.setattr(epc, "_expr_referenced_aliases", _fail_if_called)
+    compiled = cypher_to_gfql(
+        "MATCH (x {id:0})-[r]->(y) RETURN y.id AS y ORDER BY y"
+    )
+    assert any(isinstance(op, ASTCall) and op.function == "rows" for op in compiled.chain)
+
+
 def test_string_cypher_executes_unbounded_cycle_trail_termination() -> None:
     """#1903: trail semantics bound an unbounded walk on a cycle (each edge
     binds once per path), so `[*0..]` on a 2-cycle now SERVES on pandas:

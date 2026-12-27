@@ -127,6 +127,81 @@ def binding_edge_property_columns(
     }
 
 
+def _expr_referenced_aliases(
+    expr_text: str,
+    *,
+    candidate_aliases: Set[str],
+    shadowed: Set[str],
+    alias_targets: Optional[Mapping[str, ASTObject]] = None,
+    params: Optional[Mapping[str, Any]] = None,  # hygiene-ok: explicit-any -- heterogeneous Cypher bound parameters
+) -> Set[str]:
+    """Return which ``candidate_aliases`` are referenced in ``expr_text`` using scope-aware AST walking."""
+    from graphistry.compute.gfql.cypher import lowering as _lowering
+    from graphistry.compute.gfql.expr_parser import (
+        ExprNode,
+        GFQLExprParseError,
+        Identifier,
+        ListComprehension,
+        Literal as ExprLiteral,
+        MapLiteral,
+        PropertyAccessExpr,
+        QuantifierExpr,
+        Wildcard,
+        iter_expr_children,
+    )
+
+    active = candidate_aliases - shadowed
+    if not active:
+        return set()
+    try:
+        node = _lowering._parse_row_expr(
+            expr_text,
+            params=params,
+            alias_targets=alias_targets,
+            allow_missing_params=True,
+            field="RETURN",
+            line=1,
+            column=1,
+        )
+    except (GFQLValidationError, GFQLExprParseError, ImportError):
+        return set(active)
+
+    found: Set[str] = set()
+
+    def _visit(current: ExprNode, local_shadowed: Set[str]) -> None:
+        if isinstance(current, Identifier):
+            root = current.name.split(".", 1)[0]
+            if root in candidate_aliases and root not in local_shadowed:
+                found.add(root)
+            return
+        if isinstance(current, (ExprLiteral, Wildcard)):
+            return
+        if isinstance(current, PropertyAccessExpr):
+            _visit(current.value, local_shadowed)
+            return
+        if isinstance(current, MapLiteral):
+            for _key, value in current.items:
+                _visit(value, local_shadowed)
+            return
+        if isinstance(current, QuantifierExpr):
+            _visit(current.source, local_shadowed)
+            _visit(current.predicate, local_shadowed | {current.var})
+            return
+        if isinstance(current, ListComprehension):
+            _visit(current.source, local_shadowed)
+            inner_shadowed = local_shadowed | {current.var}
+            if current.predicate is not None:
+                _visit(current.predicate, inner_shadowed)
+            if current.projection is not None:
+                _visit(current.projection, inner_shadowed)
+            return
+        for child in iter_expr_children(current):
+            _visit(child, local_shadowed)
+
+    _visit(node, set(shadowed))
+    return found
+
+
 def strip_unreferenced_multihop_edge_aliases(
     lowered_query: Sequence[ASTObject],
     query: CypherQuery,
@@ -136,6 +211,8 @@ def strip_unreferenced_multihop_edge_aliases(
     attach_prop_columns: Optional[Dict[str, List[str]]] = None,
     residual_where_texts: Sequence[str] = (),
     referenced_aliases: Sequence[str] = (),
+    alias_targets: Optional[Mapping[str, ASTObject]] = None,
+    params: Optional[Mapping[str, Any]] = None,  # hygiene-ok: explicit-any -- heterogeneous Cypher bound parameters
 ) -> Tuple[List[Dict[str, Any]], Optional[List[str]], Optional[Dict[str, List[str]]]]:  # hygiene-ok: explicit-any -- serialized JSON AST ops
     """Strip names from multihop ASTEdge ops not referenced in row-pipeline clauses.
 
@@ -143,7 +220,6 @@ def strip_unreferenced_multihop_edge_aliases(
     while allowing Cypher queries whose multihop relationship alias is unused (or
     fully pushed into ``edge_match``) to execute on the binding-row path.
     """
-    import re
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
 
     if (
@@ -171,28 +247,61 @@ def strip_unreferenced_multihop_edge_aliases(
             attach_prop_columns,
         )
 
-    texts: List[str] = list(residual_where_texts)
+    candidate_aliases: Set[str] = {alias for _, alias in multihop_indices}
+    referenced: Set[str] = set(referenced_aliases) & candidate_aliases
+    active_candidates: Set[str] = candidate_aliases - referenced
+
+    def _scan_expr(expr_text: str, shadowed: Set[str]) -> None:
+        if not active_candidates:
+            return
+        hits = _expr_referenced_aliases(
+            expr_text,
+            candidate_aliases=active_candidates,
+            shadowed=shadowed,
+            alias_targets=alias_targets,
+            params=params,
+        )
+        if hits:
+            referenced.update(hits)
+            active_candidates.difference_update(hits)
+
+    shadowed: Set[str] = set()
+    for text in residual_where_texts:
+        _scan_expr(text, shadowed)
     for unwind_clause in query.unwinds:
-        texts.append(unwind_clause.expression.text)
+        _scan_expr(unwind_clause.expression.text, shadowed)
+        if unwind_clause.alias in active_candidates:
+            shadowed.add(unwind_clause.alias)
     for stage in query.with_stages:
+        carried_aliases: Set[str] = set()
+        has_wildcard = False
         for item in stage.clause.items:
-            texts.append(item.expression.text)
+            expr_stripped = item.expression.text.strip()
+            if expr_stripped == "*":
+                has_wildcard = True
+                continue
+            _scan_expr(item.expression.text, shadowed)
+            if item.alias is None and expr_stripped in active_candidates:
+                carried_aliases.add(expr_stripped)
+        if not has_wildcard:
+            active_candidates.intersection_update(carried_aliases)
+        else:
+            for item in stage.clause.items:
+                if item.alias is not None and item.alias in active_candidates:
+                    shadowed.add(item.alias)
         if stage.where is not None:
-            texts.append(stage.where.text)
+            _scan_expr(stage.where.text, shadowed)
         if stage.order_by is not None:
             for order_item in stage.order_by.items:
-                texts.append(order_item.expression.text)
+                _scan_expr(order_item.expression.text, shadowed)
     for item in query.return_.items:
-        texts.append(item.expression.text)
+        _scan_expr(item.expression.text, shadowed)
     if query.order_by is not None:
+        return_shadowed = shadowed | {
+            item.alias for item in query.return_.items if item.alias is not None
+        }
         for order_item in query.order_by.items:
-            texts.append(order_item.expression.text)
-
-    referenced: Set[str] = set(referenced_aliases)
-    for text in texts:
-        referenced.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
-        for quoted in re.findall(r"`((?:``|[^`])+)`", text):
-            referenced.add(quoted.replace("``", "`"))
+            _scan_expr(order_item.expression.text, return_shadowed)
 
     stripped_aliases: Set[str] = set()
     updated_ops = list(binding_ops)
@@ -281,6 +390,8 @@ def binding_rows(
         attach_prop_columns=raw_cols,
         residual_where_texts=residual_where_texts,
         referenced_aliases=sorted(referenced_aliases),
+        alias_targets=alias_targets,
+        params=params,
     )
     if attach_prop_aliases is not None:
         return rows(
