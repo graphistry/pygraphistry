@@ -66,6 +66,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- Local `gfql_explain(..., include_engine_plans=True)` reports Polars collection plans, shapes and timings (#3039, #3011).
 - **`graphistry.cugraph_reuse()`**: inside `with graphistry.cugraph_reuse():`, `compute_cugraph` and `layout_cugraph` build a cuGraph graph once and reuse it while the source, destination, weight and node id columns hold the same values: across a pipeline, after `edges.assign(score=...)`, and across GFQL queries such as `CALL graphistry.cugraph.betweenness_centrality.write()`. Nothing is kept after the block. Do not write into those columns in place inside it.
 - `graphistry.api_version()` returns the API version configured on the default client (#156).
 - Export small graphs as Graphviz DOT or Mermaid text with `graphistry.dot_export.to_dot` and `to_mermaid`. Both helpers accept edges-only graphs and limit the number of nodes and edges (#2583, #855, thanks @qiaobochi040726-source).
