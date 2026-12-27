@@ -1424,8 +1424,11 @@ def _rewrite_connected_join_return_clause(
 
 
 def _rewrite_connected_join_order_by_clause(
-    clause: Optional[OrderByClause], *, alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]], shadowed_aliases: AbstractSet[str] = frozenset(),
+    clause: Optional[OrderByClause],
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, Any]],
+    shadowed_aliases: AbstractSet[str] = frozenset(),
 ) -> Optional[OrderByClause]:
     if clause is None:
         return None
@@ -1434,11 +1437,8 @@ def _rewrite_connected_join_order_by_clause(
             text=_connected_join_alias_identity_expr(
                 item.expression.text, alias_targets=alias_targets, params=params,
                 field="order_by", line=item.span.line, column=item.span.column,
-                shadowed_aliases=shadowed_aliases,
-            ),
-            span=item.expression.span,
-        ))
-        for item in clause.items
+                shadowed_aliases=shadowed_aliases), span=item.expression.span,
+        )) for item in clause.items
     ))
 
 
