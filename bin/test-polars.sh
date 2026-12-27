@@ -85,6 +85,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
     graphistry/tests/compute/gfql/test_engine_polars_order_insensitive_binding_rows.py
     graphistry/tests/compute/gfql/test_engine_polars_fused_row_finish_aggregate.py
+    graphistry/tests/compute/gfql/test_row_finish_projection_generic.py
+    graphistry/tests/compute/gfql/test_row_finish_projection_compat.py
     graphistry/tests/compute/gfql/test_q2_scheduled_precollect.py
     graphistry/tests/compute/gfql/test_engine_polars_semi_join_dedupe.py
     graphistry/tests/compute/gfql/test_engine_polars_destination_first_edge_restriction.py

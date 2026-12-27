@@ -853,6 +853,12 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
                         reason="no following where_rows carries the hinted predicate", engine="polars",
                     )
 
+            projection_calls: Sequence[ASTObject] = ()
+            if suffix is None and not hooked and op.function == "rows" and op.params.get("binding_ops") is not None:
+                from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+                if active_target() == ExecutionTarget.GPU:
+                    projection_calls = calls[index + 1:]
+
             def native_op() -> "NativeRowOpOutcome":
                 return _try_native_row_op(
                     g_cur, op, edge_alias_markers=edge_alias_markers, pre_collect_predicates=pre_collect,
@@ -860,6 +866,7 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
                     rows_order_unobserved=rows_order_unobserved,
                     fused_aggregate=fusion_suffix,
                     row_finish_shape=row_finish_shape,
+                    projection_calls=projection_calls,
                 )
 
             # the rest fire their hooks in execute_call (through op.execute, or the generic call below)
@@ -1113,6 +1120,7 @@ def _try_native_row_op(
     rows_order_unobserved: bool = False,
     fused_aggregate: Optional[RowFinishAggregate] = None,
     row_finish_shape: "Optional[RowFinishShape]" = None,
+    projection_calls: Sequence[ASTObject] = (),
     pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> "NativeRowOpOutcome":
     """Run a row-pipeline call natively on polars, or return graph=None to defer (NIE)."""
@@ -1158,6 +1166,7 @@ def _try_native_row_op(
                 preserve_order=not rows_order_unobserved,
                 fused_aggregate=fused_aggregate,
                 row_finish_shape=row_finish_shape,
+                projection_calls=projection_calls,
                 pre_collect_predicates=pre_collect_predicates,
             )
             if bindings.graph is not None:
