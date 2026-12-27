@@ -29,7 +29,7 @@ def _graph(mode: str, mixed: bool = False) -> Plottable:
 
 @pytest.mark.parametrize("mode", ["pandas", "polars", "lazy"])
 @pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize("pattern", [":R|S", ":R|S {active: true}"])
+@pytest.mark.parametrize("pattern", [":R|S", ":S|R", ":R|S {active: true}"])
 def test_relationship_alternation(mode: str, mixed: bool, pattern: str) -> None:
     graph = _graph(mode, mixed)
     result = graph.gfql(

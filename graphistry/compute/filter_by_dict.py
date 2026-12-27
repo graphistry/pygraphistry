@@ -421,10 +421,10 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
     """
     flags = type_flag_columns(df.columns, filter_dict.get("type")) if "type" in filter_dict else []
     if flags:
-        any_type = df[flags[0]].eq(True)
+        any_type = df[flags[0]].eq(True).fillna(False)
         for name in flags[1:]:
-            any_type = any_type | df[name].eq(True)
-        any_type = any_type.fillna(False).astype(bool)
+            any_type = any_type | df[name].eq(True).fillna(False)
+        any_type = any_type.astype(bool)
         rest = {k: v for k, v in filter_dict.items() if k != "type"}
         return any_type & filter_mask_by_dict(df, rest, engine=engine) if rest else any_type
     predicates, concrete_filters, absent_never_matches = _prepare_filter_dict(df, filter_dict)
