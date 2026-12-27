@@ -111,6 +111,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
     graphistry/tests/compute/gfql/test_polars_constant_in.py
     graphistry/tests/compute/gfql/test_polars_seeded_three_hop.py
+    graphistry/tests/compute/gfql/test_polars_lazy_hop_rows.py
     graphistry/tests/compute/gfql/test_polars_converging_row_order.py
     graphistry/tests/compute/gfql/test_polars_seeded_shared_count.py
     graphistry/tests/compute/gfql/test_polars_seeded_small_inputs.py
@@ -255,6 +256,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
     graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass.py
     graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass_cases.py
+    graphistry/tests/compute/gfql/test_polars_binding_open_node.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
     graphistry/tests/compute/gfql/test_searchany_float_categorical_2422.py

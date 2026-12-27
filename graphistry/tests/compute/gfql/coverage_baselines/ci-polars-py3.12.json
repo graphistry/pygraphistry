@@ -9,6 +9,7 @@
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/admission.py": 95.0,
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/bindings_select.py": 85.0,
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/hotpaths.py": 95.0,
+    "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/lazy_hop_rows.py": 85.0,
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/point_rows.py": 93.0,
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/single_node_grouped.py": 92.0,
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/seeded_lazy.py": 92.0,
