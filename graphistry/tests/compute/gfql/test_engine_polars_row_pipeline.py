@@ -386,14 +386,13 @@ NATIVE_LOWERED = [
     # property-arg distinct (already native; guard against regression)
     "MATCH (n) RETURN n.kind, count(DISTINCT n.val) AS c",
     "MATCH (n) RETURN collect(n) AS xs",
+    "MATCH (n)-[e]->(m) WHERE n.val < m.val RETURN n, m",
 ]
 
 # NO-CHEATING (see plan.md): no native impl yet -> NotImplementedError, never a
-# silent pandas bridge. Cross-entity same-path WHERE (DFSamePathExecutor) +
-# multi-entity whole-row result rendering. Multi-entity property projections
-# lowered via rows(binding_ops) are native.
+# silent pandas bridge. Same-path WHERE that is not lowered to a row filter needs DFSamePathExecutor.
 DEFERRED = [
-    "MATCH (n)-[e]->(m) WHERE n.val < m.val RETURN n, m",   # cross-entity WHERE
+    "MATCH (n)-[*1..2]->(m) WHERE n.val < m.val RETURN m.id",   # same-path WHERE over a variable-length path
 ]
 
 

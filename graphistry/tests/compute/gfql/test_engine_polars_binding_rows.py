@@ -108,6 +108,7 @@ SUPPORTED = [
     # var-length bindings table (previously NIE'd on the undirected `rows` op).
     "MATCH (a)-[*1..2]-(b) WHERE NOT a = b RETURN b.id AS id ORDER BY id",
     "MATCH (a)-[*1..2]-(b) WHERE a <> b RETURN a.id AS ai, b.id AS bi ORDER BY ai, bi",
+    "MATCH (a)-[e]->(b) WHERE a.age < b.age RETURN a.id",
     # node-only cartesian: disconnected multi-source MATCH (#1273). <=3 named aliases.
     "MATCH (a), (b) RETURN a.id AS ai, b.id AS bi ORDER BY ai, bi",
     "MATCH (a {kind: 'a'}), (b {kind: 'b'}) RETURN a.id AS ai, b.id AS bi",
@@ -130,7 +131,6 @@ DEFERRED = [
     "MATCH (a)-[*0..2]-(b) RETURN count(*) AS c",            # undirected, min_hops 0
     "MATCH (a)-[*2..3]-(b) RETURN count(*) AS c",            # undirected, min_hops 2
     "MATCH (a)-[*2..2]-(b) RETURN count(*) AS c",            # undirected, exactly-2
-    "MATCH (a)-[e]->(b) WHERE a.age < b.age RETURN a.id",    # cross-alias same-path WHERE
     # cartesian outside the pandas-reliable subset (#1273): pandas itself errors or
     # is fragile here, so polars declines rather than diverge.
     "MATCH (a), (b), (c), (d) RETURN a.id, b.id, c.id, d.id",  # >3 named aliases

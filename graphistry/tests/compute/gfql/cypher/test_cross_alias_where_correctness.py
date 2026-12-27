@@ -37,7 +37,7 @@ def _graph(frame_engine, nodes, edges, *, bind_edge=True):
 
 
 def _engine(frame_engine):
-    # Native Polars same-path WHERE explicitly declines; its default route is supported.
+    # Native Polars declines chains with ``where=``; its default route serves every shape here.
     return "auto" if frame_engine == "polars" else frame_engine
 
 

@@ -170,6 +170,9 @@ CORPUS = [
     "MATCH (n) WHERE n.kind = 'alpha' RETURN n.val UNION MATCH (n) WHERE n.kind = 'beta' RETURN n.val",
     # multi-entity property projection via native rows(binding_ops) (#1709)
     "MATCH (n)-[e]->(m) RETURN n.val, m.val",
+    "MATCH (n)-[e]->(m) WHERE n.val < m.val RETURN n, m",
+    "MATCH (a)-[e]->(b) WHERE a.val < b.val RETURN a.kind, b.kind",
+    "MATCH (a)-[e]->(b) WHERE a.kind = b.kind RETURN a.id, b.id",
 ]
 
 
@@ -183,11 +186,6 @@ DEFERRED = [
     # Whole-entity RETURN now FLATTENS (#1650) so float/whole-entity cases moved to CORPUS;
     # these remain deferred (honest NIE, no pandas bridge):
     "MATCH (n) RETURN n, n.val",                            # duplicate output col (polars .select rejects)
-    # (multi-entity property bindings now native via rows(binding_ops) — #1709,
-    #  moved to CORPUS below; cross-entity same-path WHERE remains deferred:)
-    "MATCH (n)-[e]->(m) WHERE n.val < m.val RETURN n, m",   # cross-entity WHERE
-    "MATCH (a)-[e]->(b) WHERE a.val < b.val RETURN a.kind, b.kind",
-    "MATCH (a)-[e]->(b) WHERE a.kind = b.kind RETURN a.id, b.id",
     # numeric-vs-string comparison: polars raises ComputeError (pandas/cypher return
     # a value/null), so the lowering must decline rather than crash
     "MATCH (n) RETURN n.val > 'a' AS x",
@@ -1385,9 +1383,19 @@ class TestAutoFallbackCoercesFrames:
         "MATCH (p)-[]->(q) WHERE q.score > p.score RETURN p.name AS pn, q.name AS qn",
         "MATCH (p)-[]->(q) WHERE q.score > p.score RETURN p, q",
         "MATCH (p)-[r]->(q) WHERE q.score > p.score RETURN p.name AS pn ORDER BY pn",
+        "MATCH (p)-[*1..2]->(q) WHERE q.score > p.score RETURN q.name AS qn ORDER BY qn",
+        "MATCH (p)-[r]->(q) WHERE q.score > p.score RETURN r",
     ]
 
-    @pytest.mark.parametrize("shape_i", [0, 1, 2])
+    @pytest.mark.parametrize("shape_i", [3, 4])
+    def test_shape_still_declines_natively(self, shape_i):
+        """The fallback below is exercised only while native Polars declines."""
+        nodes = pl.DataFrame({"id": [0, 1], "name": ["a", "b"], "score": [1, 2]})
+        g = graphistry.nodes(nodes, "id").edges(pl.DataFrame({"s": [0], "d": [1]}), "s", "d")
+        with pytest.raises(NotImplementedError):
+            g.gfql(self.SHAPES[shape_i], engine="polars")
+
+    @pytest.mark.parametrize("shape_i", [0, 1, 2, 3, 4])
     @pytest.mark.parametrize("lazy", [False, True])
     def test_same_path_projection_answers_on_default_engine(self, shape_i, lazy):
         nodes = pl.DataFrame({"id": [0, 1, 2], "name": ["a", "b", "c"], "score": [1, 2, 3]})
