@@ -1,6 +1,6 @@
 """Relationship type alternation on edge tables with label flags."""
 from collections import Counter
-from typing import Counter as CounterT, Dict, List, Tuple
+from typing import Counter as CounterT, Dict, List, Optional, Tuple
 
 import pandas as pd
 import pytest
@@ -60,7 +60,7 @@ def test_alternation_strict_missing_label() -> None:
 
 
 _N = None
-_SHAPE_EDGES = {
+_SHAPE_EDGES: Dict[str, List[Tuple[int, int, Optional[bool], Optional[bool]]]] = {
     "A": [(1, 2, True, False), (2, 3, False, True), (3, 1, True, True), (1, 3, False, False), (2, 2, True, False)],
     "B": [(1, 2, True, _N), (1, 2, _N, True), (2, 1, False, False), (3, 3, True, True)],
 }
