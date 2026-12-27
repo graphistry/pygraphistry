@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **NetworkX PageRank with parallel edges and weights** (#3122): `g.compute_networkx("pagerank")` and the GFQL `graphistry.nx.pagerank` procedure counted parallel edges once, also `a->b` and `b->a` in an undirected graph; each edge now counts, as in the other CPU backends. A new opt-in `weight` parameter names an edge column, and the weights of parallel edges add up: `params={"weight": "amount"}` or `CALL graphistry.nx.pagerank({weight: 'amount'})`. An undirected self-loop still counts once (#2772).
 - **GFQL Cypher variable-length `ORDER BY` shadowing alias** (#3136): bounded unnamed variable-length queries such as `MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS y ORDER BY y` now preserve one row per path on pandas and Polars (including `LazyFrame` inputs).
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and login steps again, as 0.62.2 did. On `develop` they had moved to info-level logging, so a terminal or script showed no address at the default log level.
 - **GFQL `AND` under `OR`, `XOR` or `CASE`**: `WHERE a.id IN [1, 2] AND CASE WHEN a.g = 1 AND a.f = 0 THEN true ELSE false END` raised `GFQLValidationError`, and a `rows()` call given `pre_collect_predicates` beside a `where_rows` of the form `p OR q AND r` dropped rows on Polars. Both now keep operator precedence.

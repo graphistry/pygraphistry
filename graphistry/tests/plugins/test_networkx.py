@@ -11,12 +11,9 @@ import graphistry
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher.procedures.networkx import (
     NETWORKX_PROCEDURES,
-    _networkx_pagerank_scores as _gfql_pagerank_scores,
 )
 from graphistry.plugins.networkx import compute_algs
-from graphistry.plugins.networkx.compute import (
-    _networkx_pagerank_scores as _plugin_pagerank_scores,
-)
+from graphistry.plugins.networkx.pagerank import networkx_pagerank_scores
 
 
 nx = pytest.importorskip("networkx")
@@ -371,13 +368,12 @@ def test_compute_networkx_pagerank_self_loop_ranking_polars():
     assert sum(values.values()) == pytest.approx(1.0, abs=1e-9)
 
 
-@pytest.mark.parametrize("scores_fn", [_plugin_pagerank_scores, _gfql_pagerank_scores])
-def test_networkx_pagerank_scores_undirected_self_loop(scores_fn):
+def test_networkx_pagerank_scores_undirected_self_loop():
     graph = nx.Graph()
     graph.add_nodes_from([0, 1, 2, 3])
     graph.add_edges_from([(0, 0), (0, 1), (2, 3)])
 
-    values = scores_fn(graph, **_PAGERANK_PARAMS)
+    values = networkx_pagerank_scores(graph, **_PAGERANK_PARAMS)
 
     assert values[0] == pytest.approx(0.32456140350824214, abs=1e-9)
     assert values[1] == pytest.approx(0.17543859649175797, abs=1e-9)

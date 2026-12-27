@@ -18,6 +18,7 @@ from graphistry.compute.gfql.cypher.procedures.common import (
 )
 from graphistry.compute.typing import DataFrameT
 from graphistry.plugins.networkx.compute import missing_endpoint_count
+from graphistry.plugins.networkx.pagerank import networkx_pagerank_graph, networkx_pagerank_scores, pagerank_edge_columns
 from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 if TYPE_CHECKING:
@@ -148,7 +149,12 @@ def _networkx_algorithm_result(
     algorithm = compiled_call.algorithm
     try:
         if algorithm == "pagerank":
-            return _networkx_pagerank_scores(graph_nx, **params)
+            try:
+                return networkx_pagerank_scores(graph_nx, **params)
+            except ValueError as exc:
+                if params.get("weight") is None:
+                    raise
+                raise _invalid_pagerank_weight(compiled_call, params["weight"], exc) from exc
         nx = _networkx_module(compiled_call)
         if algorithm == "betweenness_centrality":
             _ensure_networkx_feature(hasattr(nx, "betweenness_centrality"), compiled_call, "networkx.betweenness_centrality", nx)
@@ -279,27 +285,17 @@ def _networkx_hits_scores(
     return hubs, authorities
 
 
-def _networkx_pagerank_scores(graph_nx: Any, *, alpha: float = 0.85, max_iter: int = 100, tol: float = 1.0e-6) -> Dict[Any, float]:
-    nodes = list(graph_nx.nodes())
-    if not nodes:
-        return {}
-    node_count = len(nodes)
-    scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    if graph_nx.is_directed():
-        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
-    else:
-        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
-        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
-    for _ in range(max_iter):
-        dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
-        next_scores = {
-            node: ((1.0 - alpha) / node_count) + dangling_mass + alpha * sum(scores[pred] / degree_fn(pred) for pred in predecessor_fn(node) if degree_fn(pred) > 0)
-            for node in nodes
-        }
-        if sum(abs(next_scores[node] - scores[node]) for node in nodes) <= tol * node_count:
-            return next_scores
-        scores = next_scores
-    return scores
+def _invalid_pagerank_weight(compiled_call: CompiledCypherProcedureCall, weight: Optional[str], exc: ValueError) -> GFQLValidationError:
+    return GFQLValidationError(
+        ErrorCode.E108,
+        f"{compiled_call.procedure}: {exc}",
+        field="call.args.weight",
+        value=weight,
+        suggestion="Name an edge column with finite, non-negative numbers, or omit weight to count every edge as one.",
+        line=compiled_call.line,
+        column=compiled_call.column,
+        language="cypher",
+    )
 
 
 def _networkx_out_col(compiled_call: CompiledCypherProcedureCall, default: str) -> str:
@@ -314,6 +310,7 @@ def _networkx_graph(
     compiled_call: CompiledCypherProcedureCall,
     *,
     directed: bool,
+    weight: Optional[str] = None,
 ) -> Tuple[Plottable, Any]:
     graph_with_nodes = materialized_graph(base_graph)
     if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover
@@ -331,11 +328,21 @@ def _networkx_graph(
 
     nodes_pdf = as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
     edges_df = graph_with_nodes._edges
-    edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
+    source, destination = graph_with_nodes._source, graph_with_nodes._destination
+    is_pagerank = compiled_call.algorithm == "pagerank"
+    try:
+        edge_columns = tuple(pagerank_edge_columns(edges_df, source, destination, weight))
+    except ValueError as exc:
+        raise _invalid_pagerank_weight(compiled_call, weight, exc) from exc
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else as_pandas_frame(edges_df, edge_columns)
 
+    node_ids = nodes_pdf[graph_with_nodes._node].tolist()
+    if is_pagerank:
+        return graph_with_nodes, networkx_pagerank_graph(
+            nx, node_ids, edges_pdf, source, destination, directed=directed, weight=weight
+        )
     graph_nx = nx.DiGraph() if directed else nx.Graph()
-    graph_nx.add_nodes_from(nodes_pdf[graph_with_nodes._node].tolist())
+    graph_nx.add_nodes_from(node_ids)
     if not edges_pdf.empty:
         graph_nx.add_edges_from(edges_pdf[list(edge_columns)].itertuples(index=False, name=None))
     return graph_with_nodes, graph_nx
@@ -390,7 +397,8 @@ def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple
 
 def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
-    graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
+    weight = params.get("weight") if compiled_call.algorithm == "pagerank" else None
+    graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed, weight=weight)
     if graph_with_nodes._node is None:  # pragma: no cover - _networkx_graph checks the node binding
         raise RuntimeError("graphistry.nx.* CALL: node id binding missing")
     nodes_pdf = as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
