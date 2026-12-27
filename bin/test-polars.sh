@@ -245,6 +245,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_scalar_reentry_group_aggregate.py
     graphistry/tests/compute/gfql/test_group_by_agg_source_columns.py
     graphistry/tests/compute/gfql/test_aggregate_expression_shapes.py
+    graphistry/tests/compute/gfql/test_edge_expression_rows.py
     graphistry/tests/compute/gfql/test_polars_rows_entity_groupby.py
     graphistry/tests/compute/gfql/test_seeded_typed_hop_fastpath.py
     graphistry/tests/compute/gfql/test_residual_polars_native.py
