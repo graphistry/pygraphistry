@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Literal, Mapping, NoReturn, Optional, Tuple, cast
 
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherQuery,
     ExpressionText,
     MatchClause,
@@ -54,6 +55,7 @@ from graphistry.compute.gfql.cypher.reentry.naming import (
     _reentry_hidden_column_name,
     _reentry_property_carry_name,
 )
+from graphistry.compute.gfql.cypher.reentry.refusals import reject_unjoined_reentry
 from graphistry.compute.gfql.cypher.reentry.rewrite import (
     _rewrite_collect_unwind_reentry_query,
     _rewrite_reentry_expr_to_hidden_properties,
@@ -476,6 +478,13 @@ def _compile_bounded_reentry_query(
     *,
     params: Optional[Mapping[str, Any]] = None,
 ) -> CompiledCypherQuery:
+    # read before any rewrite: a rewrite can drop an unused name from the WITH
+    seed_only_distinct = (
+        len(query.with_stages) == 1 and len(query.reentry_matches) == 1
+        and not query.unwinds and not query.reentry_unwinds
+        and query.with_stages[0].clause.distinct and len(query.with_stages[0].clause.items) == 1
+        and _is_bare_carry_with_item(query.with_stages[0].clause.items[0]) is not None
+    )
     if query.unwinds:
         rewritten_query = _rewrite_collect_unwind_reentry_query(query)
         if rewritten_query is None:
@@ -775,6 +784,7 @@ def _compile_bounded_reentry_query(
             scalar_only=False,
             free_form=free_form,
             row_token_enabled=row_token_enabled,
+            seed_only_distinct=seed_only_distinct,
         )
 
     def rewrite_expr(expr: ExpressionText, field: str) -> ExpressionText:
@@ -964,3 +974,17 @@ def _compile_bounded_reentry_query(
         suffix_compiled,
         transform=attach_current_reentry,
     )
+
+
+def compile_bounded_or_refuse(
+    query: CypherQuery, source_query: CypherQuery, *, params: Optional[CypherParams] = None,
+) -> CompiledCypherQuery:
+    """Compile, then refuse the shapes that would ignore carried rows; a query already refused keeps its own message."""
+    try:
+        compiled = _compile_bounded_reentry_query(query, params=params)
+    except ValueError as exc:
+        if type(exc) is ValueError:  # an untyped failure inside the compiler: give the typed refusal when one applies
+            reject_unjoined_reentry(source_query)
+        raise
+    reject_unjoined_reentry(source_query)
+    return compiled

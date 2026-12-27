@@ -12,7 +12,7 @@ force-bindings block still vets each spec before actually engaging.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
@@ -21,6 +21,19 @@ from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_I
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.ast import CypherQuery, ReturnClause, ReturnItem
     from graphistry.compute.gfql.cypher.lowering import _AggregateSpec
+
+
+AggregateRuntimeKind = Literal["count", "distinct", "other"]
+_AGGREGATE_RUNTIME_KINDS: Dict[str, AggregateRuntimeKind] = {
+    "count": "count",
+    "count_distinct": "distinct",
+    "collect_distinct": "distinct",
+}
+
+
+def aggregate_runtime_kind(runtime_func: str) -> AggregateRuntimeKind:
+    """Classify a lowered aggregate runtime function for engine policy decisions."""
+    return _AGGREGATE_RUNTIME_KINDS.get(runtime_func, "other")
 
 
 def is_multiplicity_sensitive_aggregate(agg_spec: "_AggregateSpec") -> bool:

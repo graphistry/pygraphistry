@@ -1002,7 +1002,7 @@ def test_try_native_row_op_handles_whole_row_group_prefixes():
     from graphistry.compute.gfql.lazy.engine.polars.chain import _try_native_row_op
 
     op = group_by(["k"], [("count", "count", "v")], key_prefixes=["node."])
-    out = _try_native_row_op(_polars_graph(), op)
+    out = _try_native_row_op(_polars_graph(), op).graph
     assert out is not None
     assert sorted(out._nodes.select(["k", "count"]).rows()) == [("a", 2), ("b", 2)]
 
@@ -1142,7 +1142,7 @@ def test_property_attachment_preserves_schema_error_policy(lazy_input, decline):
         state, lookup = state.lazy(), lookup.lazy()
     args = (graphistry.nodes(pl.DataFrame({"id": [1]}), "id"), [ast.n(name="a")], state, {"a": lookup}, "id", None)
     if decline:
-        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True) is None
+        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True).graph is None
     else:
         with pytest.raises(pl.exceptions.SchemaError):
             _finish_binding_rows_polars(*args, decline_on_schema_error=False)
@@ -1330,7 +1330,7 @@ def test_group_by_maintain_order_boundary(maintain_order):
 
 
 @pytest.mark.parametrize("order,expected_maintain_order", [
-    ("node_type", False), ("shared_count DESC", True),
+    ("node_type", False), ("shared_count DESC", True), ("node_type LIMIT 1", False),
 ])
 def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
     calls = []
@@ -1392,3 +1392,60 @@ def test_group_by_parallel_hash_multi_key_and_tiebreak_boundaries(
         _to_pandas(actual).reset_index(drop=True),
         check_dtype=False,
     )
+
+
+def _schema_frames_built(monkeypatch):
+    """Count the empty frames polars builds from a schema mapping."""
+    import polars as pl
+
+    built = []
+    init = pl.LazyFrame.__init__
+
+    def counting(self, data=None, schema=None, **kwargs):
+        if data is None and schema is not None:
+            built.append(tuple(schema))
+        init(self, data, schema, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "__init__", counting)
+    return built
+
+
+def test_lowering_over_a_table_builds_no_probe_frame_from_the_schema(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    table = pl.DataFrame({"x": [1, 2], "y": [2, 1], "z": [1.5, None], "s": ["a", "b"]})
+    expr = "x > y AND y > z AND x < z AND x <> y AND s = 'a'"
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema(table, lambda: row_pipeline.lower_expr_str(expr, table.columns))
+    assert lowered is not None and built == []  # the table's own empty slice serves as the probe
+
+
+def test_lowering_over_a_schema_builds_its_probe_frame_once(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    schema = {"x": pl.Int64, "y": pl.Int64, "z": pl.Float64}
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema_map(
+        schema, lambda: row_pipeline.lower_expr_str("x > y AND y > z AND x < z AND x <> y", list(schema)))
+    assert lowered is not None and len(built) == 1
+
+
+def test_dtype_probe_follows_the_active_schema():
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    probe = lambda: row_pipeline._expr_output_dtype(pl.col("x"))  # noqa: E731
+    seen = []
+
+    def outer():
+        seen.append(probe())
+        seen.append(row_pipeline._lower_with_schema_map({"x": pl.String}, probe))
+        seen.append(probe())
+
+    row_pipeline._lower_with_schema_map({"x": pl.Int64}, outer)
+    seen.append(row_pipeline._lower_with_schema_map({"x": pl.Boolean}, probe))
+    assert seen == [pl.Int64, pl.String, pl.Int64, pl.Boolean]
+    assert probe() is None
+

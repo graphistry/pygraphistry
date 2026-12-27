@@ -1865,8 +1865,6 @@ Keep only nodes where a column is True.
 
 **Example:**
 
-.. doc-test: xfail
-
 .. code-block:: python
 
     # Keep specific nodes by ID

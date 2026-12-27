@@ -31,6 +31,16 @@ EdgeJoinPredicates = Mapping[str, Sequence[EdgeJoinPredicateSpec]]
 MutableEdgeJoinPredicates = Dict[str, List[EdgeJoinPredicateSpec]]
 
 
+class PreCollectPredicateSpec(TypedDict, total=False):
+    kind: Literal["expr"]
+    text: str
+    left_column: str
+    right_column: str
+
+
+PreCollectPredicates = Sequence[PreCollectPredicateSpec]
+
+
 def _is_string_list(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
@@ -82,3 +92,19 @@ def is_edge_join_predicates(value: object) -> TypeGuard[MutableEdgeJoinPredicate
         if not all(_is_edge_join_predicate_spec(spec) for spec in specs):
             return False
     return True
+
+
+def _is_pre_collect_predicate_spec(value: object) -> TypeGuard[PreCollectPredicateSpec]:
+    if not isinstance(value, dict) or value.get("kind") != "expr":
+        return False
+    return (
+        isinstance(value.get("text"), str)
+        and isinstance(value.get("left_column"), str)
+        and isinstance(value.get("right_column"), str)
+    )
+
+
+def is_pre_collect_predicates(value: object) -> TypeGuard[PreCollectPredicates]:
+    return isinstance(value, (list, tuple)) and all(
+        _is_pre_collect_predicate_spec(spec) for spec in value
+    )
