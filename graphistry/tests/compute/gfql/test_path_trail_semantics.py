@@ -11,6 +11,8 @@ Fixtures: DIAMOND a->b1->c, a->b2->c, c->d; TRI directed 3-cycle; SELF
 self-loop s->s plus s->t; PARA parallel a->b x2 plus b->c; LINE p1->p2->p3->p4
 with disconnected q1.
 """
+from __future__ import annotations
+
 import pandas as pd
 import pytest
 

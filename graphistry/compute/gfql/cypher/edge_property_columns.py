@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
@@ -15,6 +15,9 @@ from graphistry.compute.gfql.cypher.ast import (
     WherePredicate,
 )
 from graphistry.compute.gfql.cypher.pattern_where_properties import expr_property_access_columns
+
+if TYPE_CHECKING:
+    from graphistry.compute.gfql.cypher.lowering import LoweredCypherMatch
 
 
 def binding_edge_property_columns(
@@ -221,7 +224,7 @@ def strip_unreferenced_multihop_edge_aliases(
 
 
 def binding_rows(
-    lowered: Any,  # hygiene-ok: explicit-any -- LoweredCypherMatch without circular import
+    lowered: LoweredCypherMatch,
     query: CypherQuery,
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- heterogeneous Cypher bound parameters
@@ -236,17 +239,18 @@ def binding_rows(
     referenced_aliases: Set[str] = set()
     for clause in lowered.where:
         residual_where_texts.append(where_to_row_expr(clause))
-        for side in (getattr(clause, "left", None), getattr(clause, "right", None)):
-            alias = getattr(side, "alias", None)
-            if isinstance(alias, str):
-                referenced_aliases.add(alias)
+        referenced_aliases.add(clause.left.alias)
+        referenced_aliases.add(clause.right.alias)
     if lowered.row_where is not None:
         residual_where_texts.append(lowered.row_where.text)
     if lowered.row_pre_filters:
         for pf in lowered.row_pre_filters:
-            pf_params = getattr(pf, "params", None)
+            pf_params = pf.params
             if not isinstance(pf_params, Mapping):
                 continue
+            alias_param = pf_params.get("alias")
+            if isinstance(alias_param, str):
+                referenced_aliases.add(alias_param)
             join_aliases = pf_params.get("join_aliases")
             if isinstance(join_aliases, (list, tuple, set, frozenset)):
                 for alias in join_aliases:
@@ -266,14 +270,6 @@ def binding_rows(
                         for alias in item:
                             if isinstance(alias, str):
                                 referenced_aliases.add(alias)
-            col = pf_params.get("column")
-            if isinstance(col, str):
-                residual_where_texts.append(col)
-            cols = pf_params.get("columns")
-            if isinstance(cols, (list, tuple)):
-                for c in cols:
-                    if isinstance(c, str):
-                        residual_where_texts.append(c)
 
     raw_ops = serialize_binding_ops(lowered.query)
     raw_cols = binding_edge_property_columns(query, alias_targets, params)
