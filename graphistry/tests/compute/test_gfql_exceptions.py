@@ -1,4 +1,5 @@
 """Tests for GFQL validation exceptions."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 import warnings
@@ -10,7 +11,7 @@ from graphistry.compute.exceptions import (
 )
 
 _CUDF = pytest.mark.skipif(
-    not (os.environ.get("TEST_CUDF") == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1"
 )
 

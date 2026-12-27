@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/pypi/l/graphistry.svg)](https://pypi.org/project/graphistry/)
 ![PyPI - Downloads](https://img.shields.io/pypi/dm/graphistry)
 
-[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/) [<img src="https://img.shields.io/badge/slack-Graphistry%20chat-orange.svg?logo=slack">](https://join.slack.com/t/graphistry-community/shared_invite/zt-53ik36w2-fpP0Ibjbk7IJuVFIRSnr6g)
+[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/) [<img src="https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white">](https://discord.gg/JAnyW3JqCD)
 [![Twitter Follow](https://img.shields.io/twitter/follow/graphistry)](https://twitter.com/graphistry)
 
 <table style="width:100%;">
@@ -206,7 +206,7 @@ Explore [10 Minutes to PyGraphistry](https://pygraphistry.readthedocs.io/en/late
 ## Community and support
 
 * [Blog](https://www.graphistry.com/blog) for tutorials, case studies, and updates
-* [Slack](https://join.slack.com/t/graphistry-community/shared_invite/zt-53ik36w2-fpP0Ibjbk7IJuVFIRSnr6g): Join the Graphistry Community Slack for discussions and support
+* [Discord](https://discord.gg/JAnyW3JqCD): Join the Graphistry Community Discord for discussions and support
 * [Twitter](https://twitter.com/graphistry) & [LinkedIn](https://www.linkedin.com/company/graphistry): Follow for updates
 * [GitHub Issues](https://github.com/graphistry/pygraphistry/issues) open source support
 * [Graphistry ZenDesk](https://graphistry.zendesk.com/) dedicated enterprise support

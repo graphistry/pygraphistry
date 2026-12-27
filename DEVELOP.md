@@ -1,6 +1,6 @@
 # Development Setup
 
-See also [CONTRIBUTING.md](CONTRIBUTING.md) and [ARCHITECTURE.md](ARCHITECTURE.md)
+Who this is for: people and coding agents alike. It is the reference for setup, test commands, CI and release, not the place to start a contribution: a person starts at [CONTRIBUTING.md](CONTRIBUTING.md), an agent at `.agents/skills/contribute/SKILL.md` and [AGENTS.md](https://github.com/graphistry/pygraphistry/blob/develop/AGENTS.md). See also [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Development is setup for local native and containerized Python coding & testing, and with automatic GitHub Actions for CI + CD. The server tests are like the local ones, except against a wider test matrix of environments.
 
@@ -107,7 +107,7 @@ graphistry.__version__
 
 GitHub Actions: See `.github/workflows`
 
-CI runs on every PR and updates them
+CI runs on every pull request from a branch in this repository and updates it. A pull request from a fork waits for a maintainer to approve the workflows before any job runs; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Cypher Surface Growth Guard
 
@@ -129,6 +129,9 @@ python bin/ci/ci_cypher_surface_guard.py --write-baseline
 
 Then commit both code changes and baseline update together.
 
+The Cypher-surface and GPU-gate audits also run from `./bin/lint.sh` by default;
+set `LINT_QUICK_GUARDS=0` to skip only those two quick checks.
+
 ### Type Hygiene Guard
 
 `bin/lint.sh` (run by the `python-lint-types` matrix on py3.8-3.14) runs
@@ -145,6 +148,9 @@ that keep coming back in code review, so a reviewer does not have to.
 | `plottable-setattr` | `setattr()` onto a parameter annotated as a `Plottable` |
 | `plottable-attr-write` | `param.attr = ...` onto a parameter annotated as a `Plottable` |
 | `vocab-str-param` | a closed-vocabulary parameter (`table`, `kind`, `direction`, `how`, `mode`, `engine`) annotated as plain `str` |
+| `dynamic-attr` | a call to the builtin `hasattr`, `getattr` (two or three arguments) or `setattr`: an untyped attribute probe mypy cannot narrow. A `setattr` already reported as `plottable-setattr` is counted once, there. A method named `.getattr()` and a file that defines its own `getattr` are not flagged. Also counted: `.__module__` / `.__dict__` access, `type(x).__name__` / `x.__class__.__name__` when the name is tested (compared, used as a lookup key, matched on, or prefix-tested; passing it to an error message or log is not counted), `vars()` and `except AttributeError`. Use `isinstance`, the typed guards in `graphistry/Engine.py`, or a `Protocol` instead |
+| `bare-type-ignore` | a `# type: ignore` comment with no error code, which silences every error on its line. Write `# type: ignore[code]`, or fix the typing |
+| `object-annotation` | `object` as a whole parameter or return annotation, or a member of a top-level `Optional` / `Union` / `|` (accepts anything, narrows nothing); `Dict[str, object]` and other nested uses are not counted. Use the real type, a `Protocol` or a `TypeVar`; a function that returns a `TypeGuard` / `TypeIs` is exempt |
 
 Enforcement is a **per-file count ratchet** against
 `bin/ci/ci_type_hygiene_baseline.json`: a file may not gain findings, and a file
@@ -156,6 +162,15 @@ moved code is not.
 ./bin/ci/ci_type_hygiene_guard.py --report    # totals per check
 ./bin/ci/ci_type_hygiene_guard.py --list plottable-setattr
 ./bin/ci/ci_type_hygiene_guard.py --strict    # show files that improved; time to retighten
+```
+
+Instead of `hasattr` / `getattr` / `setattr`, use the typed helpers in `graphistry/Engine.py`
+(`is_series_like`, `is_cudf_series`, `is_polars_series`, `is_polars_df`), `isinstance`, or a
+`Protocol`, so mypy can narrow the value. `__module__` string sniffing is not part of the check
+and stays a review item. Suppress a probe only when no typed form exists:
+
+```python
+if hasattr(frame, "to_pandas"):  # hygiene-ok: dynamic-attr -- third-party frame with no common base
 ```
 
 When a finding is genuinely correct, annotate that line and say why:
@@ -229,6 +244,7 @@ last rule class on that stack still enforced only by human review.
 moving into a docstring — so they read docstrings too. Tests are exempt from
 `comment-block` and `issue-rationale` (a test may explain its oracle) but not
 from `perf-claim`: measurement belongs in pyg-bench wherever it is written.
+Performance issues are filed in pyg-bench as well; see `AGENTS.md` "Where Issues Go". This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
 
 The line limit is 127, so a constraint that genuinely cannot be expressed by a
 name or a test fits on one line. `regress` and `A/B` count only next to
@@ -299,13 +315,18 @@ a cuDF-gated test can contradict the CPU contract, or rot outright, and stay gre
 on master indefinitely. Treat a GPU claim in a PR as unprotected until a GPU lane
 exists: re-run it yourself rather than trusting the last receipt.
 
-`bin/ci/ci_gpu_gate_audit.py` (lane `gpu-gate-audit`) keeps the size of that gap
-visible: it counts the cuDF gates, requires each to be attributable (a `reason=`
-naming `TEST_CUDF`, so `pytest -rs` names what was not run rather than reporting a
-bare `s`) and to actually read the flag from the environment, and cross-checks this note against
-whether any workflow sets `TEST_CUDF`. Wiring a real GPU lane retires the note;
-deleting the note without wiring a lane fails the audit. The audit is static -- it
-proves the gates are well formed, never that the gated assertions hold.
+`bin/ci/ci_gpu_gate_audit.py` (lane `gpu-gate-audit`) keeps this gap visible. It
+requires all test modules to use the shared switches in
+`graphistry/tests/gpu_lanes.py`, with `graphistry/tests/conftest.py` hiding cuDF
+unless `TEST_CUDF=1` and stopping at startup if cuDF cannot build a Series. This
+means tests gated only by `pytest.importorskip("cudf")` skip even on a box with cuDF
+installed, and all explicit cuDF tests use the same opt-in rule. The audit also
+cross-checks this note against whether any workflow sets `TEST_CUDF`. Wiring a real
+GPU lane retires the note; deleting the note without wiring a lane fails the audit.
+The audit is static -- it checks the lane wiring, never that gated assertions hold.
+It also requires raw `TEST_POLARS_GPU` reads to use the shared lane helper. Test sessions
+hide `cudf_polars` unless that lane is enabled, then stop at startup if the GPU engine
+cannot execute a small probe.
 
 GPU CI can be manually triggered by core dev team members, once the lane is
 re-enabled:
@@ -339,6 +360,13 @@ waiting for unfinished work while avoiding the overhead of a full Git-flow model
 
 ### Push and protection path
 
+- GitHub's default branch is `master`, so set the base of an ordinary PR to
+  `develop` explicitly. Use `master` only for a maintainer hotfix and include a
+  `Hotfix: <reason>` line in the description; fork PRs targeting `master` are
+  always flagged by the PR hygiene comment.
+- After every merge into `master`, open the forwarding PR into `develop` at
+  once (Routine flow, step 4); an unforwarded `master` commit blocks the
+  fast-forward promotion.
 - A maintainer merges ordinary feature PRs into `develop` with a merge commit
   after branch protection passes.
 - A maintainer merges hotfix PRs into `master` with a merge commit after branch
@@ -350,8 +378,19 @@ waiting for unfinished work while avoiding the overhead of a full Git-flow model
   `master` or `develop` themselves.
 - The maintainer performs the final promotion by fast-forwarding local `master`
   to the tested `develop` SHA and pushing it, because a GitHub UI merge cannot
-  fast-forward. The repository-settings mechanism that permits this push is
-  selected and recorded during cutover.
+  fast-forward. The recorded promotion mechanism is an admin fast-forward push of
+  `master`: a repository admin pushes the tested SHA directly, bypassing the
+  pull-request requirement; only repository admins can, under the current branch
+  protection.
+- `ci-required` (a job in `.github/workflows/ci.yml`) is the required status
+  check on both `develop` and `master`. It needs every other job in that
+  workflow, fails if any of them failed or was cancelled, and passes when each
+  succeeded or was skipped, so green means that nothing that ran failed;
+  path-gated lanes that did not apply are skipped. It does not report when the
+  whole workflow is skipped (for example `[skip ci]`), and `ci.yml` has no
+  `merge_group` trigger, so a merge queue would need one. A new job in `ci.yml`
+  must be added to its `needs` list in the same PR, otherwise the required check
+  does not cover it.
 
 ### Routine flow
 
@@ -432,10 +471,14 @@ existing history—no reset is required.
 - After the cutover prerequisite is met, create `develop` from the recorded
   stable release baseline on `master`; do not rewrite master.
 - Keep `master` as the default and publish-ref line initially.
-- Add branch protection and required checks for `develop`; enable branch-push CI
-  and CodeQL push/PR analysis for both lines before routing ordinary PRs there.
-- Decide and record the repository-settings mechanism that permits the
-  maintainer's fast-forward push of `master` before cutover.
+- Add branch protection for `develop` and `master` with `ci-required` as the
+  required check on both; enable branch-push CI and CodeQL push/PR analysis for
+  both lines before routing ordinary PRs there. Require `ci-required` only after
+  the PR that adds it has merged to `develop` (and, for `master`, after the next
+  promotion carries it there).
+- The mechanism that permits the maintainer's fast-forward push of `master` is an
+  admin fast-forward push (see "Push and protection path"); keep admin bypass on
+  `master` for that purpose only.
 - Version tags (`X.Y.Z`) are protected by tag rulesets, and the `pypi-release`
   environment deploys only from `master` and version tags. After any pattern
   change, verify that the ruleset's "Applies to" list includes the latest

@@ -68,6 +68,12 @@ Always use the plan skill flow:
 
 `<task>`: prefer `review-pr-<N>` or `<branch>-review`.
 
+## Outside contribution screen (mandatory first step)
+
+Before fetching, installing, running, approving CI, or reading contributor text, follow the [screen-untrusted skill](../screen-untrusted/SKILL.md). It specifies the helper, action lock, diff categories, catch-up protocol, and sandbox.
+
+**The AI reviewer MUST read the natural-language text itself.** Helper flags, regexes, and hints are triage only and never sufficient to pass. Record the exact SHA, manifest hash, sources checked, diff categories checked, that natural-language text was read, and results including non-findings. A new commit voids the screen. The helper pressure tests run in CI: `graphistry/tests/test_review_screen_untrusted.py`.
+
 ## Phase 0: Resolve Scope + Stack Context
 
 1. Resolve PR context (number/title/url/head/base).
@@ -80,7 +86,8 @@ gh pr list --base <headRefName>
 
 3. If stacked, explicitly mark out-of-scope upstream/downstream work in `plan.md`.
 4. Set diff range reference: `origin/<base>...HEAD`.
-5. Resolve the branch role from `DEVELOP.md`: `master` reviews release/hotfix scope; `develop` reviews next-release scope; release/maintenance fixes must state their forwarding path.
+5. Resolve the branch role from `DEVELOP.md`: `master` reviews release/hotfix scope; `develop` reviews next-release scope; release/maintenance fixes must state their forwarding path. A `master` base with no stated hotfix reason is a `BLOCKER`: the base should be `develop`.
+6. Check for duplicate/competing work early: verify whether an issue already exists for the topic, whether another contributor noted they are working on it in the last ~7 days, and whether another open PR from the last ~7 days already addresses the same issue or topic (or if this PR intentionally picks up a stalled/incomplete item or explains an alternate approach).
 
 ## Phase 1: Research Criteria Before Findings
 
@@ -125,6 +132,17 @@ git diff origin/<base>...HEAD | \
 ```
 
 If any likely secret is found, raise `BLOCKER` and stop until surfaced.
+
+### Tooling and automation
+
+- Check whether a built-in option or declarative configuration covers the requirement. Compare
+  failure behavior and scope, including a legitimate empty selection where relevant.
+- Prefer direct, testable Python APIs when logic is necessary. Ask for a simpler implementation
+  when shell commands, child processes, temporary files or log parsing add avoidable risk.
+  Apply this to tests, hooks, CI and installation steps as well as production code.
+- For necessary execution, trace inputs, argument boundaries, inherited credentials, permissions,
+  network and file access, cleanup and exit status. Verify both a failure and a successful control.
+  Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
 
 ## Phase 2: Multi-Wave Review Loop
 
@@ -192,6 +210,18 @@ git show origin/<base>:<file>
 - Prefer behavioral tests over implementation-detail assertions.
 - Never approve removal or suppression of a published benchmark number without explicit maintainer approval; require staleness to be labeled and linked to a re-measure issue instead.
 - Treat broad exception catches (`except Exception`, bare `except`) as a bad dynamic/over-defensive typing pattern by default. Require narrowed, documented exception types at local helpers; allow broad catches only at explicit isolation boundaries where the PR explains why programmer errors must be contained.
+- **Numeric and dtype precision errors (check and explicitly report):** audit every changed indexing, join, filter, aggregate, or engine-conversion path for silent precision loss or type-coercion bugs, including:
+  - 64-bit integer rounding through `float64` (values outside `[-2**53, 2**53]`, e.g. Arrow/Polars nullable `Int64`/`UInt64` converted to pandas float or numpy `float64`);
+  - mixed signed/unsigned 64-bit integer comparisons, indexing, or promotion (`int64` vs `uint64` near `2**63 - 1` or negative values);
+  - floating-point `NaN` vs `null` divergence (e.g. `NaN` passing filters, matching in joins, or forming a separate group from `null`), signed zero (`-0.0` vs `0.0`), and non-finite values (`inf`/`-inf`);
+  - timestamp/duration unit or timezone truncation across engines.
+  Report any precision finding as `BLOCKER` when it alters query/algorithm answers silently, and state explicitly in the review summary which precision boundaries were checked (or not applicable).
+- **Recurring GFQL & engine-surface hazards (last ~100 PRs checklist):** explicitly audit every GFQL / compute / plotting / layout PR for these repeatedly recurring defects:
+  - **Null & `NaN` across all lanes:** null node/edge IDs, null/NaN filter predicates (Polars LazyFrame `NaN` must not pass `WHERE` comparisons; use `_pl_nan_to_null` where needed), null/NaN group keys and `count(x)` vs `count(*)`, and empty-result float-ID casts.
+  - **Polars `LazyFrame` as a first-class input datatype:** `g._nodes` and `g._edges` may be `pl.LazyFrame`. Never call `len(df)`, `.shape`, or eager indexing on them without checking `is_lazy(df)` / using lazy-safe helpers, and never eagerly `.collect()` a full `LazyFrame` on a fast path or metadata check (e.g. node-only queries must not read the edge scan).
+  - **Nullable endpoint membership:** never use raw `s.isin(rhs)` for node/edge ID membership in pandas/cuDF fast paths; use `endpoint_isin(...)` / `endpoint_membership_domain(...)` so nullable dtypes and `NaN` match safely.
+  - **Cache & mutation safety on `Plottable`:** never `setattr` ad-hoc caches onto the caller's `Plottable` across `gfql()` calls (leaks stale results after in-place frame mutation); use `get_registry(g)` (`ColStatsFact`, index registry) which validates frame identity and mutation.
+  - **Cross-version Polars & Python compatibility:** keep Polars code working across `1.21+` / `1.29+` / `2.x` (no unconditional `engine='streaming'` or Polars-2-only kwargs; respect `CpuCollectSite` policy) and test `routes_off` parity so fast paths cannot silently diverge from the general pipeline.
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.
@@ -203,7 +233,11 @@ restatements of the signature. A keep must state a constraint that no name and n
 
 Typing, same rule: `Any` over a known domain gets the real alias; a new `# type: ignore` or
 `hygiene-ok` gets restructured (both are for grandfathered debt only); `cast()` to satisfy the
-checker becomes `isinstance` narrowing. Hygiene-guard "no growth" is not sufficient — a file the PR
+checker becomes `isinstance` narrowing. The escape hatches the guard counts, each of which is a
+finding when it appears on a line the PR adds: `hasattr`/`getattr`/`setattr`, `__module__`/`__dict__`
+and `type(x).__name__` sniffing (when the name is tested), `except AttributeError`, `vars()`, a bare
+`# type: ignore` (no error code), `object` in an annotation (a `TypeGuard`-returning function is
+exempt), `Any`, `cast()` and `# hygiene-ok`. Hygiene-guard "no growth" is not sufficient — a file the PR
 touches should go down.
 
 Run this skill on your own `<base>..HEAD` diff before pushing, and carry these rules in any brief
@@ -239,14 +273,34 @@ python -m pytest -q [targeted_test]
 
 ### GFQL change boundaries, engines, engagement, perf (compute/**)
 
+- **Explain performance thresholds.** For each new or changed tuning constant, name the units,
+  what is counted and when (before or after filtering), the eligible engines and where
+  work runs (host or device).
+  Explain why the value was chosen. Link calibration evidence or mark it provisional with a
+  tracking issue. Require a validated override or disable path, or explain why it should stay
+  fixed. Keep correctness limits separate. Check invalid settings and safe fallback.
+  Test below, at and above the cutoff with route assertions and an independent answer oracle.
+  For performance claims, require same-host A/A noise controls, A/B timings, peak memory
+  and a regression pin on representative workloads. Keep timing gates out of unit tests.
 - **Both sides of every boundary.** A fix carries a test that fails with the defect reinstated and
   passes with the fix; the case that must still decline or raise is pinned next to it. A differential
   with zero rows on both sides, or where another route served the query, tests nothing: assert the
   expected row count and the serving route.
 - **Sweep the siblings.** A change to one engine, lane or shape is checked on every sibling before it
-  is landable: pandas, cuDF, polars, polars-gpu, and each specialization of the same shape
+  is landable: pandas, cuDF, polars, polars-gpu, lazy Parquet, and each specialization of the same shape
   (`chain_specializations/`, `gfql/lazy/engine/polars/chain_specializations/`, the indexed bindings
-  kernel, the row pipeline). Report the siblings that were probed and what each did.
+  kernel, the row pipeline). Report the siblings that were probed and what each did, and list any
+  out-of-scope sister-engine or sibling-column gaps as concrete follow-on issues (`help wanted`,
+  `good first issue`, `ai-friendly`).
+- **Wave-1 Performance Gate (never hand-wave "low risk").** Any PR touching GFQL, compute, layout, or
+  engine execution paths (`lowering.py`, `multihop.py`, `aggregate_bindings.py`, `optional_aggregate_guards.py`,
+  `gfql_fast_paths.py`, `witness.py`, `row/pipeline.py`, `lazy/engine/polars/`, etc.) MUST trigger
+  before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
+  workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
+  the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
+  per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
+  choke-point or single-pass structure achieves the same invariant with lower overhead.
 - **Engagement is a pin, not a timing.** "The index/fast path is used" is proven by a `gfql_explain`
   assertion (`used_index`, `decision_code`, the seam name) marked `@pytest.mark.route_engaged(...)`
   so `bin/test-routes-off.sh` can replay the parity half with the route disabled. Parity stays an
@@ -256,13 +310,32 @@ python -m pytest -q [targeted_test]
   assertion in pygraphistry tests is a finding.
   A new route also updates the hosted replay matrix and runs `graphistry/tests/compute/gfql/routes/test_replay.py`;
   focused local replay does not check hosted matrix coverage.
-- **Perf claims live in pyg-bench.** A number in a PR body or CHANGELOG needs a pyg-bench measurement
+- **Perf claims and perf issues live in pyg-bench.** File perf follow-ups found in review in pyg-bench, not pygraphistry.
+  This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
+  A number in a PR body or CHANGELOG needs a pyg-bench measurement
   with an A/A control beside the A/B, pinned in that repo's thresholds + contract test; pygraphistry
   carries results and data contracts only. Local-box numbers do not close a perf PR.
 - **Cypher surface.** A change reachable from a Cypher query (parser, DDL, row pipeline, WHERE/RETURN
   lowering) runs the tck subset that covers it; engine-parametrize the result pin.
+- **Missing-case disposition.** A conformance gap that has no first-party TCK case needs a linked
+  TCK PR or issue, or a specific reason in the review artifact; local parity tests alone do not
+  establish coverage. Prefer the shared conformance suite for portable query semantics. Keep
+  implementation and route checks local. When contributors lack access, mark the public review
+  "Conformance candidate" with a minimal fixture, query, and expected result or error. A maintainer
+  owns porting or recording a specific reason to decline. Track private links internally.
+- **Perf receipt gate.** Independently verify pyg-bench receipts against expected values, source
+  SHA, actual route engagement, and phase memory; reject a receipt whose expectations were copied
+  from the run being reviewed.
 - **Release notes and docs.** Every user-visible change has a CHANGELOG.md entry under
-  `[Development]` -- never inside a released `## [x.y.z - date]` section, which is history. Docs edits
+  `[Development]`, never in a released section. Prefer a spot near related entries in
+  the same subsection without moving existing entries. For a GFQL
+  query change, both the PR description and its `CHANGELOG.md` entry include a short concrete query
+  example showing the impacted shape (Cypher or chain syntax). Check that the PR description itself
+  (especially when agent-generated) records concrete testing evidence: exact commands/test files,
+  red-first before-state proof, cross-engine/cross-platform matrix (`pandas`, `Polars`, `cuDF`,
+  `polars-gpu`, Python/RAPIDS versions), conformance (`tck-gfql`) xfail-flip count and missing-case
+  check, performance/hot-path assessment (or explicit `n/a` reason), and AI assistance, without leaking
+  private repo names or internal paths. Docs edits
   are minimal, plain English (ASD-STE100: short sentences, one meaning per word, no internal jargon or
   issue chatter), and a stale sentence is deleted rather than hedged.
 - **An identity claim is a measurement.** "Same answers", "value-identical", "cost only" needs an A/B
@@ -278,6 +351,9 @@ python -m pytest -q [targeted_test]
   outcomes must satisfy (the error code and field, or the rows), and report the divergence.
 - **A comment run is one line.** `bin/lint.sh` counts a two-line comment as a finding, so say it in one
   line or put it in a name.
+- **Library code logs; it does not print.** Under `graphistry/`, ruff rejects bare `print()` (`T201`)
+  and print-style `logger.*` arguments (`PLE1205` / `PLE1206`). Modules that already print are capped by
+  `PRINT_BASELINE` in `graphistry/tests/test_ruff_logging_print_rules.py`; a raised cap needs a reason.
 
 #### Vectorization & engine compatibility (GFQL / row pipeline / compute)
 
@@ -332,8 +408,10 @@ column.
 | `df.apply(fn, axis=1)` (BLOCKER on cuDF lanes) | Vectorize |
 | `.to_pandas()` → pandas op → back | Round-trip = missing vectorization |
 | `is pd.NA` / `== pd.NA` | `s.isna()` |
-| `dtype == "<pandas-name>"` (SUGGESTION) | `pd.api.types.is_*_dtype` or engine-aware helper |
+| `dtype == "<pandas-name>"` (SUGGESTION) | Engine-aware helper; `pd.api.types.is_*_dtype` can raise on cuDF dtypes |
 | Param typed `pd.DataFrame` instead of `DataFrameT` | Use `DataFrameT` |
+
+For cuDF, cudf_polars, or cuGraph changes, also check the hazards in the [rapids-gfql skill](../rapids-gfql/SKILL.md).
 
 **Hot row path** = row pipeline executor, edge/node materialization, anything called per-query in `_execute_*` / `_compile_*` / `_lower_*` / row-pipeline ops. **Control plane** = one-shot config builders, error formatters, parser glue (lower bar).
 
@@ -400,6 +478,7 @@ When acting on a requested planner decision, drain the latest planner answer fir
 
 Write `plans/<task>/final-report.md` with:
 - summary (waves run, convergence status, budget spent, overrides)
+- **What the reviewer tested / verified**: exact commands, engines/versions, adversarial harnesses or replays run, artifacts audited, and what was inspected statically only (also include a concise "What I tested / verified" summary in any drafted or posted PR review comment)
 - per-wave table (new findings + advance signal)
 - resolution matrix (status of non-rejected findings)
 - sections: `Blockers`, `Important`, `Suggestions`, `Rejected/False Positives`, `Methodology`

@@ -88,6 +88,8 @@ class LayoutsMixin(Plottable):
                     **kwargs):
         """
             Improved tree layout based on the Sugiyama algorithm.
+            With nonempty edges, all nodes must belong to a single connected component.
+
             * rotate: rotates the layout by the given angle (in degrees)
         """
         g: Plottable = self
@@ -119,17 +121,27 @@ class LayoutsMixin(Plottable):
         if level_col is None:
             level_col = 'level'
         g2 = g.materialize_nodes()
-        # check cycles
-        if not allow_cycles:
-            if SugiyamaLayout.has_cycles(g._edges, source_column = g2._source, target_column = g2._destination):
-                raise ValueError
+        if not isinstance(g2._edges, pd.DataFrame):
+            raise TypeError
+        graph = SugiyamaLayout.graph_from_pandas(g2._edges, g2._source, g2._destination)
+        if not graph.connected():
+            raise ValueError("tree_layout() requires a single connected component")
+        if not allow_cycles and SugiyamaLayout.has_cycles(graph):
+            raise ValueError
 
-        triples = SugiyamaLayout.arrange(g2._edges, topological_coordinates = True, source_column = g2._source, target_column = g2._destination, include_levels = True, root = root)
+        triples = SugiyamaLayout.arrange(graph, topological_coordinates=True, include_levels=True, root=root)
+        # Isolated nodes in an explicit node table have no entry in the edge-based layout.
+        node_ids = g2._nodes[g2._node]
+        try:
+            levels = [triples[node_id][2] for node_id in node_ids]
+        except KeyError as exc:
+            raise ValueError("tree_layout() requires a single connected component without isolated nodes") from exc
+
         # One assign, one copy: writing through g2._nodes mutates the CALLER's
         # bound frame (materialize_nodes returns self when nodes exist).
         g2 = g2.nodes(g2._nodes.assign(**{
-            level_col: [triples[id][2] for id in g2._nodes[g2._node]],
-            y_col: [triples[id][1] * height for id in g2._nodes[g2._node]],
+            level_col: levels,
+            y_col: [triples[node_id][1] * height for node_id in node_ids],
         }))
         
         if (g2._nodes is None) or (len(g2._nodes) == 0):

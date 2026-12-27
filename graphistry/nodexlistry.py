@@ -1,5 +1,9 @@
 import pandas as pd
 
+from .util import setup_logger
+
+logger = setup_logger(__name__)
+
 class NodeXLGraphistryBase(object):
 
     source_to_mappings = None
@@ -9,7 +13,7 @@ class NodeXLGraphistryBase(object):
     def __init__(self, schema = {}, graphistry_binder = None, engine=None, verbose=None):
 
         if not (engine is None):
-            print('WARNING: Engine currently ignored, please contact if critical')
+            logger.warning('WARNING: Engine currently ignored, please contact if critical')
 
         default_bindings = {
             'edges_df_transformer': NodeXLGraphistryBase.edges_df_transformer_default,
@@ -160,7 +164,7 @@ class NodeXLGraphistry(NodeXLGraphistryBase):
     def __init__(self, graphistry_binder=None, engine=None, verbose=None):
 
         if not (engine is None):
-            print('WARNING: Engine currently ignored, please contact if critical')
+            logger.warning('WARNING: Engine currently ignored, please contact if critical')
 
         super().__init__(
             {

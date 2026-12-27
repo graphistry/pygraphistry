@@ -522,6 +522,39 @@ class TestGFQL:
         result = g.gfql(query, engine="cudf")
         assert result._nodes.to_pandas().to_dict(orient="records") == [{"result": expected}]
 
+    def test_cudf_structural_map_equality_survives_prior_pattern_query(self):
+        cudf = pytest.importorskip("cudf")
+        nodes = cudf.from_pandas(pd.DataFrame({"id": ["a", "b", "c", "d"]}))
+        edges = cudf.from_pandas(pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "c", "c"]}))
+        first = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        first.gfql("MATCH (n) WHERE (n)-->() RETURN n.id AS id")
+
+        second = _mk_cudf_graph(ids=["a"], types=["person"], src=[], dst=[])
+        result = second.gfql("RETURN {k: null} = {k: null} AS result", engine="cudf")
+        assert result._nodes.to_pandas().to_dict(orient="records") == [{"result": None}]
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("RETURN {k: null} AS m", [{"m": {"k": None}}]),
+            ("RETURN {k: 1} AS m", [{"m": {"k": 1}}]),
+            ("RETURN [{k: null}] AS xs", [{"xs": [{"k": None}]}]),
+            ("MATCH (n) RETURN {id: n.id} AS m", [{"m": {"id": "x"}}]),
+            ("RETURN {k: null} = {k: 1} AS r", [{"r": None}]),
+            ("RETURN [1, null] = [1, null] AS r", [{"r": None}]),
+        ],
+    )
+    def test_cudf_nested_literals_after_pattern_query(self, query, expected):
+        cudf = pytest.importorskip("cudf")
+        nodes = cudf.from_pandas(pd.DataFrame({"id": ["a", "b", "c", "d"]}))
+        edges = cudf.from_pandas(pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "c", "c"]}))
+        first = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        first.gfql("MATCH (n) WHERE (n)-->() RETURN n.id AS id")
+
+        second = _mk_cudf_graph(ids=["x"], types=["person"], src=[], dst=[])
+        result = second.gfql(query, engine="cudf")
+        assert result._nodes.to_pandas().to_dict(orient="records") == expected
+
     @pytest.mark.parametrize(("query", "expected"), _STRUCTURAL_EQUALITY_CASES)
     def test_gfql_structural_equality_query_parity_pandas_vs_cudf(self, query, expected):
         g_pd = _mk_graph(ids=["a"], types=["person"], src=[], dst=[])

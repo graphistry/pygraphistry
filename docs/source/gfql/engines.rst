@@ -95,6 +95,19 @@ The four engines
      - explicit, or selected by ``auto`` for cuDF input
      - Polars plans execute through ``cudf_polars``; some query paths use CPU operations.
 
+Result order without ``ORDER BY``
+---------------------------------
+
+For in-memory queries, GFQL returns rows in the same order on repeated runs with the
+same engine, data, and installed engine versions, including ``pandas``, ``polars``,
+``polars-gpu``, and ``cudf``. This is a repeatability guarantee; GFQL does not promise
+which sequence a query without ``ORDER BY`` will use. A library upgrade can change it.
+
+Different engines can return rows in different orders. Use a total ``ORDER BY`` when
+the sequence must match across engines or be chosen explicitly. Out-of-core and
+streaming execution are outside this guarantee; their row-order behavior is still to
+be determined.
+
 Polars combines operations into lazy plans and uses direct row selection for some
 indexed queries. A query can execute several plans. With ``polars-gpu``, plans submitted
 to the GPU must be supported by ``cudf_polars`` or raise an error. CPU operations can
@@ -147,6 +160,48 @@ Three rules cover most decisions:
 - **Check which operations use the GPU.** The ``polars-gpu`` setting selects GPU
   execution for submitted lazy plans. It does not guarantee that every query uses the
   GPU. Unsupported GPU plans raise an error.
+
+CPU Polars collect engine
+-------------------------
+
+GFQL chooses the CPU collect engine from the collect site, the installed Polars version,
+and, at the finished-row site, the resident edge-row count and the shape of the following
+aggregation. Traversal sites and the finished-row site use the in-memory engine on Polars 2.0
+and later. On Polars 2.2 and later, a finished-row collect for a grouped count uses the
+streaming engine once the resident edge graph reaches 3,000,000 rows below 24 Polars
+threads, or 1,000,000 rows at 24 or more; projections, keyless and distinct aggregates stay
+in-memory. Earlier versions, including versions whose string cannot be parsed, use Polars'
+default engine. Call ``set_cpu_row_finish_streaming_min_edge_rows("group-count", 100_000)``
+to override the edge-row threshold; pass ``None`` to restore the table. The policy records its
+verified versions and should be
+remeasured when Polars adds a minor release. These site policies apply to resident graph
+queries. If an edge frame is still lazy when the finished-row rule is evaluated, that collect
+stays in-memory because no row count is known without collecting it; the chain path may
+materialize lazy graph frames at the traversal site before that decision.
+
+On the same engine, the first hop of a binding query is cut to the seed ids before the join when
+the filtered first node keeps at most a tenth of the nodes and the edge table has at least
+1,000,000 rows (10,000,000 when another filter already applies to that edge).
+
+These size thresholds are experimental: they were measured on an 8-vCPU host and a 24-thread
+host with Polars 2.2, and the tables and setters that hold them may change.
+
+When a process goes from a streaming finish back to an in-memory query, that first in-memory
+query can pay a few tens of milliseconds while Polars' allocator takes back pages it had
+released. This happens at each such switch, not once per process, so a client that alternates
+large grouped counts with small queries pays it repeatedly. An application that owns its process
+can keep the pages by setting ``_RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:-1`` before
+``polars`` is first imported; freed memory is then never returned to the operating system. GFQL
+does not set this.
+
+Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
+through a per-query out-of-core collect scope. This scope does not imply bounded support for
+``chain()`` or Cypher queries.
+
+For CPU runs with a tighter memory budget, set ``GFQL_POLARS_CPU_STREAMING=1`` or call
+``set_cpu_streaming(True)`` before the query. Streaming and in-memory return the same rows, but
+row order without an explicit ``ORDER BY`` can differ by engine. This CPU setting does not
+change ``polars-gpu`` execution.
 
 .. _gfql-vs-external-tools:
 
@@ -296,10 +351,12 @@ or from Python at runtime; a Python setting overrides the environment:
 .. code-block:: python
 
    from graphistry.compute.gfql.lazy import (
-       set_cpu_streaming, set_gpu_executor, GPU_EXECUTORS,
+       set_cpu_streaming, set_cpu_row_finish_streaming_min_edge_rows,
+       set_gpu_executor, GPU_EXECUTORS,
    )
 
    set_cpu_streaming(True)          # CPU streaming collect (pass None to reset to env/default)
+   set_cpu_row_finish_streaming_min_edge_rows("group-count", 100_000)  # grouped-count finished-row threshold
    set_gpu_executor('streaming')    # one of GPU_EXECUTORS == ('in-memory', 'streaming')
 
 Then call ``g.gfql(query, engine='polars')`` or ``engine='polars-gpu'`` as before.
@@ -334,6 +391,11 @@ Install
    # 'cudf' and 'polars-gpu' require the NVIDIA RAPIDS stack (GPU);
    # 'polars-gpu' additionally uses cudf_polars.
 
+For supported RAPIDS floors (``cudf``: RAPIDS 25.02+; ``polars-gpu``: RAPIDS 25.10+ / Polars 1.32+;
+**26.02+ recommended**) and tracked platform notes, see :ref:`rapids-version-support`.
+GPU operator coverage grows with your installed ``cudf-polars`` release; unsupported expressions
+raise ``GFQLUnsupportedError`` under strict ``engine='polars-gpu'``.
+
 Provenance
 ----------
 
@@ -350,3 +412,28 @@ See also
 - :ref:`gfql-adjacency-index` — queries that start from known nodes
 - :doc:`/api/gfql/index` — GFQL API reference
 - :doc:`remote` — run GFQL on a remote GPU
+
+CPU graph algorithms
+--------------------
+
+For CPU graph algorithm choices, see :doc:`../api/plugins/compute/cpu_backends`.
+
+Selecting a PageRank backend
+----------------------------
+
+The dataframe ``engine`` and the algorithm ``backend`` are separate choices.
+``compute_pagerank(backend='auto')`` uses cuGraph for ``cudf`` and
+``polars-gpu`` engines. CPU frames prefer GraphBLAS, then SciPy, NetworKit, and
+igraph, choosing the first installed library. Set ``backend`` explicitly when
+you want a particular solver.
+
+.. code-block:: python
+
+   g.compute_pagerank(engine='polars', backend='auto')
+   g.compute_pagerank(engine='cudf', backend='cugraph')
+
+Local Cypher uses the same selection options:
+
+.. code-block:: cypher
+
+   CALL graphistry.pagerank.write({backend: 'scipy', engine: 'polars'})

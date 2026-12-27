@@ -18,6 +18,8 @@ except (ImportError, ModuleNotFoundError):
     has_neo4j = False
 
 from graphistry.bolt_util import (
+    bolt_graph_to_edges_dataframe,
+    bolt_graph_to_nodes_dataframe,
     neo_df_to_pd_df,
     node_id_key,
     node_type_key,
@@ -256,6 +258,34 @@ def test_spatial_homogenous_na():
 
 
 @pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_leading_na():
+    # a null in the first row (e.g. an optional property) must not break flattening
+    df = pd.DataFrame({
+        "c": [None, neo4j.spatial.CartesianPoint([1, 2]), neo4j.spatial.CartesianPoint([3, 4])],
+    })
+    df2 = neo_df_to_pd_df(df)
+    assert df2["c"].tolist()[1:] == ["POINT(1.0 2.0)", "POINT(3.0 4.0)"]
+    assert df2["c_x"].tolist()[1:] == [1., 3.]
+    assert df2["c_y"].tolist()[1:] == [2., 4.]
+    assert pd.isna(df2["c"].iloc[0]) and pd.isna(df2["c_x"].iloc[0])
+    assert list(df2.columns) == ["c", "c_x", "c_y", "c_srid"]
+    assert df2["c_srid"].tolist()[1:] == [7203, 7203]
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_non_default_index():
+    # labels need not start at 0 (e.g. a filtered frame)
+    df = pd.DataFrame(
+        {"c": [neo4j.spatial.CartesianPoint([1, 2]), neo4j.spatial.CartesianPoint([3, 4])]},
+        index=[5, 6],
+    )
+    df2 = neo_df_to_pd_df(df)
+    assert df2["c"].tolist() == ["POINT(1.0 2.0)", "POINT(3.0 4.0)"]
+    assert df2["c_x"].tolist() == [1., 3.]
+    assert df2.index.tolist() == [5, 6]
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
 def test_spatial_heterogeneous():
     recs = {
         "p": [neo4j.spatial.Point([1, 2, 3, 4]), 1],
@@ -377,3 +407,77 @@ def test_stringify_spatial_unit():
     for result in results:
         assert result.startswith("POINT(") and result.endswith(")")
         assert "," not in result  # No commas in coordinates
+
+
+class _Node(dict):
+    def __init__(self, element_id, labels, properties):
+        super().__init__(properties)
+        self.element_id = element_id
+        self.labels = labels
+
+
+class _Relationship(dict):
+    def __init__(self, element_id, start_node, end_node, properties):
+        super().__init__(properties)
+        self.element_id = element_id
+        self.type = 'KNOWS'
+        self.start_node = start_node
+        self.end_node = end_node
+
+
+class _Graph:
+    def __init__(self, nodes, relationships):
+        self.nodes = nodes
+        self.relationships = relationships
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_properties_named_type_do_not_clash_with_labels_and_relationship_type():
+    a = _Node('1', ['Person'], {'type': 'admin'})
+    b = _Node('2', ['Person'], {})
+    graph = _Graph([a, b], [_Relationship('r1', a, b, {'type': 'work'}), _Relationship('r2', b, a, {})])
+
+    nodes = bolt_graph_to_nodes_dataframe(graph)
+    edges = bolt_graph_to_edges_dataframe(graph)
+
+    assert nodes[node_type_key].tolist() == ['Person', 'Person']
+    assert nodes['type_property'].fillna('').tolist() == ['admin', '']
+    assert edges[relationship_type_key].tolist() == ['KNOWS', 'KNOWS']
+    assert edges['type_property'].fillna('').tolist() == ['work', '']
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_clashing_property_does_not_overwrite_an_existing_property():
+    a = _Node('1', ['Person'], {'type': 'admin', 'type_property': 'mine', node_id_key: 'x'})
+    graph = _Graph([a], [_Relationship('r1', a, a, {'type': 'work', start_node_id_key: 'y'})])
+
+    nodes = bolt_graph_to_nodes_dataframe(graph)
+    edges = bolt_graph_to_edges_dataframe(graph)
+
+    assert nodes[node_id_key].tolist() == ['1']
+    assert nodes['type_property'].tolist() == ['mine']
+    assert nodes['type_property_'].tolist() == ['admin']
+    assert nodes[f'{node_id_key}_property'].tolist() == ['x']
+    assert edges[start_node_id_key].tolist() == ['1']
+    assert edges[f'{start_node_id_key}_property'].tolist() == ['y']
+    assert edges['type_property'].tolist() == ['work']
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_neptune_results_without_element_id_keep_properties_named_type():
+    a = _Node('1', ['Person'], {'type': 'admin'})
+    b = _Node('2', ['Person'], {})
+    r = _Relationship('r1', a, b, {'type': 'work'})
+    for item in [a, b, r]:
+        item.id = item.element_id
+        del item.element_id
+    graph = _Graph([a, b], [r])
+
+    nodes = bolt_graph_to_nodes_dataframe(graph)
+    edges = bolt_graph_to_edges_dataframe(graph)
+
+    assert nodes[node_id_key].tolist() == ['1', '2']
+    assert nodes[node_type_key].tolist() == ['Person', 'Person']
+    assert nodes['type_property'].fillna('').tolist() == ['admin', '']
+    assert edges[[start_node_id_key, end_node_id_key]].values.tolist() == [['1', '2']]
+    assert edges[[relationship_type_key, 'type_property']].values.tolist() == [['KNOWS', 'work']]

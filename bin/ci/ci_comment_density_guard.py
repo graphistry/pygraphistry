@@ -62,6 +62,22 @@ import tokenize
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
+try:
+    from guard_diff import changed_lines, show_file, touched_paths
+except ModuleNotFoundError:
+    import importlib.util
+
+    _diff_spec = importlib.util.spec_from_file_location(
+        "guard_diff", os.path.join(os.path.dirname(__file__), "guard_diff.py")
+    )
+    if _diff_spec is None or _diff_spec.loader is None:
+        raise
+    _diff_module = importlib.util.module_from_spec(_diff_spec)
+    _diff_spec.loader.exec_module(_diff_module)
+    changed_lines = _diff_module.changed_lines
+    show_file = _diff_module.show_file
+    touched_paths = _diff_module.touched_paths
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCAN_ROOT = os.path.join(REPO_ROOT, "graphistry")
 DEFAULT_BASELINE = os.path.join(REPO_ROOT, "bin", "ci", "ci_comment_density_baseline.json")
@@ -141,6 +157,7 @@ class Finding:
     path: str
     line: int
     message: str
+    end_line: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -279,9 +296,9 @@ def analyze_file(path: str, relpath: str, checks: Sequence[str]) -> List[Finding
     skip = suppressed_lines(source)
     findings: List[Finding] = []
 
-    def emit(check: str, line: int, message: str, allow: Sequence[int] = ()) -> None:
+    def emit(check: str, line: int, message: str, allow: Sequence[int] = (), end_line: Optional[int] = None) -> None:
         if line not in skip and not any(other in skip for other in allow):
-            findings.append(Finding(check, relpath, line, message))
+            findings.append(Finding(check, relpath, line, message, end_line or line))
 
     if "comment-block" in checks:
         header_line = first_statement_line(tree)
@@ -298,7 +315,7 @@ def analyze_file(path: str, relpath: str, checks: Sequence[str]) -> List[Finding
                 "%d-line %scomment run (through line %d); a comment earns its place only as "
                 "ONE line stating a constraint the code and tests cannot express -- extract a "
                 "helper whose NAME states the rule, or write the test"
-                % (len(run), "`#:` " if sphinx else "", end),
+                % (len(run), "`#:` " if sphinx else "", end), end,
             ))
 
     for comment in comments:
@@ -403,6 +420,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="print every current finding for CHECK")
     parser.add_argument("--strict", action="store_true",
                         help="also fail when the baseline is looser than reality")
+    parser.add_argument(
+        "--diff", metavar="BASE",
+        help="fail on findings intersecting added/modified lines since BASE",
+    )
+    parser.add_argument(
+        "--strict-touched", metavar="BASE",
+        help="require lowered counts in touched files to be recorded in this PR baseline",
+    )
     args = parser.parse_args(argv)
 
     counts, by_check = collect(SCAN_ROOT)
@@ -432,6 +457,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     baseline = load_baseline(args.baseline)
+    diff_failures: List[str] = []
+    if args.diff:
+        changed = changed_lines(REPO_ROOT, args.diff)
+        if changed is None:
+            print("Comment-encoding diff guard skipped: base %r is unavailable." % args.diff)
+        else:
+            for check in CHECKS:
+                for finding in by_check[check]:
+                    lines = changed.get(finding.path, set())
+                    end_line = finding.end_line or finding.line
+                    if any(line in lines for line in range(finding.line, end_line + 1)):
+                        diff_failures.append("%s:%d: %s" % (finding.path, finding.line, finding.message))
+    touched_failures: List[str] = []
+    if args.strict_touched:
+        paths = touched_paths(REPO_ROOT, args.strict_touched)
+        baseline_relpath = os.path.relpath(args.baseline, REPO_ROOT).replace(os.sep, "/")
+        raw = show_file(REPO_ROOT, args.strict_touched, baseline_relpath)
+        if paths is None or raw is None:
+            print("Comment-encoding strict-touched skipped: base %r or its baseline is unavailable." % args.strict_touched)
+        else:
+            try:
+                base_checks = json.loads(raw).get("checks", {})
+            except (TypeError, ValueError):
+                base_checks = {}
+            for check in CHECKS:
+                base_files = base_checks.get(check, {})
+                for path in sorted(paths):
+                    now = counts[check].get(path, 0)
+                    before = base_files.get(path, 0)
+                    recorded = baseline[check].get(path, 0)
+                    if now < before and recorded != now:
+                        touched_failures.append(
+                            "%s: %s fell from %d to %d, but this PR baseline records %d; "
+                            "run ./bin/ci/ci_comment_density_guard.py --update-baseline and commit the regenerated baseline"
+                            % (check, path, before, now, recorded)
+                        )
     regressions: List[str] = []
     slack: List[str] = []
     for check in CHECKS:
@@ -450,6 +511,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             elif now < cap:
                 slack.append("%s: %s now %d (baseline %d)" % (check, path, now, cap))
 
+    if diff_failures:
+        print("Comment-encoding diff guard FAILED - findings intersect added/modified lines:\n")
+        for line in diff_failures:
+            print("  " + line)
+    if touched_failures:
+        print("Comment-encoding strict-touched guard FAILED:\n")
+        for line in touched_failures:
+            print("  " + line)
+    if diff_failures or touched_failures:
+        if regressions:
+            print("Baseline ratchet failures also detected:")
+            for line in regressions:
+                print("  " + line)
+        return 1
     if regressions:
         print("Comment-encoding guard FAILED - findings above the committed baseline:\n")
         for line in regressions:

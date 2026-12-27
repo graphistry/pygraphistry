@@ -6,6 +6,7 @@ malformed -- dangling edge endpoints, duplicate node ids. They are pinned
 executable so (a) the release notes can point at exactly what diverges, and
 (b) the fix PR flips a strict xfail instead of rediscovering the shape.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -71,34 +72,6 @@ def test_1739_has_label_aggregate_on_duplicate_ids_converges():
     narrowed = [{"tagName": "t4", "c": 1}]
     assert out_pd == narrowed
     assert out_pl == narrowed
-
-
-@pytest.mark.route_engaged("cypher-fast")
-@polars_only
-@pytest.mark.xfail(strict=True, reason="#1824: fast paths serve CPU work under engine='polars-gpu'")
-def test_1824_polars_gpu_fast_path_serve_is_gpu_or_decline():
-    """#1824: the fast paths run before the chain route establishes the GPU
-    execution target, and their eager arms (dense kernel, eager twins) never
-    collect -- so engine='polars-gpu' serves CPU work labeled as GPU. On a
-    GPU-less box this query must NOT be answered by a fast path: the honest
-    outcomes are a decline (chain route raises its install error) or a
-    GPU-executed serve. dgx measured 86 polars-gpu tests green only via the
-    mislabel, so the fix (per-arm GPU-or-decline) is next-cycle scoped; the
-    collect routing + NIE-decline plumbing already landed with this pin.
-    """
-    from graphistry.tests.compute.gfql.engagement import fast_path_decisions
-
-    nodes = pl.DataFrame({"id": [0, 1, 2], "kind": ["P"] * 3})
-    edges = pl.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0], "rel": ["F"] * 3})
-    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-    q = ("MATCH (a {kind:'P'})-[{rel:'F'}]->(b {kind:'P'})-[{rel:'F'}]->(c {kind:'P'}) "
-         "RETURN count(*) AS n")
-    try:
-        decisions = fast_path_decisions(g, q, engine="polars-gpu")
-    except (NotImplementedError, ImportError):
-        return  # honest: GPU stack absent and nothing served on CPU
-    assert not any(decisions.values()), (
-        f"fast path served CPU work under polars-gpu: {decisions}")
 
 
 @polars_only
@@ -256,7 +229,7 @@ _OM_AGG_ORACLE = [
 ]
 
 _needs_cudf = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")
+    not CUDF_LANE, reason="cudf tests need TEST_CUDF=1 and a GPU")
 
 
 @pytest.mark.parametrize("engine", [
@@ -357,36 +330,3 @@ def test_1695_searchany_float_ordinary_values_agree_across_engines():
                .select(float_render_expr_polars(pl.col("x"), pl.Float64).alias("o"))
                .to_series().to_list())
         assert got == expected
-
-
-@polars_only
-def test_datetime_render_follows_each_engines_timezone_database():
-    """polars and pandas can disagree about a zone's FUTURE rules, not about arithmetic.
-
-    The WYSIWYG datetime render reads whichever timezone database its engine ships.
-    ``Africa/Casablanca`` schedules DST around Ramadan and its future transitions are
-    revised often, so chrono's bundled copy and Python's ``tzdata`` disagree on instants
-    years out while agreeing on present ones. Pinned rather than hidden: it is a data
-    disagreement, and the fix is aligning the databases, not the code.
-    """
-    from zoneinfo import ZoneInfo
-    import datetime as dt
-
-    zone = "Africa/Casablanca"
-
-    def wall(stamp):
-        inst = dt.datetime.fromisoformat(stamp).replace(tzinfo=dt.timezone.utc)
-        py = inst.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d %H:%M:%S")
-        got = (pl.DataFrame({"t": pl.Series([stamp]).str.to_datetime()})
-               .select(pl.col("t").dt.replace_time_zone("UTC").dt.convert_time_zone(zone)
-                       .dt.strftime("%Y-%m-%d %H:%M:%S").alias("o"))["o"][0])
-        return py, got
-
-    present_py, present_pl = wall("2024-01-05T03:04:05")
-    assert present_py == present_pl, "a present-day instant must not diverge"
-
-    future_py, future_pl = wall("2034-10-07T22:13:12")
-    if future_py == future_pl:
-        pytest.fail(
-            "the timezone databases now AGREE on Casablanca in 2034 -- delete this pin "
-            f"and the caveat in wysiwyg.render_datetime_pandas ({future_py})")

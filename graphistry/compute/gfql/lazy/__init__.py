@@ -16,9 +16,21 @@ collect loses on GPU (repeated H2D) — so backends accumulate a plan and call
 from __future__ import annotations
 
 import contextvars
+import logging
+import re
+import threading
+from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Optional
+from types import TracebackType
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Set, Tuple, Type, Union
 from typing_extensions import Literal
+
+from graphistry.compute.gfql.polars_compat import named_collect_engines_supported_here
+from graphistry.compute.gfql.cache_registry import (
+    register_exempt as _register_exempt,
+    register_process_singleton as _register_process_singleton,
+)
 
 if TYPE_CHECKING:
     import polars as pl
@@ -29,6 +41,11 @@ class ExecutionTarget(Enum):
     GPU = "gpu"  # polars GPU backend (cudf_polars)
 
 
+class CollectProfile(Enum):
+    RESIDENT = "resident"
+    OUT_OF_CORE = "out-of-core"
+
+
 _TARGET: "contextvars.ContextVar[ExecutionTarget]" = contextvars.ContextVar(
     "gfql_lazy_target", default=ExecutionTarget.CPU
 )
@@ -36,6 +53,36 @@ _TARGET: "contextvars.ContextVar[ExecutionTarget]" = contextvars.ContextVar(
 
 def active_target() -> ExecutionTarget:
     return _TARGET.get()
+
+
+_COLLECT_PROFILE: "contextvars.ContextVar[CollectProfile]" = contextvars.ContextVar(
+    "gfql_collect_profile", default=CollectProfile.RESIDENT
+)
+
+
+def collect_profile() -> CollectProfile:
+    return _COLLECT_PROFILE.get()
+
+
+class collect_profile_mode:
+    """Context manager selecting a collect profile for an enclosed GFQL query."""
+
+    def __init__(self, profile: CollectProfile) -> None:
+        self._profile = profile
+        self._token: Optional[contextvars.Token] = None
+
+    def __enter__(self) -> "collect_profile_mode":
+        self._token = _COLLECT_PROFILE.set(self._profile)
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_value: Optional[BaseException],
+        traceback: Optional[TracebackType],
+    ) -> None:
+        if self._token is not None:
+            _COLLECT_PROFILE.reset(self._token)
 
 
 class target_mode:
@@ -64,10 +111,121 @@ import os as _os
 # a concurrent set_cpu_streaming() affects all in-flight GFQL queries in the process.
 _cpu_streaming_override: Optional[bool] = None
 _gpu_executor_override: "Optional[GpuExecutor]" = None
+_row_finish_streaming_min_edge_rows_override: Dict[RowFinishShape, int] = {}
+_register_exempt(
+    "_row_finish_streaming_min_edge_rows_override",
+    "A user setting, not a memo: clearing caches must not undo it.",
+)
 
 #: Valid cudf-polars GPU collect executors (public; see :func:`set_gpu_executor`).
 GPU_EXECUTORS = ("in-memory", "streaming")
 GpuExecutor = Literal["in-memory", "streaming"]
+CpuCollectEngine = Literal["in-memory", "streaming"]
+PolarsCollectEngine = Literal["auto", "in-memory", "streaming", "gpu"]
+RowFinishShape = Literal[
+    "projection",
+    "group-count",
+    "group-count-distinct",
+    "keyless",
+    "other",
+]
+RowFinishThreadBand = Literal["low", "high"]
+
+
+class CpuCollectSite(Enum):
+    """Kinds of CPU collect sites; kinds absent from the policy use Polars' default."""
+
+    DEFAULT = "default"
+    CHAIN = "chain"
+    VARIABLE_LENGTH = "variable-length"
+    ROW_FINISH = "row-finish"
+
+
+@dataclass(frozen=True)
+class CpuCollectSitePolicy:
+    profile: CollectProfile
+    site: CpuCollectSite
+    min_version: Tuple[int, int]
+    max_version: Optional[Tuple[int, int]]
+    engine: CpuCollectEngine
+    verified_versions: Tuple[str, ...]
+    issue_ref: str
+
+
+# guard-ok: comment-block -- per-site measurements and version provenance are policy inputs.
+# Measured at 1.44.2 (1.x: no material engine effect) and 2.0.0 (2.0.0: selected sites win); 1.29.0 lane-tested only.
+# CHAIN covers q5-q7, q9-20k, q10; VARIABLE_LENGTH covers the measured variable-length cases;
+# ROW_FINISH covers measured one-hop cases and varlen 1m. Degrees, hop, and Cartesian stay default.
+# These are workarounds for measured 2.0.0 behavior; remeasure each new Polars minor and add an
+# upper bound only after evidence says a later release no longer benefits.
+CPU_COLLECT_SITE_POLICIES: Tuple[CpuCollectSitePolicy, ...] = (
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.CHAIN, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.VARIABLE_LENGTH, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.ROW_FINISH, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+)
+
+_ROW_FINISH_SHAPE_PROJECTION: RowFinishShape = "projection"
+_ROW_FINISH_SHAPE_GROUP_COUNT: RowFinishShape = "group-count"
+_ROW_FINISH_SHAPE_GROUP_COUNT_DISTINCT: RowFinishShape = "group-count-distinct"
+_ROW_FINISH_SHAPE_KEYLESS: RowFinishShape = "keyless"
+_ROW_FINISH_SHAPE_OTHER: RowFinishShape = "other"
+_ROW_FINISH_STREAMING_SHAPES: FrozenSet[RowFinishShape] = frozenset({_ROW_FINISH_SHAPE_GROUP_COUNT})
+_ROW_FINISH_THREAD_BAND_HIGH_MIN: int = 24
+# Smallest resident edge table at which a streaming finish pays, per thread band and result shape.
+CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS: Dict[Tuple[RowFinishThreadBand, RowFinishShape], int] = {
+    ("low", _ROW_FINISH_SHAPE_GROUP_COUNT): 3_000_000,
+    ("high", _ROW_FINISH_SHAPE_GROUP_COUNT): 1_000_000,
+}
+
+
+def _polars_thread_pool_size() -> int:
+    """Polars' CPU thread-pool size for the ROW_FINISH thread band (read once per decision)."""
+    import polars as pl
+    return int(pl.thread_pool_size())
+
+
+def cpu_row_finish_thread_band(threads: int) -> RowFinishThreadBand:
+    """Thread band for the ROW_FINISH threshold table: 24 or more threads is the high band."""
+    return "high" if threads >= _ROW_FINISH_THREAD_BAND_HIGH_MIN else "low"
+
+
+def cpu_row_finish_streaming_min_edge_rows(
+    shape: RowFinishShape, threads: Optional[int] = None
+) -> int:
+    """Resident edge-row threshold for one ROW_FINISH streaming shape and thread band."""
+    if shape not in _ROW_FINISH_STREAMING_SHAPES:
+        raise ValueError(
+            "row-finish streaming edge-row threshold is defined only for streaming shapes "
+            f"{sorted(_ROW_FINISH_STREAMING_SHAPES)}, got {shape!r}"
+        )
+    override = _row_finish_streaming_min_edge_rows_override.get(shape)
+    if override is not None:
+        return override
+    band = cpu_row_finish_thread_band(_polars_thread_pool_size() if threads is None else threads)
+    return CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS[(band, shape)]
+
+
+def set_cpu_row_finish_streaming_min_edge_rows(
+    shape: RowFinishShape, value: Optional[int]
+) -> None:
+    """Override one streaming shape's ROW_FINISH edge-row threshold; ``None`` restores the table."""
+    if shape not in _ROW_FINISH_STREAMING_SHAPES:
+        raise ValueError(
+            "row-finish streaming edge-row threshold is defined only for streaming shapes "
+            f"{sorted(_ROW_FINISH_STREAMING_SHAPES)}, got {shape!r}"
+        )
+    if value is None:
+        _row_finish_streaming_min_edge_rows_override.pop(shape, None)
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("row-finish streaming edge-row threshold must be a non-negative int or None")
+    _row_finish_streaming_min_edge_rows_override[shape] = value
 
 
 def cpu_streaming() -> bool:
@@ -87,6 +245,134 @@ def set_cpu_streaming(value: Optional[bool]) -> None:
     """Enable/disable the CPU streaming-collect from Python. ``None`` resets to env/default."""
     global _cpu_streaming_override
     _cpu_streaming_override = None if value is None else bool(value)
+
+
+@lru_cache(maxsize=1)
+def _polars_major_minor() -> Optional[Tuple[int, int]]:
+    import polars as pl
+    match = re.match(r"^(\d+)\.(\d+)", pl.__version__)
+    return (int(match.group(1)), int(match.group(2))) if match is not None else None
+
+
+_register_process_singleton(
+    _polars_major_minor,
+    "Installed Polars version is fixed for the process; resolving it once is correct.",
+)
+
+
+def _policy_engine(
+    site: CpuCollectSite, profile: CollectProfile = CollectProfile.RESIDENT,
+) -> Optional[CpuCollectEngine]:
+    version = _polars_major_minor()
+    if version is None:
+        return None
+    for policy in CPU_COLLECT_SITE_POLICIES:
+        if policy.profile != profile or policy.site != site or version < policy.min_version:
+            continue
+        if policy.max_version is None or version < policy.max_version:
+            return policy.engine
+    return None
+
+
+def _cpu_collect_engine(
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> Optional[PolarsCollectEngine]:
+    return _cpu_collect_engine_impl(site, engine)
+
+
+def _row_finish_streams(
+    site: CpuCollectSite,
+    profile: CollectProfile,
+    known_rows: Optional[int],
+    shape_key: Optional[RowFinishShape],
+) -> bool:
+    """Whether ROW_FINISH selects streaming for the shape, thread band and resident row count."""
+    if site is not CpuCollectSite.ROW_FINISH or profile is not CollectProfile.RESIDENT:
+        return False
+    version = _polars_major_minor()
+    if version is None or version < (2, 2):
+        return False
+    if known_rows is None or shape_key not in _ROW_FINISH_STREAMING_SHAPES:
+        return False
+    return known_rows >= cpu_row_finish_streaming_min_edge_rows(shape_key)
+
+
+def _cpu_collect_engine_impl(
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+    *,
+    known_rows: Optional[int] = None,
+    shape_key: Optional[RowFinishShape] = None,
+) -> Optional[PolarsCollectEngine]:
+    """Resolve explicit engine, overrides, site policy, and the ROW_FINISH size/shape rule."""
+    if engine is not None:
+        return engine
+    profile = collect_profile()
+    if profile == CollectProfile.OUT_OF_CORE:
+        return _policy_engine(site, profile) or "streaming"
+    if cpu_streaming():
+        return "streaming"
+    if _row_finish_streams(site, profile, known_rows, shape_key):
+        return "streaming"
+    return _policy_engine(site, profile)
+
+
+_collect_logger = logging.getLogger(__name__)
+_collect_log_lock = threading.Lock()
+_logged_collect_choices: Set[Tuple[CollectProfile, CpuCollectSite, str]] = set()
+_register_exempt(
+    "_logged_collect_choices",
+    "Debug log deduplication must persist across cache clears to remain once per process.",
+)
+
+
+def _log_collect_choice(
+    site: CpuCollectSite,
+    engine: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]],
+    profile: Optional[CollectProfile] = None,
+) -> None:
+    version = _polars_major_minor()
+    version_label = "%d.%d" % version if version is not None else "unknown"
+    engine_label = "polars-default" if engine is None else (engine if isinstance(engine, str) else "gpu")
+    resolved_profile = collect_profile() if profile is None else profile
+    choice = (resolved_profile, site, engine_label)
+    with _collect_log_lock:
+        if choice in _logged_collect_choices:
+            return
+        _logged_collect_choices.add(choice)
+        _collect_logger.debug(
+            "GFQL Polars collect profile=%s site=%s version=%s engine=%s",
+            resolved_profile.value, site.value, version_label, engine_label,
+        )
+
+
+def _collect_engine(
+    target: ExecutionTarget,
+    site: CpuCollectSite,
+    engine: Optional[PolarsCollectEngine],
+    *,
+    known_rows: Optional[int] = None,
+    shape_key: Optional[RowFinishShape] = None,
+) -> Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]]:
+    """Resolve explicit engine, GPU target, CPU streaming override, site policy, then default.
+
+    CPU streaming and site policies affect CPU-target collects only; GPU keeps its existing
+    executor and fallback behavior.
+    """
+    if target == ExecutionTarget.CPU:
+        if known_rows is None or shape_key is None:
+            resolved = _cpu_collect_engine(site, engine)
+        else:
+            resolved = _cpu_collect_engine_impl(
+                site, engine, known_rows=known_rows, shape_key=shape_key
+            )
+    elif engine is not None:
+        resolved = engine
+    else:
+        resolved = _engine_for(target)
+    _log_collect_choice(site, resolved)
+    return resolved
 
 
 def gpu_executor() -> GpuExecutor:
@@ -175,17 +461,19 @@ def set_call_mode(value: Optional[str]) -> None:
 # validators/accessors; a types module is deferred until a 2nd lazy backend (duckdb)
 # needs to share ExecutionTarget (mirrors the lazy-restructure defer).
 __all__ = [
-    "ExecutionTarget", "active_target", "target_mode", "collect", "collect_all",
+    "ExecutionTarget", "active_target", "target_mode",
+    "CollectProfile", "collect_profile", "collect_profile_mode",
+    "collect", "collect_cpu", "collect_all",
     "GpuExecutor", "GPU_EXECUTORS", "gpu_executor", "set_gpu_executor",
     "CallMode", "CALL_MODES", "call_mode", "set_call_mode",
     "cpu_streaming", "set_cpu_streaming",
+    "RowFinishShape", "RowFinishThreadBand",
+    "CpuCollectSite", "CpuCollectSitePolicy", "CPU_COLLECT_SITE_POLICIES",
+    "CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS",
+    "cpu_row_finish_thread_band",
+    "cpu_row_finish_streaming_min_edge_rows", "set_cpu_row_finish_streaming_min_edge_rows",
     "polars_gpu_available",
 ]
-
-
-from functools import lru_cache
-
-from graphistry.compute.gfql.cache_registry import register_process_singleton as _register_process_singleton
 
 
 @lru_cache(maxsize=1)
@@ -267,9 +555,28 @@ def _gpu_raise(exc: Exception) -> "NotImplementedError":
     )
 
 
-def collect(lf: "pl.LazyFrame") -> "pl.DataFrame":
-    """Collect one polars LazyFrame on the active target (CPU/GPU)."""
-    eng = _engine_for(active_target())
+def _accepted_engine(
+    target: ExecutionTarget, engine: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]],
+) -> Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]]:
+    """``engine`` as this Polars release accepts it: names are dropped where they are not accepted."""
+    if not isinstance(engine, str) or named_collect_engines_supported_here():
+        return engine
+    return None if target == ExecutionTarget.CPU else _engine_for(target)
+
+
+def collect(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+    known_rows: Optional[int] = None,
+    shape_key: Optional[RowFinishShape] = None,
+) -> "pl.DataFrame":
+    """Collect on the active target using the centralized policy."""
+    target = active_target()
+    eng = _accepted_engine(target, _collect_engine(target, site, engine, known_rows=known_rows, shape_key=shape_key))
+    if target == ExecutionTarget.CPU:
+        return lf.collect(engine=eng) if eng is not None else lf.collect()
     if eng is not None:
         try:
             return lf.collect(engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
@@ -277,27 +584,61 @@ def collect(lf: "pl.LazyFrame") -> "pl.DataFrame":
             raise
         except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
             raise _gpu_raise(ex) from ex
-    return lf.collect(engine="streaming") if cpu_streaming() else lf.collect()
+    return lf.collect()
 
 
-def collect_all(lfs: "List[pl.LazyFrame]") -> "List[pl.DataFrame]":
-    """Collect several LazyFrames in ONE pass on the active target: common subplans (e.g. the
-    edge table) materialize/transfer once — the whole point of going lazy on GPU. Falls back to
-    per-frame collect if the installed polars lacks ``collect_all``."""
+def collect_active(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "pl.DataFrame":
+    """Collect with the active execution target's engine."""
+    return collect(lf, site=site, engine=engine)
+
+
+def collect_cpu(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "pl.DataFrame":
+    """Collect on CPU without consulting the active target or GPU engine.
+
+    Precedence: explicit engine > CPU streaming override > CPU site policy > Polars default.
+    Use for inputs that were CPU-collected directly before the shared target-aware helper.
+    """
+    eng = _cpu_collect_engine(site, engine)
+    _log_collect_choice(site, eng)
+    eng = _accepted_engine(ExecutionTarget.CPU, eng)
+    return lf.collect(engine=eng) if eng is not None else lf.collect()
+
+
+def collect_all(
+    lfs: "List[pl.LazyFrame]",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "List[pl.DataFrame]":
+    """Collect several LazyFrames in one CPU pass; GPU targets collect each frame separately
+    with the active GPU engine because cuDF-Polars ``collect_all`` does not accept that engine."""
     import polars as pl
-    eng = _engine_for(active_target())
-    if hasattr(pl, "collect_all"):
-        try:
-            if eng is not None:
-                return pl.collect_all(lfs, engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            return pl.collect_all(lfs, engine="streaming") if cpu_streaming() else pl.collect_all(lfs)
-        except TypeError:
-            # older signature without engine= — collect individually on target
-            pass
-        except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            raise
-        except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            if eng is not None:
-                raise _gpu_raise(ex) from ex
-            raise
-    return [collect(lf) for lf in lfs]
+    target = active_target()
+    eng = _accepted_engine(target, _collect_engine(target, site, engine))
+    if target == ExecutionTarget.GPU and eng is not None:
+        # Keep GPU engine per frame; collect_all is rejected on cuDF-Polars (#2523). # guard-ok: issue-rationale -- owner request
+        return [collect(lf, site=site, engine=engine) for lf in lfs]
+    try:
+        if eng is not None:
+            return pl.collect_all(lfs, engine=eng)
+        return pl.collect_all(lfs)
+    except TypeError:
+        # older signature without engine= — collect individually on target
+        pass
+    except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
+        raise
+    except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
+        if target == ExecutionTarget.GPU and eng is not None:
+            raise _gpu_raise(ex) from ex
+        raise
+    return [collect(lf, site=site, engine=engine) for lf in lfs]

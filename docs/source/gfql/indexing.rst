@@ -198,7 +198,10 @@ ordinary adjacency indexes and retain the same results. GFQL still applies the
 complete edge predicate after lookup.
 The ``typed:`` rows in ``show_indexes()`` report incremental CSR bytes; they
 share the ordinary adjacency's neighbor arrays. Build for the engine used by
-the query, and rebuild after binding a new edge frame or changing edges in place.
+the query. Binding a replacement edge frame invalidates prior sidecars
+automatically; after an in-place edit on the same bound frame, recover with
+``g = g.drop_index().gfql_index_all()`` and request the typed sidecars again
+if needed.
 
 Select node types or labels
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -401,15 +404,20 @@ When indexes go stale
 
 An index serves a graph only while that graph has the tables the index was built from:
 
-- If you bind new edges with ``.edges(...)``, the edge indexes become invalid. If you
-  bind new nodes with ``.nodes(...)``, the node indexes become invalid. GFQL ignores an
-  invalid index.
-- If you change a bound table in place, rebuild its indexes. GFQL may not detect
-  in-place edits.
+- Bound tables are treated as immutable. An ordinary ``gfql_index_all()`` builds the
+  standard indexes without content comparisons and preserves valid optional indexes
+  (such as typed adjacency sidecars).
+- If you bind a replacement edges frame with ``.edges(...)``, the edge indexes become
+  invalid (and likewise ``.nodes(...)`` invalidates node indexes). GFQL ignores an
+  invalid index, and calling ``gfql_index_all()`` rebuilds the standard indexes for the
+  new frame.
+- If you change a bound table in place, GFQL does not compare frame contents and may
+  reuse stale indexes. Recover explicitly with ``g = g.drop_index().gfql_index_all()``,
+  and request any optional typed indexes again (for example,
+  ``gfql_index_edges(..., type_column=..., type_values=...)``) if needed.
 - ``g.show_indexes()`` shows this in the ``valid`` column. The ``usable`` column also
   checks that the index was built for the engine the query will run on; when it is
   ``False``, ``reason`` says why. ``show_indexes(engine=...)`` checks a specific engine.
-- To rebuild, call ``gfql_index_all()`` again on the new graph.
 
 .. doc-test: skip
 

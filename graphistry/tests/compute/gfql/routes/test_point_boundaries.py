@@ -1,4 +1,5 @@
 """Broadcast a graph-theoretic bag oracle across point-row size boundaries."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -15,7 +16,7 @@ from graphistry.tests.compute.gfql.routes.switch import ROUTES, routes_off
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("aliases", [("a", "b"), ("seed_node", "target_node")])
 def test_point_joined_bag_matches_input_edge_oracle(engine, count, reverse, aliases):
-    if engine == "cudf" and os.environ.get("TEST_CUDF") != "1":
+    if engine == "cudf" and not CUDF_LANE:
         pytest.skip("cuDF lane runs with TEST_CUDF=1")
     # Repeated destinations are distinct paths, and a different edge type is excluded.
     targets = [1 + i % 3 for i in range(count)]
@@ -53,7 +54,7 @@ def test_point_joined_bag_matches_input_edge_oracle(engine, count, reverse, alia
 @pytest.mark.parametrize("hops", [1, 2])
 @pytest.mark.parametrize("property_index", [False, True])
 def test_joined_path_order_matches_input_positions(engine, reverse, reverse_nodes, reverse_edges, hops, property_index):
-    if engine == "cudf" and os.environ.get("TEST_CUDF") != "1":
+    if engine == "cudf" and not CUDF_LANE:
         pytest.skip("cuDF lane runs with TEST_CUDF=1")
     node_ids = [20, 10, 30, 40][::-1 if reverse_nodes else 1]
     edge_rows = [(10, 30, 0), (20, 30, 1), (10, 40, 2),

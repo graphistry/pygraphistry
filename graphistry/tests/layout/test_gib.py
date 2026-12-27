@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import logging, os, pandas as pd, pytest, warnings
 from contextlib import contextmanager
 from graphistry.compute import ComputeMixin
@@ -9,7 +10,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.DEBUG)
 
 
-test_cudf = "TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"
+test_cudf = CUDF_LANE
 
 
 # nodes 0-2: connected triangle; 3-4: connected pair; 5: singleton; 6-8: edgeless partition
@@ -103,7 +104,7 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any()
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf(self):
         import cudf
@@ -215,7 +216,7 @@ class Test_gib(NoAuthTestCase):
         assert len(g._nodes) == 6
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_circle_layout_with_partition_cudf(self):
         """Test circle_layout with partition_by parameter (cuDF) - tests the fixed code path for GPU"""
@@ -342,6 +343,40 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.x.isna().any()
         assert not g._nodes.y.isna().any()
 
+    def test_gib_keeps_the_users_type_column(self):
+        from graphistry.layout.gib.partitioned_layout import partitioned_layout
+        from graphistry.layout.gib.treemap import treemap
+
+        types = ["a", "a", "a", "b", "b", "c", "d", "d", "d"]
+        nodes = pd.DataFrame(MIXED_SIZES_NODES).assign(type=types)
+        g = LGFull().nodes(nodes, "id").edges(pd.DataFrame(MIXED_SIZES_EDGES), "s", "d")
+
+        for key in ["type", "partition"]:
+            bulk = g.group_in_a_box_layout(partition_key=key, layout_alg=grid_layout, engine="pandas")
+            offsets = treemap(g, x=0, y=0, w=None, h=None, partition_key=key, engine=Engine.PANDAS)
+            non_bulk = partitioned_layout(
+                g, partition_offsets=offsets, layout_alg=grid_layout, partition_key=key, bulk_mode=False, engine=Engine.PANDAS,
+            )
+            for out in [bulk, non_bulk]:
+                result = out._nodes.sort_values("id")
+                assert result["type"].tolist() == types
+                assert not result[["x", "y"]].isna().any().any()
+
+    def test_partitioned_layout_non_bulk_records_the_layout_as_type(self):
+        from graphistry.layout.gib.partitioned_layout import partitioned_layout
+        from graphistry.layout.gib.treemap import treemap
+
+        nodes = pd.DataFrame(MIXED_SIZES_NODES)
+        g = LGFull().nodes(nodes, "id").edges(pd.DataFrame(MIXED_SIZES_EDGES), "s", "d")
+        offsets = treemap(g, x=0, y=0, w=None, h=None, partition_key="partition", engine=Engine.PANDAS)
+        out = partitioned_layout(
+            g, partition_offsets=offsets, layout_alg=grid_layout, partition_key="partition", bulk_mode=False,
+            engine=Engine.PANDAS,
+        )
+        types = out._nodes.set_index("id")["type"]
+        assert types[0] == "custom"
+        assert types[5] == "singleton"
+
     def test_partitioned_layout_non_bulk_positions_edgeless_partitions_on_both_axes(self):
         from graphistry.layout.gib.partitioned_layout import partitioned_layout
         from graphistry.layout.gib.treemap import treemap
@@ -373,7 +408,7 @@ class Test_gib(NoAuthTestCase):
         assert not [m for m in messages if NA_FILL_MESSAGE in m], messages
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf_node_id_multiset_preserved_on_mixed_partition_sizes(self):
         import cudf
@@ -398,7 +433,7 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any()
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf_unpositioned_nodes_filled_instead_of_asserting(self):
         import cudf
@@ -421,7 +456,7 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any()
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf_with_partitions(self):
         """Test group_in_a_box_layout on GPU with multiple communities - tests full integration path"""

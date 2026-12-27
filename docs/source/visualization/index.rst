@@ -15,6 +15,7 @@ See also:
    10min
    uiguide
    maps
+   export-text
    layout/intro
    layout/catalog
    layout/settings

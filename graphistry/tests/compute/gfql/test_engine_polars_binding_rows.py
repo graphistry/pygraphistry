@@ -7,11 +7,16 @@ query must return an identical result table, polars-typed (no pandas bridge).
 Out-of-subset shapes must raise NotImplementedError, never silently diverge.
 See plans/gfql-1709-polars-binding-ops.
 """
+import datetime
+import math
+from typing import Any, List, Tuple
 import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.compute.ast import n, e_forward, rows, serialize_binding_ops
+from graphistry.tests.compute.gfql.polars_test_utils import skip_unless_collect_engine_names
+from graphistry.compute.ast import distinct, e_forward, limit, n, rows, select, serialize_binding_ops, skip
+from graphistry.tests.compute.gfql.routes.switch import ROUTES, routes_off
 
 pl = pytest.importorskip("polars")
 
@@ -783,3 +788,802 @@ def test_polars_unbounded_varlen_no_matching_edges_keeps_zero_hop_rows():
         ]),
     )
     assert one is not None and one._nodes.height == 0
+
+@pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
+def test_row_finish_collect_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    skip_unless_collect_engine_names()
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
+    seen = []
+    original = pl.LazyFrame.collect
+
+    def spy(self, *args, **kwargs):
+        seen.append(kwargs.get("engine", "<polars-default>"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", spy)
+    try:
+        lazy.set_cpu_streaming(streaming)
+        out = BASE.gfql("MATCH (a)-[e]->(b) RETURN a.id AS src, b.id AS dst", engine="polars")
+        assert len(out._nodes) > 0
+        assert expected in seen, seen
+        if streaming:
+            assert "in-memory" not in seen, seen
+    finally:
+        lazy.set_cpu_streaming(None)
+
+
+@pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
+def test_chain_collect_all_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    skip_unless_collect_engine_names()
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
+    seen = []
+    original = pl.collect_all
+
+    def spy(frames, *args, **kwargs):
+        seen.append(kwargs.get("engine", "<polars-default>"))
+        return original(frames, *args, **kwargs)
+
+    monkeypatch.setattr(pl, "collect_all", spy)
+    try:
+        lazy.set_cpu_streaming(streaming)
+        out = BASE.gfql("MATCH (a)-[*1..2]->(b) RETURN b.id AS id", engine="polars")
+        assert len(out._nodes) > 0
+        assert expected in seen, seen
+        if streaming:
+            assert set(seen) == {"streaming"}, seen
+    finally:
+        lazy.set_cpu_streaming(None)
+
+
+@pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
+def test_variable_length_collect_uses_typed_policy_site(monkeypatch, streaming, expected):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
+    seen = []
+    original = lazy._cpu_collect_engine
+
+    def spy(site=lazy.CpuCollectSite.DEFAULT, engine=None):
+        resolved = original(site, engine)
+        seen.append((site, resolved))
+        return resolved
+
+    monkeypatch.setattr(lazy, "_cpu_collect_engine", spy)
+    try:
+        lazy.set_cpu_streaming(streaming)
+        from graphistry.compute.ast import n as node
+        from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+
+        pandas_graph = _reply_chain_graph()
+        graph = graphistry.nodes(pl.from_pandas(pandas_graph._nodes), pandas_graph._node).edges(
+            pl.from_pandas(pandas_graph._edges), pandas_graph._source, pandas_graph._destination
+        )
+        bindings = binding_rows_polars(
+            graph,
+            serialize_binding_ops([
+                node(name="message"),
+                e_forward({"type": "REPLY_OF"}, min_hops=0, to_fixed_point=True),
+                node(name="ancestor"),
+            ]),
+        )
+        assert bindings is not None and len(bindings._nodes) > 0
+        variable_sites = [engine for site, engine in seen if site == lazy.CpuCollectSite.VARIABLE_LENGTH]
+        assert variable_sites and set(variable_sites) == {expected}, seen
+    finally:
+        lazy.set_cpu_streaming(None)
+
+
+def test_cartesian_row_binding_keeps_polars_default_engine(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy import set_cpu_streaming
+
+    seen = []
+    original = pl.LazyFrame.collect
+
+    def spy(self, *args, **kwargs):
+        seen.append(kwargs.get("engine", "<polars-default>"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", spy)
+    try:
+        set_cpu_streaming(False)
+        out = BASE.gfql("MATCH (a), (b), (c) RETURN a.id AS ai, b.id AS bi, c.id AS ci", engine="polars")
+        assert len(out._nodes) == len(NODES) ** 3
+        assert seen and set(seen) == {"<polars-default>"}, seen
+    finally:
+        set_cpu_streaming(None)
+
+
+PRED_NODES = pd.DataFrame({"id": [0, 1, 2, 3], "kind": ["a", "b", "c", "d"]})
+PRED_EDGES = pd.DataFrame({
+    "s": [0, 1, 1, 1, 1, 2],
+    "d": [1, 2, 2, 2, 2, 3],
+    "k": [10, 10, 11, 10, None, 10],
+    "date": [datetime.date(2020, 1, 1)] * 6,
+    "x": [-1, 0, 0, 5, 0, 1],
+})
+PRED_BASE = graphistry.nodes(PRED_NODES, "id").edges(PRED_EDGES, "s", "d")
+
+
+def _records(frame):
+    if "polars" in type(frame).__module__:
+        return frame.to_dicts()
+    return frame.to_dict(orient="records")
+
+
+@pytest.mark.parametrize("direction,arrow", [
+    ("forward", ("-", "->")),
+    ("reverse", ("<-", "-")),
+    ("undirected", ("-", "-")),
+])
+@pytest.mark.parametrize("graph_kind", ["eager", "lazy"])
+def test_relationship_predicate_join_pushdown_parity(direction, arrow, graph_kind):
+    graph = PRED_BASE
+    if graph_kind == "lazy":
+        graph = graphistry.nodes(pl.from_pandas(PRED_NODES), "id").edges(
+                pl.from_pandas(PRED_EDGES).lazy(), "s", "d")
+    left, right = arrow
+    query = (
+        f"MATCH (a){left}[r1]{right}(n){left}[r2]{right}(b) "
+        "WHERE (r1.k = r2.k) AND (r1.date = r2.date) AND (r1.x < r2.x) "
+        "WITH b.id AS bid, count(DISTINCT r1.k) AS cnt "
+        "RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
+
+
+def test_three_hop_relationship_keys_preserve_right_payload():
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(m)-[r3]->(b) "
+        "WHERE (r1.k = r2.k) AND (r2.k = r3.k) AND (r2.date = r3.date) "
+        "AND (r1.x < r2.x) AND (r2.x < r3.x) "
+        "WITH b.id AS bid, r2.k AS middle_key, count(DISTINCT r1.k) AS cnt "
+        "RETURN bid, middle_key, cnt ORDER BY bid, middle_key, cnt"
+    )
+    expected = PRED_BASE.gfql(query, engine="pandas")._nodes
+    actual = PRED_BASE.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
+    assert [row["middle_key"] for row in _records(actual)] == [10]
+
+
+def test_cross_edge_null_and_oracle_filter_parity():
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) "
+        "WHERE ((r1.k = r2.k) OR (r1.x < r2.x)) "
+        "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    expected = PRED_BASE.gfql(query, engine="pandas")._nodes
+    actual = PRED_BASE.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
+
+
+def test_cross_dtype_relationship_equality_uses_oracle_filter():
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([10, 10], dtype=pl.Int64),
+        "kf": pl.Series([10.0, 10.0], dtype=pl.Float64),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE (r1.k = r2.kf) "
+        "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt ORDER BY bid"
+    )
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
+
+
+def test_reversed_and_duplicate_relationship_keys_parity():
+    reversed_query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE (r2.k = r1.k) "
+        "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    duplicate_query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) "
+        "WHERE (r1.k = r2.k) AND (r1.k2 = r2.k) "
+        "WITH b.id AS bid, count(DISTINCT r1.k) AS cnt RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    nodes = pd.DataFrame({"id": [0, 1, 2], "kind": ["a", "b", "c"]})
+    edges = pd.DataFrame({
+        "s": [0, 1, 1, 1],
+        "d": [1, 2, 2, 2],
+        "k": [10, 10, 10, 11],
+        "k2": [7, 7, 8, 7],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    for query in (reversed_query, duplicate_query):
+        expected = graph.gfql(query, engine="pandas")._nodes
+        actual = graph.gfql(query, engine="polars")._nodes
+        assert _records(actual) == _records(expected)
+
+
+def test_node_edge_predicate_is_not_join_hint():
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+
+    for predicate in ("(a.id = r2.k)", "(a.id < r2.x)"):
+        query = (
+            f"MATCH (a)-[r1]->(n)-[r2]->(b) WHERE {predicate} "
+            "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt"
+        )
+        compiled = cypher_to_gfql(query)
+        rows_op = next(op for op in compiled.chain if isinstance(op, ASTCall) and op.function == "rows")
+        assert "edge_join_predicates" not in rows_op.params
+
+
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y",
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k RETURN r1.k AS x, r2.k AS y",
+])
+def test_cross_edge_join_preserves_right_float_sign(query):
+    pytest.importorskip("cudf_polars")
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([0.0, -0.0], dtype=pl.Float64),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    pushed = graph.gfql(query, engine="polars-gpu")._nodes
+    rows = pushed.to_dicts()
+    assert len(rows) == 1
+    assert math.copysign(1.0, rows[0]["x"]) == 1.0
+    assert math.copysign(1.0, rows[0]["y"]) == -1.0
+
+
+def _signed_zero_graph(dtype: type) -> Any:
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([0.0, -0.0], dtype=dtype),
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _float_signs(frame: Any) -> List[Tuple[float, float]]:
+    return [
+        (math.copysign(1.0, row["x"]), math.copysign(1.0, row["y"]))
+        for row in frame.to_dicts()
+    ]
+
+
+def _spy_polars_joins_and_binding_state(monkeypatch: Any) -> Tuple[List[Tuple[Any, Any]], List[List[str]]]:
+    """Record every polars join's key lists and each binding frame's columns at finish."""
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    joins: List[Tuple[Any, Any]] = []
+    states: List[List[str]] = []
+    original_lazy_join = pl.LazyFrame.join
+    original_frame_join = pl.DataFrame.join
+    original_finisher = row_pipeline._finish_binding_rows_polars
+
+    def capture_lazy_join(self, *args, **kwargs):
+        result = original_lazy_join(self, *args, **kwargs)
+        joins.append((kwargs.get("left_on"), kwargs.get("right_on")))
+        return result
+
+    def capture_frame_join(self, *args, **kwargs):
+        result = original_frame_join(self, *args, **kwargs)
+        joins.append((kwargs.get("left_on"), kwargs.get("right_on")))
+        return result
+
+    def capture_finisher(*args, **kwargs):
+        states.append(list(args[2].collect_schema().names()))
+        return original_finisher(*args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "join", capture_lazy_join)
+    monkeypatch.setattr(pl.DataFrame, "join", capture_frame_join)
+    monkeypatch.setattr(row_pipeline, "_finish_binding_rows_polars", capture_finisher)
+    return joins, states
+
+
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y",
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k RETURN r1.k AS x, r2.k AS y",
+])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_cpu_edge_join_runtime_keys_and_rhs_sign(dtype, query, monkeypatch):
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+
+    graph = _signed_zero_graph(dtype)
+    compiled = cypher_to_gfql(query)
+    rows_op = next(
+        op for op in compiled.chain
+        if isinstance(op, object) and getattr(op, "function", None) == "rows"
+    )
+    hints = rows_op.params["edge_join_predicates"]
+    assert set(hints) == {"r1|r2"}
+    assert [spec["kind"] for spec in hints["r1|r2"]] == ["equi"]
+
+    joins, states = _spy_polars_joins_and_binding_state(monkeypatch)
+    result = graph.gfql(query, engine="polars")._nodes
+    assert result.columns == ["x", "y"]
+    assert _float_signs(result) == [(1.0, -1.0)]
+    composite_keys = [
+        (left, right)
+        for left, right in joins
+        if isinstance(left, list) and isinstance(right, list)
+        and any("r1.k" == str(value) for value in left + right)
+    ]
+    assert composite_keys == [
+        (["__current__", "r1.k"], ["__from__", "r2.k"]),
+    ], joins
+    assert states
+    assert not any("__gfql_rhs_key__" in name for state_names in states for name in state_names)
+
+
+def test_cpu_edge_join_disabled_route_has_separate_rhs_parity(monkeypatch):
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    graph = _signed_zero_graph(pl.Float64)
+    query = "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y"
+    with routes_off(["edge-where-pushdown"]):
+        disabled = cypher_to_gfql(query)
+    disabled_rows = next(
+        op for op in disabled.chain
+        if isinstance(op, object) and getattr(op, "function", None) == "rows"
+    )
+    assert "edge_join_predicates" not in disabled_rows.params
+    joins, states = _spy_polars_joins_and_binding_state(monkeypatch)
+    disabled_result = graph.gfql(disabled, engine="polars")._nodes
+    composite_keys = [
+        (left, right)
+        for left, right in joins
+        if isinstance(left, list) and isinstance(right, list)
+        and any("r1.k" == str(value) for value in left + right)
+    ]
+    assert composite_keys == [], joins
+    assert states
+    assert not any("__gfql_rhs_key__" in name for state_names in states for name in state_names)
+    assert disabled_result.columns == ["x", "y"]
+    assert _float_signs(disabled_result) == [(1.0, -1.0)]
+
+
+_BINDING_HEAD = ["a", "r1.eid", "r1.k", "r1.j", "r1.payload", "n", "__current__"]
+
+
+@pytest.mark.parametrize("stored_order", [["+0", "-0"], ["-0", "+0"]])
+@pytest.mark.parametrize("where, binding_tail", [
+    # Binding column order of the published f99ce485c: surviving columns keep
+    # their order, then the restored right-hand keys follow in predicate order.
+    ("r1.k = r2.k", ["r2.eid", "r2.j", "r2.payload", "r2.k", "b"]),
+    ("r2.k = r1.k", ["r2.eid", "r2.j", "r2.payload", "r2.k", "b"]),
+    ("r1.k = r2.k AND r1.j = r2.j", ["r2.eid", "r2.payload", "r2.k", "r2.j", "b"]),
+    ("r2.j = r1.j AND r2.k = r1.k", ["r2.eid", "r2.payload", "r2.j", "r2.k", "b"]),
+])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_cpu_edge_join_binding_schema_keeps_survivor_order_then_restored_keys(
+    stored_order, where, binding_tail, monkeypatch
+):
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    k1, k2 = (0.0, -0.0) if stored_order == ["+0", "-0"] else (-0.0, 0.0)
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
+        pl.DataFrame({
+            "s": [0, 1, 0, 1, 1],
+            "d": [1, 2, 1, 2, 2],
+            "eid": [10, 11, 12, 13, 14],
+            "k": pl.Series([k1, k2, k2, k1, k2], dtype=pl.Float64),
+            "j": pl.Series([1.0] * 5, dtype=pl.Float64),
+            "payload": ["a", "b", "c", "d", "e"],
+        }),
+        "s", "d", edge="eid",
+    )
+    query = (
+        f"MATCH (a)-[r1]->(n)-[r2]->(b) WHERE {where} "
+        "RETURN r1.eid AS eid1, r1.k AS k1, r2.eid AS eid2, r2.k AS k2, r2.payload AS payload"
+    )
+    with routes_off(["edge-where-pushdown"]):
+        disabled = cypher_to_gfql(query)
+    with monkeypatch.context() as scoped:
+        _, disabled_states = _spy_polars_joins_and_binding_state(scoped)
+        disabled_result = graph.gfql(disabled, engine="polars")._nodes
+    disabled_binding = ["a", "r1.eid", "r1.k", "r1.j", "r1.payload", "n", "__current__",
+                        "r2.eid", "r2.k", "r2.j", "r2.payload", "b"]
+    assert disabled_states == [disabled_binding]
+
+    with monkeypatch.context() as scoped:
+        _, states = _spy_polars_joins_and_binding_state(scoped)
+        pushed_result = graph.gfql(query, engine="polars")._nodes
+    assert states == [_BINDING_HEAD + binding_tail]
+    assert not any("__gfql_rhs_key__" in name for names in states for name in names)
+
+    def signed(frame: Any) -> List[Tuple[Any, ...]]:
+        return sorted(
+            (r["eid1"], r["eid2"], r["payload"], math.copysign(1.0, r["k1"]), math.copysign(1.0, r["k2"]))
+            for r in frame.to_dicts()
+        )
+
+    assert pushed_result.columns == disabled_result.columns
+    assert signed(pushed_result) == signed(disabled_result)
+    assert len(pushed_result) >= 4
+
+
+@pytest.mark.parametrize("stored_order", [
+    ["+0", "-0"],
+    ["-0", "+0"],
+])
+def test_cpu_edge_join_two_keys_preserve_prior_column_order_and_parallel_edges(stored_order):
+    k1, k2 = (0.0, -0.0) if stored_order == ["+0", "-0"] else (-0.0, 0.0)
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pl.DataFrame({
+        "s": [0, 1, 0, 1, 1, 1],
+        "d": [1, 2, 1, 2, 2, 2],
+        "eid": [10, 11, 12, 13, 14, 15],
+        "k": pl.Series([k1, k1, k2, k1, k2, k2], dtype=pl.Float64),
+        "j": pl.Series([1.0, 1.0, 1.0, 1.0, 1.0, 1.0], dtype=pl.Float64),
+        "payload": ["first", "first", "parallel", "parallel", "parallel", "parallel"],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) "
+        "WHERE r1.k = r2.k AND r1.j = r2.j "
+        "RETURN a.id AS a, r1.eid AS eid1, r1.k AS k1, r1.j AS j1, "
+        "n.id AS n, r2.eid AS eid2, r2.k AS k2, r2.j AS j2, b.id AS b, "
+        "r1.payload AS payload"
+    )
+    result = graph.gfql(query, engine="polars")._nodes
+    assert result.columns == [
+        "a", "eid1", "k1", "j1", "n", "eid2", "k2", "j2", "b", "payload",
+    ]
+    rows = result.to_dicts()
+    assert len(rows) == 8
+    assert {(row["eid1"], row["eid2"], row["payload"]) for row in rows} == {
+        (10, 11, "first"), (10, 13, "first"),
+        (10, 14, "first"), (10, 15, "first"),
+        (12, 11, "parallel"), (12, 13, "parallel"),
+        (12, 14, "parallel"), (12, 15, "parallel"),
+    }
+    for row in rows:
+        assert row["k1"] == row["k2"]
+        assert row["j1"] == row["j2"] == 1.0
+
+
+def test_cpu_edge_join_float_keys_respect_null_and_nan():
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([float("nan"), float("nan")], dtype=pl.Float64),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y"
+    assert graph.gfql(query, engine="polars")._nodes.height == 0
+
+    nullable_edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([None, 1.0], dtype=pl.Float64),
+    })
+    nullable_graph = graphistry.nodes(nodes, "id").edges(nullable_edges, "s", "d")
+    assert nullable_graph.gfql(query, engine="polars")._nodes.height == 0
+
+
+def test_signed_zero_oracles_distinguish_bit_patterns():
+    graph = _signed_zero_graph(pl.Float64)
+    query = "MATCH ()-[r]->() RETURN r.k AS k"
+    for engine in ("pandas", "polars"):
+        result = _to_pandas(graph.gfql(query, engine=engine)._nodes).to_dict(orient="records")
+        assert len(result) == 2
+        signs = [math.copysign(1.0, row["k"]) for row in result]
+        assert signs == [1.0, -1.0]
+    assert (0.0).hex() != (-0.0).hex()
+
+
+# #2865: a pattern that carries no column must still give one binding row per match. Polars 1.x frames
+# without columns have no height, so a count over them returned 1, also with no match at all.
+def _uncarried_graph(engine: str, edges: str) -> Any:
+    ends: Tuple[List[int], List[int]] = ([], []) if edges == "none" else ([0, 1, 2, 3], [1, 2, 3, 4])
+    frame = pd.DataFrame({"s": pd.Series(ends[0], dtype="int64"), "d": pd.Series(ends[1], dtype="int64")})
+    if edges == "with-columns":
+        frame = frame.assign(w=[1, 1, 1, 1], type=["F", "F", "F", "F"])
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3, 4]})
+    if engine == "polars":
+        return graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(frame), "s", "d")
+    return graphistry.nodes(nodes, "id").edges(frame, "s", "d")
+
+
+def _result_rows(graph: Any, query: str, engine: str) -> List[Tuple[Any, ...]]:
+    table = _to_pandas(graph.gfql(query, engine=engine)._nodes)
+    return [tuple(None if pd.isna(v) else int(v) for v in row) for row in table.itertuples(index=False, name=None)]
+
+
+# tail -> rows expected for n matches
+ROW_COUNT_TAILS = {
+    "RETURN count(*) AS c": lambda n: [(n,)],
+    "RETURN count(1) AS c": lambda n: [(n,)],
+    "WITH 1 AS k, count(*) AS c RETURN k, c": lambda n: [(1, n)] if n else [],
+    "WITH null AS k, count(*) AS c RETURN k, c": lambda n: [(None, n)] if n else [],
+    "WITH count(*) AS c RETURN c": lambda n: [(n,)],
+    "RETURN 1 AS v": lambda n: [(1,)] * n,
+    "RETURN DISTINCT 1 AS v": lambda n: [(1,)] if n else [],
+    "RETURN 1 AS v LIMIT 2": lambda n: [(1,)] * min(n, 2),
+    "RETURN 1 AS v SKIP 1": lambda n: [(1,)] * max(n - 1, 0),
+}
+
+
+@pytest.mark.parametrize("tail", list(ROW_COUNT_TAILS))
+@pytest.mark.parametrize(
+    "head,edges,matches",
+    [
+        ("MATCH ()-[r]->()", "endpoints", 4),
+        ("MATCH ()-[r]->()", "with-columns", 4),
+        ("MATCH ()-[r]->()", "none", 0),
+        ("MATCH (a)-[r]->(b)", "endpoints", 4),
+        ("MATCH (a)-[r]->(b)", "with-columns", 4),
+        ("MATCH (n)", "endpoints", 5),
+    ],
+)
+def test_pattern_with_no_carried_column_keeps_one_row_per_match(
+    head: str, edges: str, matches: int, tail: str
+) -> None:
+    query = f"{head} {tail}"
+    expected = ROW_COUNT_TAILS[tail](matches)
+
+    assert _result_rows(_uncarried_graph("pandas", edges), query, "pandas") == expected
+    assert _result_rows(_uncarried_graph("polars", edges), query, "polars") == expected
+
+
+def test_indexed_pattern_with_no_carried_column_keeps_one_row_per_match() -> None:
+    graph = _uncarried_graph("polars", "endpoints").gfql_index_all(engine="polars")
+
+    assert _result_rows(graph, "MATCH ()-[r]->() RETURN count(*) AS c", "polars") == [(4,)]
+
+
+def test_raw_binding_rows_with_nothing_carried_expose_no_helper_column() -> None:
+    bindings = serialize_binding_ops([n(), e_forward(), n()])
+    graph = _uncarried_graph("polars", "endpoints")
+
+    assert graph.gfql([rows(binding_ops=bindings)], engine="polars")._nodes.columns == []
+    projected = graph.gfql([rows(binding_ops=bindings), select([("v", "1")])], engine="polars")._nodes
+    assert projected.columns == ["v"] and projected["v"].to_list() == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r]->() UNWIND [1] AS u RETURN u", [(1,)] * 4),
+        ("MATCH ()-[r]->() WITH 1 AS k MATCH (a) RETURN k, count(a) AS c", [(1, 20)]),
+    ],
+    ids=["unwind", "reentry"],
+)
+def test_uncarried_rows_feed_the_next_stage(query: str, expected: List[Tuple[Any, ...]]) -> None:
+    assert _result_rows(_uncarried_graph("pandas", "endpoints"), query, "pandas") == expected
+    assert _result_rows(_uncarried_graph("polars", "endpoints"), query, "polars") == expected
+
+
+# #2865 as released: two-hop and anonymous seeded counts also returned 1.
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r]->()-[s]->() RETURN count(*) AS c", [(2,)]),
+        ("MATCH ({id: 1})-[r]->() RETURN count(*) AS c", [(2,)]),
+        ("MATCH ({id: 4})-[r]->() RETURN count(*) AS c", [(0,)]),
+    ],
+    ids=["two-hop", "anonymous-seeded", "anonymous-seeded-no-match"],
+)
+def test_two_hop_and_anonymous_seeded_counts_with_nothing_carried(query: str, expected: List[Tuple[Any, ...]]) -> None:
+    edges = pd.DataFrame({"s": [1, 1, 2, 3], "d": [2, 3, 4, 4]})
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    pandas_graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    polars_graph = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+
+    assert _result_rows(pandas_graph, query, "pandas") == expected
+    assert _result_rows(polars_graph, query, "polars") == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) RETURN 1 AS __gfql_rows_height__",
+        "MATCH (a)-[r]->(b) WITH a.id AS __gfql_rows_height__ RETURN __gfql_rows_height__",
+    ],
+    ids=["return", "with"],
+)
+def test_user_alias_named_like_the_helper_column_is_returned(query: str) -> None:
+    graph: Any = BASE
+    result = graph.gfql(query, engine="polars")._nodes
+
+    assert result.columns == ["__gfql_rows_height__"]
+    assert result.height == len(graph.gfql(query, engine="pandas")._nodes)
+
+
+# The four shapes of the released defect, on endpoint-only edge tables with and without rows.
+@pytest.mark.parametrize("edges,matches", [("endpoints", 4), ("none", 0)], ids=["four-edges", "no-edges"])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r]->() RETURN count(*) AS cnt", lambda n: [(n,)]),
+        ("MATCH ()-[r]->() WITH null AS xv, count(*) AS cnt RETURN xv, cnt", lambda n: [(None, n)] if n else []),
+        ("MATCH ()-[r]->() RETURN 1 AS one", lambda n: [(1,)] * n),
+        ("MATCH ()-[r]->() WITH 1 AS k, count(*) AS cnt RETURN k, cnt", lambda n: [(1, n)] if n else []),
+    ],
+    ids=["count", "null-key", "literal", "literal-key"],
+)
+def test_released_uncarried_shapes(query: str, expected: Any, edges: str, matches: int) -> None:
+    for engine in ("pandas", "polars"):
+        assert _result_rows(_uncarried_graph(engine, edges), query, engine) == expected(matches), engine
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a)-[r]->(b) RETURN count(*) AS c",
+        "MATCH ()-[r]->()-[s]->() RETURN count(*) AS c",
+        "MATCH ({id: 1})-[r]->() RETURN count(*) AS c",
+        "MATCH ()-[r]->() RETURN count(1) AS c",
+        "MATCH ()-[r]->() WITH count(*) AS c RETURN c",
+    ],
+    ids=["named", "two-hop", "seeded", "count-one", "with-count"],
+)
+def test_empty_edge_table_counts_zero(query: str) -> None:
+    for engine in ("pandas", "polars"):
+        assert _result_rows(_uncarried_graph(engine, "none"), query, engine) == [(0,)], engine
+
+
+_BINDINGS = serialize_binding_ops([n(), e_forward(), n()])
+# spellings a user could write that look like the per-process helper name
+_HELPER_LIKE = ["__gfql_rows_height_0__", "__gfql_rows_height__"]
+_P = "MATCH ()-[r]->() "
+
+
+def _fan_graph(engine: str = "polars") -> Any:
+    """Node 1 has two matches, node 2 three, node 5 none."""
+    ends = {"s": [1, 1, 2, 2, 2, 3] + list(range(10, 60)), "d": [2, 3, 3, 4, 5, 4] + list(range(11, 61))}
+    edges, nodes = pd.DataFrame(ends), pd.DataFrame({"id": list(range(1, 62))})
+    if engine == "polars":
+        edges, nodes = pl.from_pandas(edges), pl.from_pandas(nodes)
+    return graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+
+def _values(result: Any) -> List[Tuple[Any, ...]]:
+    table = _to_pandas(result._nodes)
+    return sorted(tuple(None if pd.isna(v) else int(v) for v in row) for row in table.itertuples(index=False, name=None))
+
+
+def _assert_no_helper(result: Any, user_columns: Tuple[str, ...] = ()) -> None:
+    for table in (result._nodes, result._edges):
+        if table is not None:
+            assert not [c for c in table.columns if c.startswith("__gfql_rows_height") and c not in user_columns]
+
+
+# route -> (query, whether that route builds a binding table with nothing to carry)
+_EXIT_ROUTES = {
+    "cypher-count": (_P + "RETURN count(*) AS c", True),
+    "cypher-with-stage": (_P + "WITH null AS xv, count(*) AS c RETURN xv, c", True),
+    "seeded": ("MATCH ({id: 2})-[r]->() RETURN count(*) AS c", True),
+    "two-hop": ("MATCH ()-[r]->()-[s]->() RETURN count(*) AS c", True),
+    "union": (_P + "RETURN count(*) AS c UNION ALL " + _P + "RETURN count(*) AS c", True),
+    "reentry": ("MATCH ()-[r]->()-[s]->() WITH count(*) AS c MATCH (a) RETURN c, a.id AS i", False),
+    "graph-constructor": ("GRAPH g1 = GRAPH { MATCH (a)-[r]->(b) } USE g1 " + _P + "RETURN count(*) AS c", False),
+}
+
+
+@pytest.mark.parametrize("generic", [False, True], ids=["lazy-scan", "routes-off"])
+@pytest.mark.parametrize("route", list(_EXIT_ROUTES))
+def test_no_route_returns_the_helper_column(route: str, generic: bool) -> None:
+    query, _ = _EXIT_ROUTES[route]
+    expected = _values(_fan_graph("pandas").gfql(query, engine="pandas"))
+
+    with routes_off(ROUTES if generic else []):
+        result = _fan_graph().gfql(query, engine="polars")
+
+    _assert_no_helper(result)
+    assert _values(result) == expected
+
+
+@pytest.mark.parametrize("route", list(_EXIT_ROUTES))
+def test_the_counted_routes_build_the_helper_column(route: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keeps the exit tests honest: a route that stops building the column no longer proves anything about it."""
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+    if "ROWS_HEIGHT_COL" not in vars(row_pipeline):
+        pytest.skip("this tree has no row-count helper column")
+    query, builds = _EXIT_ROUTES[route]
+    built: List[bool] = []
+    finish = row_pipeline._finish_binding_rows_polars
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        out = finish(*args, **kwargs)
+        rows_graph = out.graph
+        built.append(rows_graph is not None and row_pipeline.ROWS_HEIGHT_COL in rows_graph._nodes.columns)
+        return out
+
+    monkeypatch.setattr(row_pipeline, "_finish_binding_rows_polars", spy)
+
+    _fan_graph().gfql(query, engine="polars")
+
+    assert any(built) is builds
+
+
+@pytest.mark.route_engaged("indexed-kernel")
+def test_index_served_rows_do_not_return_the_helper_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.gfql.index import bindings as indexed_bindings
+    served: List[bool] = []
+    kernel = indexed_bindings._try_indexed_connected_bindings_state
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        state = kernel(*args, **kwargs)
+        served.append(state is not None)
+        return state
+
+    monkeypatch.setattr(indexed_bindings, "_try_indexed_connected_bindings_state", spy)
+    graph = _fan_graph().gfql_index_all(engine="polars")
+
+    result = graph.gfql("MATCH ({id: 2})-[r]->() WITH null AS xv, count(*) AS c RETURN c",
+                        engine="polars", index_policy="force")
+
+    assert served == [True]
+    _assert_no_helper(result)
+    assert _values(result) == [(3,)]
+
+
+@pytest.mark.parametrize(
+    "tail", [[], [distinct()], [limit(2)], [skip(1)]], ids=["raw", "distinct", "limit", "skip"]
+)
+def test_raw_rows_and_a_chained_call_do_not_return_the_helper_column(tail: List[Any]) -> None:
+    result = _fan_graph().gfql([rows(binding_ops=_BINDINGS), *tail], engine="polars")
+    chained = result.gfql([select([("v", "1")])], engine="polars")
+
+    _assert_no_helper(result)
+    _assert_no_helper(chained)
+    assert result._nodes.columns == [] and chained._nodes.columns == ["v"]
+
+
+@pytest.mark.parametrize("name", _HELPER_LIKE)
+def test_a_user_node_column_spelled_like_the_helper_is_kept(name: str) -> None:
+    graph = _fan_graph()
+    graph = graph.nodes(graph._nodes.with_columns(pl.lit(8).alias(name)), "id")
+
+    assert _values(graph.gfql(_P + "RETURN count(*) AS c", engine="polars")) == [(56,)]
+    assert _values(graph.gfql(f"MATCH (a {{id: 5}}) RETURN a.{name} AS v", engine="polars")) == [(8,)]
+
+
+@pytest.mark.parametrize("name", _HELPER_LIKE)
+def test_a_user_edge_column_spelled_like_the_helper_is_returned(name: str) -> None:
+    graph = _fan_graph()
+    graph = graph.edges(graph._edges.with_columns(pl.lit(7).alias(name)), "s", "d")
+
+    assert _values(graph.gfql(_P + "RETURN count(*) AS c", engine="polars")) == [(56,)]
+    assert _values(graph.gfql(f"MATCH (a {{id: 5}})<-[r]-() RETURN r.{name} AS v", engine="polars")) == [(7,)]
+
+
+_N, _N1 = "__gfql_rows_height_0__", "__gfql_rows_height_1__"
+
+
+# Queries that write such a name themselves, on both sides of a step that replaces the table.
+@pytest.mark.parametrize(
+    "tail",
+    [
+        f"RETURN 1 AS {_N}",
+        f"WITH 1 AS k RETURN k AS {_N}",
+        f"WITH 1 AS k, 2 AS j RETURN k, j AS {_N}",
+        f"WITH count(*) AS c RETURN c AS {_N}",
+        f"RETURN count(*) AS {_N}",
+        f"WITH 1 AS k RETURN k AS {_N}, k AS {_N1}",
+        f"WITH 1 AS {_N} RETURN {_N} AS z",
+        f"WITH DISTINCT 1 AS k RETURN k AS {_N}",
+        f"WITH 1 AS k ORDER BY k LIMIT 3 RETURN k AS {_N}",
+        "WITH 1 AS k RETURN count(k) AS c",
+    ],
+    ids=["literal", "with-literal", "second-column", "after-count", "count-as", "two-names", "read-back", "distinct",
+         "ordered-limit", "count-key"],
+)
+def test_a_query_writing_a_helper_like_name_matches_pandas(tail: str) -> None:
+    edges, nodes = pd.DataFrame({"src": [1, 2, 3, 1], "dst": [2, 3, 1, 3]}), pd.DataFrame({"id": [1, 2, 3]})
+    pandas_graph = graphistry.edges(edges, "src", "dst").nodes(nodes, "id")
+    polars_graph = graphistry.edges(pl.from_pandas(edges), "src", "dst").nodes(pl.from_pandas(nodes), "id")
+
+    expected = pandas_graph.gfql(_P + tail, engine="pandas")._nodes
+    actual = polars_graph.gfql(_P + tail, engine="polars")._nodes
+
+    assert sorted(actual.columns) == sorted(expected.columns)
+    assert actual.to_dicts() == expected.to_dict("records")

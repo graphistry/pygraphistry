@@ -15,14 +15,15 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union, c
 from graphistry.Engine import Engine, df_concat
 from graphistry.Plottable import Plottable
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
+from graphistry.compute.util import generate_safe_column_name_from
 from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 
 from .api import (
     _record_indexed_traversal,
     _trace_active,
     get_index_policy,
     get_registry,
-    with_index_policy,
 )
 from graphistry.compute.dataframe.join import (
     plan_path_ordered_expand_join,
@@ -32,6 +33,7 @@ from graphistry.compute.dataframe.join import (
 from .cost import cost_gate_frac
 from .engine_arrays import array_namespace, col_to_array, sorted_unique, take_rows
 from .lookup import (
+    _align_query,
     lookup_degree,
     lookup_edge_rows,
     lookup_node_rows,
@@ -90,11 +92,12 @@ def _plain_scalar_filter(value: Any) -> bool:
 def _membership_seed_ids(value: object) -> Optional[List[int]]:
     """The integral ids a membership filter on the node-id column names, else None."""
     from graphistry.compute.filter_by_dict import _is_membership_filter_value
+    from graphistry.compute.predicates.ASTPredicate import ASTPredicate
     from graphistry.compute.predicates.is_in import IsIn
 
-    if isinstance(value, IsIn):
+    if type(value) is IsIn:  # A subclass can enforce conditions beyond membership.
         options = list(value.options)
-    elif _is_membership_filter_value(value) and not isinstance(value, dict):
+    elif not isinstance(value, ASTPredicate) and _is_membership_filter_value(value):
         options = list(value)  # type: ignore[call-overload]  # _is_membership_filter_value admits only iterables
     else:
         return None
@@ -173,7 +176,7 @@ def _drop_reused_edges(state: DataFrameT, hop_col: str, earlier: Sequence[str], 
         import polars as pl
 
         keep = pl.all_horizontal([pl.col(hop_col) != pl.col(col) for col in earlier])
-        return state.filter(keep)  # type: ignore[arg-type]
+        return state.filter(keep)
     mask = state[hop_col] != state[earlier[0]]
     for col in earlier[1:]:
         mask &= state[hop_col] != state[col]
@@ -211,7 +214,7 @@ def _filter_compatible(frame: DataFrameT, filter_dict: Optional[dict]) -> bool:
                 return False  # absent name; the canonical path applies the 3VL verdict (#1916)
             resolved, resolved_value = resolved_pair
             series = (
-                frame.get_column(resolved)  # type: ignore[operator]
+                frame.get_column(resolved)
                 if "polars" in type(frame).__module__
                 else frame[resolved]
             )
@@ -239,7 +242,7 @@ def _filter_frame(
 
         # frame is DataFrameT (engine-neutral); on this branch it IS a polars frame,
         # which the helper's constrained TypeVar cannot see through the alias
-        return cast(DataFrameT, filter_by_dict_polars(frame, filter_dict))  # type: ignore[type-var]
+        return cast(DataFrameT, filter_by_dict_polars(frame, filter_dict))
     from graphistry.compute.filter_by_dict import filter_by_dict
 
     return filter_by_dict(frame, filter_dict, engine)  # type: ignore[arg-type]
@@ -272,7 +275,7 @@ def _take_filtered_rows(
         return _filter_frame(take_rows(frame, positions, engine), filter_dict, engine)
     predicate_cols = list(filter_dict)
     if engine == Engine.POLARS:
-        narrow = frame.select(predicate_cols)  # type: ignore[operator]
+        narrow = frame.select(predicate_cols)
     else:
         narrow = frame[predicate_cols]
     narrow = take_rows(narrow, positions, engine)
@@ -300,7 +303,7 @@ def _with_positions(
 
         return cast(
             DataFrameT,
-            frame.with_columns(pl.Series(name, np.asarray(positions))),  # type: ignore[operator]
+            frame.with_columns(pl.Series(name, np.asarray(positions))),
         )
     return cast(DataFrameT, frame.assign(**{name: positions}))
 
@@ -320,59 +323,100 @@ def _orient_edges(
     direction: str,
     alias: Optional[str],
     engine: Engine,
+    node_keys: ArrayLike,
+    xp: ArrayNamespace,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
     payload = [
         col for col in gathered.columns
         if col not in (src, dst, _EDGE_ORD)
     ]
+    endpoint_plan = edge_alias_endpoint_plan(
+        list(gathered.columns),
+        alias=alias,
+        src=src,
+        dst=dst,
+        attach_prop_columns=attach_prop_columns,
+    )
     if engine == Engine.POLARS:
         import polars as pl
 
         work = gathered
+        endpoint_renames = {temp: target for temp, (_, target) in endpoint_plan.items()}
         if isinstance(alias, str):
             renames = {col: f"{alias}.{col}" for col in payload}
+            endpoint_exprs = [
+                pl.col(source_col).alias(temp_col)
+                for temp_col, (source_col, _) in endpoint_plan.items()
+            ]
+            if endpoint_exprs:
+                work = work.with_columns(endpoint_exprs)
         else:
-            work = work.select([src, dst, _EDGE_ORD])  # type: ignore[operator]
+            work = work.select([src, dst, _EDGE_ORD])
             renames = {}
 
         def one(from_col: str, to_col: str, orient: int) -> DataFrameT:
             out = work.rename({from_col: _FROM, to_col: _TO})
             if renames:
                 out = out.rename(renames)
+            if endpoint_renames:
+                out = out.rename(endpoint_renames)
             return cast(
                 DataFrameT,
-                out.with_columns(pl.lit(orient).alias(_ORIENT_ORD)),  # type: ignore[operator]
+                out.with_columns(pl.lit(orient).alias(_ORIENT_ORD)),
             )
 
     else:
         work = gathered
+        endpoint_renames = {temp: target for temp, (_, target) in endpoint_plan.items()}
         if isinstance(alias, str):
             # Canonical bindings restore user payload shadowed by alias markers.
             if alias not in gathered.columns:
                 work = gathered.assign(**{alias: True})
                 payload = payload + [alias]
             renames = {col: f"{alias}.{col}" for col in payload}
+            endpoint_copies: Dict[str, Any] = {
+                temp_col: gathered[source_col]
+                for temp_col, (source_col, _) in endpoint_plan.items()
+            }
+            if endpoint_copies:
+                work = work.assign(**endpoint_copies)
         else:
             renames = {}
+
+        # Projected endpoint properties must retain their original dtype.
+        for endpoint in (src, dst):
+            dtype = work[endpoint].dtype
+            if dtype.kind not in "iu" or dtype.kind == node_keys.dtype.kind:
+                continue
+            edge_dtype = f"{dtype.kind}{dtype.itemsize}"
+            if xp.promote_types(edge_dtype, node_keys.dtype).kind != "f":
+                continue
+            values = col_to_array(work, endpoint, engine)
+            aligned, _, valid = _align_query(values, node_keys, xp)
+            if valid is not None:
+                work = work.assign(**{endpoint: aligned})[valid]
 
         def one(from_col: str, to_col: str, orient: int) -> DataFrameT:
             out = work.rename(columns={from_col: _FROM, to_col: _TO})
             if renames:
                 out = out.rename(columns=renames)
+            if endpoint_renames:
+                out = out.rename(columns=endpoint_renames)
             return cast(DataFrameT, out.assign(**{_ORIENT_ORD: orient}))
 
     if direction == "undirected":
         forward = one(src, dst, 0)
         reverse = one(dst, src, 1)
         if engine == Engine.POLARS:
-            reverse = reverse.select(forward.columns)  # type: ignore[operator]
+            reverse = reverse.select(forward.columns)
         combined = cast(DataFrameT, df_concat(engine)([forward, reverse], ignore_index=True))
         # A self-loop's two undirected orientations are the SAME binding: drop the per-ordinal twin.
         if _EDGE_ORD in combined.columns:
             if engine == Engine.POLARS:
                 combined = cast(  # hygiene-ok: explicit-cast -- DataFrameT narrowing, module-wide idiom
                     DataFrameT,
-                    combined.unique(  # type: ignore[operator]
+                    combined.unique(
                         subset=[_FROM, _TO, _EDGE_ORD], keep="first", maintain_order=True
                     ),
                 )
@@ -404,6 +448,7 @@ def _seed_rows_via_property_index(
     *,
     policy: str,
     record_decision: bool = False,
+    cost_declines: Optional[List[str]] = None,
 ) -> Optional[Any]:
     """Node row positions for the most selective indexed scalar seed predicate.
 
@@ -433,6 +478,7 @@ def _seed_rows_via_property_index(
                 return None  # Canonical cuDF isin infers signed Python-literal arrays.
     return property_candidate_positions_from_registry(
         registry, "nodes", nodes, seed_filter, engine, policy, record_decision=record_decision,
+        cost_declines=cost_declines,
     )
 
 
@@ -444,6 +490,8 @@ def _try_indexed_connected_bindings_state(
     start_nodes: Optional[DataFrameT] = None,
     alias_prefilters: Optional[Any] = None,
     candidate_edge_rows: Optional[ArrayLike] = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    decline_reasons: Optional[List[str]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Return an exact indexed fixed-hop path bag, or safely decline with ``None``."""
     from graphistry.compute.ast import ASTEdge, ASTNode
@@ -594,7 +642,16 @@ def _try_indexed_connected_bindings_state(
     elif node_id in first_filter:
         seed_members = _membership_seed_ids(first_filter[node_id])
         if seed_members is not None:
-            seed_ids = xp.asarray(seed_members)
+            from bisect import bisect_left, bisect_right
+
+            import numpy as np
+
+            # Mixed signed and unsigned IDs can round through float64 during array inference.
+            key_dtype = node_index.keys_sorted.dtype
+            bounds = np.iinfo(key_dtype)
+            lo = bisect_left(seed_members, int(bounds.min))
+            hi = bisect_right(seed_members, int(bounds.max))
+            seed_ids = xp.asarray(seed_members[lo:hi], dtype=key_dtype)
         elif (
             not isinstance(first_filter[node_id], Integral)
             or isinstance(first_filter[node_id], bool)
@@ -604,10 +661,17 @@ def _try_indexed_connected_bindings_state(
             seed_ids = xp.asarray([first_filter[node_id]])
         seed_rows = xp.sort(lookup_node_rows(node_index, seed_ids, xp))
         first_nodes = take_rows(nodes, seed_rows, engine)
-        first_nodes = _filter_frame(first_nodes, first_filter, engine)
+        # Reapplying membership to the original Python integers can overflow in cuDF.
+        residual = first_filter if seed_members is None else {
+            col: value for col, value in first_filter.items() if col != node_id
+        }
+        if residual:
+            first_nodes = _filter_frame(first_nodes, residual, engine)
     else:
+        seed_declines: Optional[List[str]] = [] if decline_reasons is not None else None
         prop_rows = _seed_rows_via_property_index(
             registry, nodes, first_filter, engine, xp, policy=get_index_policy(base_graph),
+            cost_declines=seed_declines,
         )
         if prop_rows is not None:
             # Secondary index hit: gather the candidates, then let the UNCHANGED
@@ -618,6 +682,8 @@ def _try_indexed_connected_bindings_state(
         else:
             hop_count = (len(ops) - 1) // 2
             if int(nodes.shape[0]) >= hop_count * int(edges.shape[0]):
+                if decline_reasons is not None and seed_declines:
+                    decline_reasons.extend(seed_declines)
                 return None
             first_nodes = _filter_frame(nodes, first_filter, engine)
 
@@ -630,7 +696,7 @@ def _try_indexed_connected_bindings_state(
     if engine == Engine.POLARS:
         import polars as pl
 
-        state = first_nodes.select(pl.col(node_id).alias(_CURRENT))  # type: ignore[operator]
+        state = first_nodes.select(pl.col(node_id).alias(_CURRENT))
         if isinstance(first_alias, str):
             state = state.with_columns(pl.col(_CURRENT).alias(first_alias))
     else:
@@ -676,9 +742,14 @@ def _try_indexed_connected_bindings_state(
                 })
         if policy != "force":
             if int(frontier.shape[0]) >= threshold:
+                if decline_reasons is not None:
+                    decline_reasons.append("cost_frontier")
                 return None
-            assert gather_estimate is not None
+            if gather_estimate is None:  # pragma: no cover - computed above whenever policy != "force"
+                raise RuntimeError("indexed bindings: gather estimate missing for the cost gate")
             if gather_estimate >= gather_frac * n_edges:
+                if decline_reasons is not None:
+                    decline_reasons.append("cost_frontier")
                 return None
 
         row_parts = [
@@ -701,6 +772,9 @@ def _try_indexed_connected_bindings_state(
             direction=edge_op.direction,
             alias=edge_op._name,
             engine=engine,
+            node_keys=node_index.keys_sorted,
+            xp=xp,
+            attach_prop_columns=attach_prop_columns,
         )
 
         next_op = ops[edge_index + 1]
@@ -721,7 +795,7 @@ def _try_indexed_connected_bindings_state(
             if engine == Engine.POLARS:
                 import polars as pl
 
-                oriented = oriented.with_columns(pl.col(_EDGE_ORD).alias(hop_edge_col))  # type: ignore[operator]
+                oriented = oriented.with_columns(pl.col(_EDGE_ORD).alias(hop_edge_col))
             else:
                 oriented = oriented.assign(**{hop_edge_col: oriented[_EDGE_ORD]})
         expansion = plan_path_ordered_expand_join(
@@ -739,6 +813,8 @@ def _try_indexed_connected_bindings_state(
         if trace_active and admission_details:
             admission_details[-1]["estimated_rows"] = estimated_rows
         if policy != "force" and estimated_rows > 0 and estimated_rows >= n_edges:
+            if decline_reasons is not None:
+                decline_reasons.append("cost_frontier")
             return None
         state = expansion.expand()
         if enforce_unique_edges:
@@ -749,7 +825,7 @@ def _try_indexed_connected_bindings_state(
 
     if hop_edge_cols:
         if engine == Engine.POLARS:
-            state = state.drop(hop_edge_cols)  # type: ignore[operator]
+            state = state.drop(hop_edge_cols)
         else:
             state = state.drop(columns=hop_edge_cols)
 
@@ -770,7 +846,7 @@ def _connected_decline_reason(
     alias_prefilters: Optional[Any],
 ) -> str:
     """Classify a completed safe decline without changing canonical behavior."""
-    from graphistry.compute.ast import ASTEdge, ASTNode
+    from graphistry.compute.ast import ASTEdge
 
     if engine not in (Engine.PANDAS, Engine.CUDF, Engine.POLARS):
         return "unsupported_engine"
@@ -804,19 +880,6 @@ def _connected_decline_reason(
         if not _integer_index(valid):
             return "unsupported_dtype"
 
-    if get_index_policy(base_graph) != "force":
-        # Was cost the ONLY thing in the way? Re-run the real gate with the cost
-        # checks disabled rather than re-deriving them here: a second copy of the
-        # thresholds drifts, and on engines with a tighter gate it mislabelled
-        # structurally-unsupported shapes as "cost_frontier". Trace-only path.
-        if _try_indexed_connected_bindings_state(
-            with_index_policy(base_graph, "force"),
-            ops,
-            engine=engine,
-            start_nodes=start_nodes,
-            alias_prefilters=alias_prefilters,
-        ) is not None:
-            return "cost_frontier"
     return "unsupported_shape"
 
 
@@ -827,6 +890,7 @@ def try_indexed_connected_bindings_state(
     engine: Engine,
     start_nodes: Optional[DataFrameT] = None,
     alias_prefilters: Optional[Any] = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Attempt the indexed path; only explicit safe declines fall through."""
     from graphistry.compute.ast import ASTNode
@@ -842,29 +906,22 @@ def try_indexed_connected_bindings_state(
         and node_id is not None
         and str(node_id) in first_filter
     )
+    decline_reasons: Optional[List[str]] = [] if _trace_active() else None
     result = _try_indexed_connected_bindings_state(
         base_graph,
         ops,
         engine=engine,
         start_nodes=start_nodes,
         alias_prefilters=alias_prefilters,
+        decline_reasons=decline_reasons,
+        attach_prop_columns=attach_prop_columns,
     )
     if result is None:
-        # Classifying WHY we declined re-validates index fingerprints and can even
-        # filter the seed frame — diagnostic work whose only consumer is the trace.
-        # Compute it strictly inside a trace context (api._trace_active contract:
-        # diagnostic enrichment costs the hot path nothing).
-        reason = (
-            _connected_decline_reason(
-                base_graph,
-                ops,
-                engine=engine,
-                start_nodes=start_nodes,
-                alias_prefilters=alias_prefilters,
+        reason = "not_traced"
+        if decline_reasons is not None:
+            reason = decline_reasons[0] if decline_reasons else _connected_decline_reason(
+                base_graph, ops, engine=engine, start_nodes=start_nodes, alias_prefilters=alias_prefilters,
             )
-            if _trace_active()
-            else "not_traced"
-        )
         _record_indexed_traversal(
             seam="connected_bindings",
             engine=engine,

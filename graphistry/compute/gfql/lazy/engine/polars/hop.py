@@ -14,18 +14,23 @@ def _with_every_lazy_input_collected(
     self: Plottable, nodes: Optional[DataFrameT],
 ) -> Tuple[Plottable, Optional[DataFrameT]]:
     """Polars joins refuse to mix a LazyFrame with an eager frame."""
+    from graphistry.compute.gfql.lazy import collect_cpu
+
     if self._nodes is not None and is_lazy(self._nodes):
-        self = self.nodes(self._nodes.collect(), self._node)
+        self = self.nodes(collect_cpu(self._nodes), self._node)
     if self._edges is not None and is_lazy(self._edges):
-        self = self.edges(self._edges.collect(), self._source, self._destination)
+        self = self.edges(collect_cpu(self._edges), self._source, self._destination)
     if nodes is not None and is_lazy(nodes):
-        nodes = nodes.collect()
+        nodes = collect_cpu(nodes)
     return self, nodes
 
 
 def hop_lazy_or_eager(self: Plottable, nodes: Optional[Any] = None, hops: Optional[int] = 1, **kwargs: Any) -> Plottable:
     """Run the polars hop: lazy collect-once for a single bounded hop, eager loop otherwise."""
+    original_graph, original_nodes = self, nodes
     self, nodes = _with_every_lazy_input_collected(self, nodes)
+    if kwargs.pop("_index_checked", False) and self is original_graph and nodes is original_nodes:
+        return hop_polars(self, nodes, hops, **kwargs)
     from graphistry.compute.gfql.index import get_index_policy, get_registry, maybe_index_hop
     _pol = get_index_policy(self)
     if (not get_registry(self).is_empty()) or _pol in ("auto", "force"):

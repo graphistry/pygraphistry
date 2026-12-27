@@ -3,10 +3,16 @@ boundary-call dispatch (chain_polars splits traversal from trailing call() ops),
 ops (rows/limit/skip/distinct/drop_cols), host-bridged projection. Supported queries return an
 identical polars-typed table; not-yet-ported ops raise NotImplementedError, never silently
 diverge. See plans/gfql-polars-engine."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
+import os
+
 import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.gfql.lazy.engine.polars import row_pipeline as native_row_pipeline
+from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLUnsupportedError, GFQLValidationError
 
 pl = pytest.importorskip("polars")
 
@@ -46,6 +52,267 @@ def _assert_parity(query, *, order_sensitive=True):
         a_sorted = a.sort_values(list(a.columns)).reset_index(drop=True)
         b_sorted = b.sort_values(list(b.columns)).reset_index(drop=True)
         pd.testing.assert_frame_equal(a_sorted, b_sorted, check_dtype=False)
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("MATCH (n) RETURN labels(n) AS value", ["['Foo']", "['Bar']"]),
+        ("MATCH (n:Missing) RETURN labels(n) AS value", []),
+        ("OPTIONAL MATCH (n:Missing) RETURN labels(n) AS value", [None]),
+    ],
+)
+def test_native_polars_metadata_return_preserves_read_rows_and_caller(query, expected):
+    nodes = pl.DataFrame({"id": [1, 2], "name": ["left", "right"],
+                          "label__Foo": [True, False], "label__Bar": [False, True]})
+    source = graphistry.nodes(nodes, "id")
+    result = source.gfql(query, engine="polars")
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert sorted(result._nodes.to_dicts(), key=lambda row: repr(row["value"])) == sorted(
+        [{"value": value} for value in expected], key=lambda row: repr(row["value"])
+    )
+    assert source._nodes.equals(nodes)
+
+
+@pytest.mark.parametrize("key", ["name", "m"])
+def test_polars_constant_map_subscript_cannot_read_an_unrelated_outer_column(key):
+    from graphistry.compute import rows, select
+
+    nodes = pl.DataFrame({"id": [1], "m": [{"name": "inside", "m": "self"}], "name": ["outside"]})
+    source = graphistry.nodes(nodes, "id")
+    with pytest.raises(NotImplementedError):
+        source.gfql([rows(), select([("value", f"m['{key}']")])], engine="polars")
+    assert source._nodes.equals(nodes)
+
+
+@pytest.mark.parametrize("argument", ["scalar", {"property": 1}])
+def test_polars_labels_non_node_column_cannot_read_unrelated_label_flags(argument):
+    from graphistry.compute import rows, select
+
+    nodes = pl.DataFrame({"id": [1], "argument": [argument], "label__Foo": [True]})
+    source = graphistry.nodes(nodes, "id")
+    with pytest.raises(NotImplementedError):
+        source.gfql([rows(), select([("value", "labels(argument)")])], engine="polars")
+    assert source._nodes.equals(nodes)
+
+
+def test_labels_rejects_relationship_binding_with_node_id_named_property(engine):
+    from graphistry.compute import rows, select
+
+    nodes = pd.DataFrame({"id": [1, 2]})
+    edges = pd.DataFrame({"src": [1], "dst": [2], "edge_id": [7], "id": [1],
+                          "type": ["R"], "r": [True], "label__Foo": [True]})
+    source = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="edge_id")
+    with pytest.raises((GFQLValidationError, NotImplementedError)):
+        source.gfql([rows(table="edges", source="r"), select([("value", "labels(r)")])], engine=engine)
+    pd.testing.assert_frame_equal(source._nodes, nodes)
+    pd.testing.assert_frame_equal(source._edges, edges)
+
+
+LABEL_QUERIES = [
+    "MATCH (n) RETURN labels(n) AS labels",
+    "MATCH (n) RETURN labels(n)",
+    "MATCH (n) WITH labels(n) AS labels RETURN labels",
+    "MATCH (n) WHERE size(labels(n)) > 0 RETURN labels(n) AS labels",
+    "OPTIONAL MATCH (n:Missing) RETURN labels(n) AS labels",
+]
+
+LABEL_AGGREGATE_QUERIES = [
+    "MATCH (n) RETURN DISTINCT labels(n) AS labels",
+    "MATCH (n) RETURN collect(labels(n)) AS labels",
+    "MATCH (n) RETURN labels(n) AS labels, count(*) AS count",
+]
+
+
+@pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
+def engine(request):
+    if request.param == "cudf":
+        pytest.importorskip("cudf")
+        if not CUDF_LANE:
+            pytest.skip("cudf tests need TEST_CUDF=1")
+    elif request.param == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+        if not POLARS_GPU_LANE:
+            pytest.skip("requires actual polars-gpu")
+    return request.param
+
+
+def test_labels_in_list_comprehension_remains_plan_time_declined(engine):
+    """The labels projection feature must not partially enable an unsupported TCK expression."""
+    nodes = pd.DataFrame({
+        "id": [0, 1, 2],
+        "name": ["c", None, None],
+        "label__A": [True, False, False],
+        "label__B": [False, True, False],
+        "label__C": [False, False, True],
+    })
+    edges = pd.DataFrame({"src": [0, 0], "dst": [1, 2]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = "MATCH (n)-->(b) WHERE n.name IN [x IN labels(b) | toLower(x)] RETURN b"
+
+    with pytest.raises((GFQLValidationError, NotImplementedError)):
+        graph.gfql(query, engine=engine)
+
+
+def _labels_frame(engine, kind):
+    import polars as pl
+
+    if kind == "zero_labels":
+        pandas_frame = pd.DataFrame({"id": [1, 2, 3], "name": ["a", "b", "c"]})
+    elif kind == "null_flag_cell":
+        pandas_frame = pd.DataFrame({
+            "id": [1, 2, 3], "name": ["a", "b", "c"],
+            "label__Foo": pd.array([True, None, False], dtype="boolean"),
+        })
+    elif kind == "null_dtype":
+        pandas_frame = pd.DataFrame({
+            "id": [1, 2, 3], "name": ["a", "b", "c"],
+            "label__Foo": pd.Series([None, None, None], dtype="object"),
+        })
+    else:
+        pandas_frame = pd.DataFrame({
+            "id": [1, 2, 3], "name": ["a", "b", "c"],
+            "label__O'Brien": [True, False, True],
+        })
+    if engine == "cudf":
+        import cudf
+
+        return cudf.from_pandas(pandas_frame)
+    if not engine.startswith("polars"):
+        return pandas_frame
+    polars_frame = pl.from_pandas(pandas_frame)
+    if kind == "null_dtype":
+        polars_frame = polars_frame.with_columns(
+            pl.Series("label__Foo", [None, None, None], dtype=pl.Null)
+        )
+    return polars_frame
+
+
+def _labels_interaction_graph(engine):
+    nodes = pd.DataFrame({
+        "id": [1, 2],
+        "name": ["a", "b"],
+        "flag": [True, False],
+        "label__A": [True, False],
+        "label__B": [False, True],
+    })
+    if engine == "cudf":
+        import cudf
+
+        nodes = cudf.from_pandas(nodes)
+    elif engine in {"polars", "polars-gpu"}:
+        nodes = pl.from_pandas(nodes)
+    return graphistry.nodes(nodes, "id")
+
+
+def _normalized_label_rows(nodes):
+    frame = nodes.to_pandas() if hasattr(nodes, "to_pandas") else nodes
+    frame = frame.reset_index(drop=True).copy()
+    for column in frame.columns:
+        frame[column] = frame[column].map(lambda value: repr(value) if not isinstance(value, str) else value)
+    return frame.astype(str).sort_values(list(frame.columns)).reset_index(drop=True)
+
+
+def test_labels_after_renamed_with_alias_keeps_shared_validation_contract(engine):
+    # The current compiler does not carry entity-valued WITH aliases through RETURN.
+    # Pandas/cuDF surface the unsupported row expression as a typed call error; native
+    # Polars declines the row SELECT. Every engine must reject instead of inventing labels.
+    query = "MATCH (n) WITH n AS alias RETURN labels(alias) AS labels"
+    with pytest.raises((GFQLCallExecutionError, NotImplementedError)) as exc_info:
+        _labels_interaction_graph(engine).gfql(query, engine=engine)
+    if isinstance(exc_info.value, GFQLCallExecutionError):
+        assert "labels(alias)" in str(exc_info.value)
+    else:
+        assert "row op 'select'" in str(exc_info.value)
+
+
+def test_labels_does_not_treat_shadowed_node_alias_as_entity(engine):
+    query = "MATCH (n) WITH n.flag AS n RETURN labels(n) AS labels"
+    with pytest.raises((GFQLCallExecutionError, GFQLUnsupportedError, GFQLValidationError, NotImplementedError)):
+        _labels_interaction_graph(engine).gfql(query, engine=engine)
+
+
+def test_unwind_keeps_node_alias_for_labels_projection(engine):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    graph = _labels_interaction_graph(engine)
+    query = "MATCH (n) UNWIND [1, 2] AS k RETURN n.id AS id, labels(n) AS labels, k ORDER BY id, k"
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine=engine)._nodes
+    pd.testing.assert_frame_equal(_normalized_label_rows(actual), _normalized_label_rows(expected), check_dtype=False)
+
+
+def test_cartesian_node_aliases_both_project_labels(engine):
+    graph = _labels_interaction_graph(engine)
+    query = "MATCH (a), (b) RETURN labels(a) AS a_labels, labels(b) AS b_labels"
+    expected = graph.gfql(query, engine="pandas")._nodes
+    try:
+        actual = graph.gfql(query, engine=engine)._nodes
+    except NotImplementedError:
+        # Older cuDF-Polars cannot execute this Cartesian row plan; it must decline
+        # explicitly rather than silently retrying on CPU.
+        assert engine == "polars-gpu"
+        return
+    pd.testing.assert_frame_equal(_normalized_label_rows(actual), _normalized_label_rows(expected), check_dtype=False)
+
+
+@pytest.mark.parametrize("kind", ["zero_labels", "null_flag_cell", "null_dtype", "quote_label"])
+def test_labels_projection_matches_pandas_in_every_lowering_chokepoint(engine, kind):
+    oracle = graphistry.nodes(_labels_frame("pandas", kind), "id")
+    actual_graph = graphistry.nodes(_labels_frame(engine, kind), "id")
+
+    def normalized(nodes):
+        frame = nodes.to_pandas() if hasattr(nodes, "to_pandas") else nodes
+        def scalar(value):
+            if hasattr(value, "tolist"):
+                value = value.tolist()
+            if isinstance(value, (list, tuple)):
+                return repr([scalar(item) for item in value])
+            return value if isinstance(value, str) else repr(value)
+
+        normalized = frame.copy()
+        for column in normalized.columns:
+            normalized[column] = normalized[column].map(scalar)
+        return normalized.sort_values(list(normalized.columns)).reset_index(drop=True)
+
+    for query in LABEL_QUERIES:
+        expected = normalized(oracle.gfql(query, engine="pandas")._nodes)
+        actual = normalized(actual_graph.gfql(query, engine=engine)._nodes)
+        assert list(actual.columns) == list(expected.columns), query
+        pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
+
+    for query in LABEL_AGGREGATE_QUERIES:
+        expected = normalized(oracle.gfql(query, engine="pandas")._nodes)
+        try:
+            actual = normalized(actual_graph.gfql(query, engine=engine)._nodes)
+        except GFQLUnsupportedError as error:
+            assert engine == "polars-gpu", query
+            assert "cannot execute this aggregation" in str(error), query
+            continue
+        assert list(actual.columns) == list(expected.columns), query
+        pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
+
+    alias_query = "MATCH (a), (b) WHERE a.id = 1 AND b.id = 2 RETURN labels(a) AS a_labels, labels(b) AS b_labels"
+    if engine == "polars-gpu" and kind == "null_dtype":
+        # This Cartesian plan scans the Null-typed source column. cuDF Polars must
+        # decline explicitly rather than silently retrying the query on CPU.
+        with pytest.raises((NotImplementedError, pl.exceptions.ComputeError), match="Null column dtype"):
+            actual_graph.gfql(alias_query, engine=engine)
+        return
+    if engine == "polars-gpu":
+        # cuDF-Polars 25.02 cannot execute this Cartesian SELECT+RETURN plan. The
+        # 26.02 engine serves it; both versions must retain parity-or-explicit-decline.
+        try:
+            actual = normalized(actual_graph.gfql(alias_query, engine=engine)._nodes)
+        except NotImplementedError:
+            return
+        expected = normalized(oracle.gfql(alias_query, engine="pandas")._nodes)
+        pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
+        return
+    expected = normalized(oracle.gfql(alias_query, engine="pandas")._nodes)
+    actual = normalized(actual_graph.gfql(alias_query, engine=engine)._nodes)
+    pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
 
 
 SUPPORTED = [
@@ -226,6 +493,70 @@ def test_polars_unwind_list_column_semantics_unit():
     pd.testing.assert_frame_equal(_canon(got), _canon(oracle), check_dtype=False)
 
 
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("UNWIND [1, 2.5] AS x RETURN x AS v", [1, 2.5]),
+        ("UNWIND [2.5, 1] AS x RETURN x AS v", [2.5, 1]),
+        ("UNWIND [null, 1, 2.5] AS x RETURN x AS v", [None, 1, 2.5]),
+        ("UNWIND [9007199254740992, 0.5] AS x RETURN x AS v", [9007199254740992, 0.5]),
+        ("UNWIND [1, 2.5] AS x RETURN sum(x) AS v", [3.5]),
+        ("UNWIND [1, 2.5] AS x WITH x WHERE x > 1 RETURN x AS v", [2.5]),
+        ("MATCH (n) WHERE n.id < 2 UNWIND [1, 2.5] AS x RETURN n.id + x AS v ORDER BY v", [1, 2, 2.5, 3.5]),
+    ],
+)
+def test_unwind_mixed_int_float_literals(engine, query, expected):
+    """An integer first used to fix the column as Int64 and raise on the first float."""
+    values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_pandas() if engine == "cudf" else values
+    assert [None if pd.isna(v) else v for v in values.to_list()] == expected
+
+
+@pytest.mark.parametrize("items", [
+    "0.5, 9007199254740993", "9007199254740993, 0.5",  # 2**53 + 1 has no exact Float64
+    "2.5, true", "true, 1", "1, 'a'", "'a', 1", "true, 'a'",
+])
+def test_polars_unwind_declines_literals_no_dtype_holds(items):
+    """Declined, not a constructor TypeError and not a changed value (``true`` as ``1.0``)."""
+    with pytest.raises(NotImplementedError, match="unwind"):
+        BASE.gfql(f"UNWIND [{items}] AS x RETURN x", engine="polars")
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("RETURN [1, 2] + [3, 4] AS v", [[1, 2, 3, 4]]),
+        ("RETURN [1, 2] + [3] AS v", [[1, 2, 3]]),
+        ("RETURN ['a'] + ['b'] AS v", [["a", "b"]]),
+        ("RETURN [true] + [false] AS v", [[True, False]]),
+        ("RETURN [1] + [2] + [3] AS v", [[1, 2, 3]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN [n.val] + [n.id] AS v", [[10, 0], [20, 1]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN size([n.val] + [3]) AS v", [2, 2]),
+        # collect() types as Int64 and an integer literal as Int32
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + xs AS v", [[1, 2, 1, 2]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + [3] AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + 3 AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN 3 + xs AS v", [[3, 1, 2]]),
+    ],
+)
+def test_list_plus_joins_and_never_adds_elementwise(engine, query, expected):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_arrow().to_pylist() if engine == "cudf" else values.to_list()
+    assert [list(v) if hasattr(v, "__len__") else v for v in values] == expected
+
+
+@pytest.mark.parametrize("expr", [
+    "[1] + [2.5]", "[1] + 2.5", "[true] + [1]", "[1] + null",
+    "[1, 2] - [1, 1]", "[1, 2] * [3, 4]", "2 * [1, 2]", "[1, 2] / 2", "[1, 2] % 2",
+])
+def test_polars_declines_other_list_arithmetic(expr):
+    """Each of these used to return an elementwise result, such as ``[3.5]`` for ``[1] + [2.5]``."""
+    with pytest.raises(NotImplementedError, match="select"):
+        BASE.gfql(f"RETURN {expr} AS v", engine="polars")
+
+
 def test_polars_unwind_declines_non_list_and_collisions():
     """Non-list column / name collision / unknown identifier UNWIND declines (None -> NIE),
     never a wrong-shape explode."""
@@ -348,6 +679,38 @@ def test_node_identity_sentinel_resolution():
         rp._NODE_ID.reset(tok)
 
 
+def test_native_node_label_rendering_declines_non_contract_dtypes():
+    import polars as pl
+
+    from graphistry.compute.gfql.lazy.engine.polars.projection import (
+        _AliasView,
+        _native_node_labels_text_expr,
+    )
+
+    def view(frame):
+        return _AliasView(
+            frame=frame,
+            columns={},
+            presence_column="n",
+            presence_source="n",
+            node_id_column=None,
+        )
+
+    list_labels = pl.DataFrame({"n": [1], "labels": [["Legacy"]]})
+    assert _native_node_labels_text_expr(view(list_labels)) is None
+
+    non_boolean_flag = pl.DataFrame({"n": [1], "label__Legacy": ["yes"]})
+    assert _native_node_labels_text_expr(view(non_boolean_flag)) is None
+
+    numeric_type = pl.DataFrame({"n": [1], "type": [1]})
+    assert _native_node_labels_text_expr(view(numeric_type)) is None
+
+    string_type = pl.DataFrame({"n": [1], "type": ["Legacy"]})
+    rendered = _native_node_labels_text_expr(view(string_type))
+    assert rendered is not None
+    assert string_type.select(rendered.alias("labels"))["labels"].to_list() == ["['Legacy']"]
+
+
 def test_polars_frame_op_limit_matches_slice():
     """limit/skip operate on a polars active table without index artifacts."""
     g = BASE.gfql("MATCH (n) RETURN n LIMIT 4", engine="polars")
@@ -423,6 +786,30 @@ def test_polars_count_distinct_entity_grouped_values():
     b = rpl.sort_values("n.kind").reset_index(drop=True)
     pd.testing.assert_frame_equal(a, b, check_dtype=False)
     assert dict(zip(b["n.kind"], b["c"])) == {"a": 3, "b": 2, "c": 1}
+
+
+def test_polars_count_distinct_mixed_numeric_expression_skips_nulls():
+    """Grouped distinct counts handle nulls after a mixed integer/float expression."""
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _agg_expr
+
+    frame = pl.DataFrame({
+        "group": ["a", "a", "a", "a", "b", "b", "b"],
+        "use_int": [True, False, False, True, True, False, False],
+        "integer_value": pl.Series([1, 0, 0, 1, 2, 0, 0], dtype=pl.Int64),
+        "float_value": pl.Series([0.0, 1.5, 1.0, 0.0, 0.0, 2.0, None], dtype=pl.Float64),
+    }).with_columns(
+        pl.when(pl.col("use_int")).then(pl.col("integer_value"))
+        .otherwise(pl.col("float_value")).alias("mixed_value")
+    )
+    expression = _agg_expr(
+        "count_distinct", "mixed_value", frame.columns, "distinct_count", frame.schema
+    )
+    assert expression is not None
+    result = frame.lazy().group_by("group").agg(expression).sort("group").collect()
+    assert result.to_dicts() == [
+        {"group": "a", "distinct_count": 2},
+        {"group": "b", "distinct_count": 1},
+    ]
 
 
 @pytest.mark.parametrize("seed", list(range(60)))
@@ -615,7 +1002,7 @@ def test_try_native_row_op_handles_whole_row_group_prefixes():
     from graphistry.compute.gfql.lazy.engine.polars.chain import _try_native_row_op
 
     op = group_by(["k"], [("count", "count", "v")], key_prefixes=["node."])
-    out = _try_native_row_op(_polars_graph(), op)
+    out = _try_native_row_op(_polars_graph(), op).graph
     assert out is not None
     assert sorted(out._nodes.select(["k", "count"]).rows()) == [("a", 2), ("b", 2)]
 
@@ -755,7 +1142,7 @@ def test_property_attachment_preserves_schema_error_policy(lazy_input, decline):
         state, lookup = state.lazy(), lookup.lazy()
     args = (graphistry.nodes(pl.DataFrame({"id": [1]}), "id"), [ast.n(name="a")], state, {"a": lookup}, "id", None)
     if decline:
-        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True) is None
+        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True).graph is None
     else:
         with pytest.raises(pl.exceptions.SchemaError):
             _finish_binding_rows_polars(*args, decline_on_schema_error=False)
@@ -902,3 +1289,163 @@ def test_uniform_coalesce_preserves_nonprimitive_dtypes(dtype, values, size, mon
     assert result is not None
     assert_frame_equal(result._nodes, expected)
     assert result._nodes["value"].to_list() == values[:size]
+
+
+def test_extended_projection_skips_unprojected_constructor_text():
+    stored = "date({year: 1910, month: 5, day: 6})"
+    table = pl.DataFrame({"id": [1], "node_type": [stored], "other": ["x"]})
+    graph = graphistry.nodes(table)
+    extended = native_row_pipeline.select_extend_polars(graph, [("new", "'value'")])
+    assert extended is not None
+    assert extended._nodes["node_type"].item() == stored
+    assert native_row_pipeline._project_polars(
+        graph, [("new", "'value'")], extend=True
+    ) is not None
+    assert native_row_pipeline.select_polars(
+        graph, [("node_type", "node_type")]
+    ) is None
+
+
+def test_temporal_constructor_projection_still_declines():
+    result = native_row_pipeline._project_polars(
+        graphistry.nodes(pl.DataFrame({"id": [1]})),
+        [("value", "date({year: 2020})")],
+        extend=False,
+    )
+    assert result is None
+
+
+@pytest.mark.parametrize("maintain_order", [False, True])
+def test_group_by_maintain_order_boundary(maintain_order):
+    result = native_row_pipeline.group_by_polars(
+        graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], "kind": ["b", "a", "a"]})),
+        ["kind"],
+        [("count", "count", "id")],
+        maintain_order=maintain_order,
+    )
+    assert result is not None
+    assert result._nodes.sort("kind").to_dicts() == [
+        {"kind": "a", "count": 2}, {"kind": "b", "count": 1},
+    ]
+
+
+@pytest.mark.parametrize("order,expected_maintain_order", [
+    ("node_type", False), ("shared_count DESC", True), ("node_type LIMIT 1", False),
+])
+def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
+    calls = []
+    original = native_row_pipeline.group_by_polars
+
+    def spy(graph, keys, aggregations, key_prefixes=None, maintain_order=True):
+        calls.append(maintain_order)
+        return original(graph, keys, aggregations, key_prefixes=key_prefixes, maintain_order=maintain_order)
+
+    monkeypatch.setattr(native_row_pipeline, "group_by_polars", spy)
+    query = (
+        "MATCH (n) WHERE n.in_p0 = true "
+        "RETURN n.node_type AS node_type, count(n) AS shared_count "
+        f"ORDER BY {order}"
+    )
+    expected = BASE.gfql(query, engine="pandas", language="cypher")._nodes
+    actual = BASE.gfql(query, engine="polars", language="cypher")._nodes
+    assert calls == [expected_maintain_order]
+    pd.testing.assert_frame_equal(
+        _to_pandas(expected).reset_index(drop=True), _to_pandas(actual).reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
+@pytest.mark.parametrize("projection,order,expected_maintain_order", [
+    ("n.node_type AS node_type, n.in_p0 AS in_p0, count(n) AS shared_count",
+     "node_type", True),
+    ("n.node_type AS node_type, n.in_p0 AS in_p0, count(n) AS shared_count",
+     "in_p0, node_type", False),
+    ("n.node_type AS node_type, count(n) AS shared_count",
+     "shared_count DESC, node_type ASC", False),
+])
+def test_group_by_parallel_hash_multi_key_and_tiebreak_boundaries(
+    projection, order, expected_maintain_order, monkeypatch,
+):
+    nodes = pd.DataFrame({
+        "id": [0, 1, 2, 3],
+        "node_type": ["a", "b", "b", "a"],
+        "in_p0": [True, True, False, False],
+    })
+    graph = graphistry.nodes(nodes, "id")
+    calls = []
+    original = native_row_pipeline.group_by_polars
+
+    def spy(frame, keys, aggregations, key_prefixes=None, maintain_order=True):
+        calls.append(maintain_order)
+        return original(
+            frame, keys, aggregations, key_prefixes=key_prefixes,
+            maintain_order=maintain_order,
+        )
+
+    monkeypatch.setattr(native_row_pipeline, "group_by_polars", spy)
+    query = f"MATCH (n) RETURN {projection} ORDER BY {order}"
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert calls == [expected_maintain_order]
+    pd.testing.assert_frame_equal(
+        _to_pandas(expected).reset_index(drop=True),
+        _to_pandas(actual).reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
+def _schema_frames_built(monkeypatch):
+    """Count the empty frames polars builds from a schema mapping."""
+    import polars as pl
+
+    built = []
+    init = pl.LazyFrame.__init__
+
+    def counting(self, data=None, schema=None, **kwargs):
+        if data is None and schema is not None:
+            built.append(tuple(schema))
+        init(self, data, schema, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "__init__", counting)
+    return built
+
+
+def test_lowering_over_a_table_builds_no_probe_frame_from_the_schema(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    table = pl.DataFrame({"x": [1, 2], "y": [2, 1], "z": [1.5, None], "s": ["a", "b"]})
+    expr = "x > y AND y > z AND x < z AND x <> y AND s = 'a'"
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema(table, lambda: row_pipeline.lower_expr_str(expr, table.columns))
+    assert lowered is not None and built == []  # the table's own empty slice serves as the probe
+
+
+def test_lowering_over_a_schema_builds_its_probe_frame_once(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    schema = {"x": pl.Int64, "y": pl.Int64, "z": pl.Float64}
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema_map(
+        schema, lambda: row_pipeline.lower_expr_str("x > y AND y > z AND x < z AND x <> y", list(schema)))
+    assert lowered is not None and len(built) == 1
+
+
+def test_dtype_probe_follows_the_active_schema():
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    probe = lambda: row_pipeline._expr_output_dtype(pl.col("x"))  # noqa: E731
+    seen = []
+
+    def outer():
+        seen.append(probe())
+        seen.append(row_pipeline._lower_with_schema_map({"x": pl.String}, probe))
+        seen.append(probe())
+
+    row_pipeline._lower_with_schema_map({"x": pl.Int64}, outer)
+    seen.append(row_pipeline._lower_with_schema_map({"x": pl.Boolean}, probe))
+    assert seen == [pl.Int64, pl.String, pl.Int64, pl.Boolean]
+    assert probe() is None
+

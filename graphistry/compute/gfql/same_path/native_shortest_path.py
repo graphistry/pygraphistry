@@ -24,22 +24,21 @@ Backend selection (try_native_shortest_path):
 """
 
 import logging
-from typing import Any, Dict, Hashable, Literal, Optional, Tuple
+from typing import Any, Dict, Hashable, Optional, Tuple
 
+from graphistry.Engine import ShortestPathBackend
 import pandas as pd
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 
 logger = logging.getLogger(__name__)
-
-ShortestPathBackend = Literal["auto", "igraph", "cugraph", "bfs"]
-
 
 IgraphShortestPathState = Tuple[Any, Dict[Any, int], set]
 NativeShortestPathCache = Dict[Hashable, Any]
 
 
 def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> IgraphShortestPathState:
-    import igraph as ig  # type: ignore[import]
+    import igraph as ig
 
     sp_frm = list(step_pairs[WALK_FROM_COL])
     sp_to = list(step_pairs[WALK_TO_COL])
@@ -162,35 +161,41 @@ def cugraph_shortest_path_distances(
     Returns a cuDF DataFrame with __sp_source__, __sp_target__, __sp_hops__.
     Unreachable, under-min-hops, or over-max-hops pairs get __sp_hops__ = None.
     """
-    import cudf  # type: ignore[import]
-    import cugraph  # type: ignore[import]
+    import cudf
+    import cugraph
 
-    def _build_graph() -> Any:
+    def _build_graph() -> Tuple[object, object]:
         edges_gdf = cudf.DataFrame({
             "src": step_pairs[WALK_FROM_COL],
             "dst": step_pairs[WALK_TO_COL],
         })
+        # Cache external IDs so membership matches BFS inputs after graph renumbering.
+        graph_vertices = cudf.concat(
+            [edges_gdf["src"], edges_gdf["dst"]], ignore_index=True
+        ).unique()
         graph = cugraph.Graph(directed=directed)
         graph.from_cudf_edgelist(edges_gdf, source="src", destination="dst")
-        return graph
+        return graph, graph_vertices
 
     graph_key = ("cugraph", cache_key, directed) if cache_key is not None else None
-    G = _get_or_build_cached_state(cache, graph_key, _build_graph)
+    G, graph_vertices = _get_or_build_cached_state(cache, graph_key, _build_graph)
 
     # Pair table: one row per (source, target) request - stays on GPU
     pair_df = cudf.DataFrame({"__sp_source__": sources, "__sp_target__": targets})
 
-    # BFS once per unique source; collect distance slabs via cuDF joins
+    # Collect unique request sources and their graph-membership mask in bulk.
     unique_sources = pair_df["__sp_source__"].unique()
+    source_values = unique_sources.to_arrow().tolist()
+    present_sources = set(
+        unique_sources[unique_sources.isin(graph_vertices)].to_arrow().tolist()
+    )
+
+    # BFS once per present source; missing sources are unreachable, not BFS errors.
     slabs: list = []
-    for src in unique_sources.to_arrow().tolist():
-        try:
-            # cugraph.bfs() does not accept 'directed' with a Graph object;
-            # directionality is encoded in Graph(directed=...)
-            bfs_result = cugraph.bfs(G, start=src)
-        except Exception:
-            # Source not in graph — all targets unreachable
-            tgts = pair_df.loc[pair_df["__sp_source__"] == src, "__sp_target__"]
+    for src in source_values:
+        if src not in present_sources:
+            source_mask = pair_df["__sp_source__"] == src
+            tgts = pair_df["__sp_target__"][source_mask]
             slabs.append(cudf.DataFrame({
                 "__sp_source__": cudf.Series([src] * len(tgts), dtype=pair_df["__sp_source__"].dtype),
                 "__sp_target__": tgts.reset_index(drop=True),
@@ -198,10 +203,14 @@ def cugraph_shortest_path_distances(
             }))
             continue
 
+        # cugraph.bfs() does not accept 'directed' with a Graph object;
+        # directionality is encoded in Graph(directed=...). Propagate real failures.
+        bfs_result = cugraph.bfs(G, start=src)
+
         # bfs_result columns: vertex, distance, predecessor
         # Join to keep only the targets requested for this source
         tgts_for_src = pair_df.loc[pair_df["__sp_source__"] == src, ["__sp_target__"]]
-        merged = tgts_for_src.merge(
+        merged = gfql_merge_preserve_integer_payloads(tgts_for_src,
             bfs_result[["vertex", "distance"]].rename(columns={"vertex": "__sp_target__", "distance": "__sp_hops__"}),
             on="__sp_target__",
             how="left",
@@ -253,6 +262,9 @@ def try_native_shortest_path(
     Always logs at DEBUG which backend ran (or why it was skipped).
     """
     from graphistry.Engine import Engine as _Engine
+
+    if backend not in ("auto", "bfs", "cugraph", "igraph"):
+        raise ValueError(f"unsupported shortest-path backend: {backend!r}")
 
     if backend == "bfs":
         logger.debug("shortestPath: backend=bfs, skipping native dispatch")

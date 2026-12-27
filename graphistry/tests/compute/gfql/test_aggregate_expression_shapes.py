@@ -1,4 +1,6 @@
 """Exact native aggregate operand and global-row identities."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pytest
@@ -46,9 +48,30 @@ def test_native_aggregate_literal_precedes_expression():
     assert out._nodes.to_dicts() == [{"total": 100}]
 
 
+def test_gpu_collection_aggregate_filters_shadowed_aliases_on_cpu(monkeypatch):
+    from graphistry.compute.gfql.lazy import ExecutionTarget
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    graph = graphistry.nodes(pl.DataFrame({"e": [1, 1], "flag": [True, False]}))
+    graph._gfql_rows_node_aliases = {"n"}
+    graph._gfql_rows_edge_aliases = {"e"}
+    monkeypatch.setattr("graphistry.compute.gfql.lazy.active_target", lambda: ExecutionTarget.GPU)
+    monkeypatch.setattr(
+        row_pipeline,
+        "_gpu_collection_aggregates",
+        lambda *_args: pl.DataFrame({"e": [1], "n": [[True, False]]}),
+    )
+
+    out = row_pipeline.group_by_polars(graph, ["e"], [("n", "collect", "flag")])
+
+    assert out is not None
+    assert out._gfql_rows_node_aliases == set()
+    assert out._gfql_rows_edge_aliases == {"e"}
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")),
-    pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
+    pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")),
 ])
 @pytest.mark.parametrize("rows", [0, 3])
 def test_public_global_aggregate_shapes(engine, rows):
@@ -128,7 +151,7 @@ def strict_aggregate_device(monkeypatch):
     return receipts
 
 
-@pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")
 @pytest.mark.parametrize("connected", [False, True])
 @pytest.mark.parametrize("keys", [[], ["key"], ["key", "other"]])
 @pytest.mark.parametrize("func, expected", [
@@ -165,6 +188,8 @@ def test_gpu_distinct_count_plan_null_identity(monkeypatch, values, expected):
     from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import group_by_polars
 
+    # This unit test inspects the 26.10 GPU plan while collecting it on CPU.
+    monkeypatch.setattr("graphistry.compute.gfql.cudf_compat.cudf_version", lambda: (26, 10))
     monkeypatch.setattr(lazy, "collect", lambda plan: plan.collect())
     graph = graphistry.nodes(pl.DataFrame({"value": values}, schema={"value": pl.Int64}))
     with lazy.target_mode(lazy.ExecutionTarget.GPU):
@@ -176,7 +201,7 @@ def test_gpu_distinct_count_plan_null_identity(monkeypatch, values, expected):
 @pytest.mark.parametrize("keys", [[], ["key"]])
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("device", [False, pytest.param(True, marks=pytest.mark.skipif(
-    os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual GPU collection identity execution"))])
+    not POLARS_GPU_LANE, reason="requires actual GPU collection identity execution"))])
 def test_gpu_collection_plan_preserves_groups_and_identity(monkeypatch, request, keys, empty, device):
     from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
@@ -209,7 +234,7 @@ def test_gpu_collection_plan_preserves_groups_and_identity(monkeypatch, request,
 
 
 @pytest.mark.parametrize("device", [False, pytest.param(True, marks=pytest.mark.skipif(
-    os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual GPU dtype execution"))])
+    not POLARS_GPU_LANE, reason="requires actual GPU dtype execution"))])
 @pytest.mark.parametrize("kind", ["integer", "float", "boolean", "string"])
 @pytest.mark.parametrize("state", ["mixed", "null", "empty"])
 def test_gpu_multiple_aggregate_dtype_boundaries(monkeypatch, request, device, kind, state):
@@ -218,6 +243,8 @@ def test_gpu_multiple_aggregate_dtype_boundaries(monkeypatch, request, device, k
 
     receipts = request.getfixturevalue("strict_aggregate_device") if device else None
     if not device:
+        # Exercise the 26.10 GPU plan while collecting it on CPU.
+        monkeypatch.setattr("graphistry.compute.gfql.cudf_compat.cudf_version", lambda: (26, 10))
         monkeypatch.setattr(lazy, "collect", lambda plan: plan.collect())
     dtype, non_null = {"integer": (pl.Int64, [1, 3]), "float": (pl.Float64, [1.5, 3.5]),
                        "boolean": (pl.Boolean, [False, True]), "string": (pl.String, ["a", "b"])}[kind]
@@ -251,8 +278,8 @@ def test_gpu_multiple_aggregate_dtype_boundaries(monkeypatch, request, device, k
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")),
-    pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual GPU")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
+    pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual GPU")),
 ])
 @pytest.mark.parametrize("size", [0, 3])
 @pytest.mark.parametrize("keys", [[], ["key"]])
@@ -319,8 +346,8 @@ def test_direct_runtime_rejects_zero_output_grouping(engine, empty, prefixes):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")),
-    pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual GPU")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
+    pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual GPU")),
 ])
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("prefixes", [None, ["missing."]])
@@ -340,7 +367,7 @@ def test_public_runtime_rejects_zero_output_grouping(engine, empty, prefixes):
 @pytest.mark.parametrize("size", [20, 100])
 def test_distinct_collection_keeps_first_occurrence_across_groups(engine, size):
     from graphistry.compute.ast import group_by
-    if engine == "polars-gpu" and os.environ.get("TEST_POLARS_GPU") != "1":
+    if engine == "polars-gpu" and not POLARS_GPU_LANE:
         pytest.skip("requires actual polars-gpu")
     records = [{"id": i, "key": i % 4, "value": None if i % 5 == 0 else i % 7} for i in range(size)]
     table = pl.DataFrame(records)
@@ -359,7 +386,7 @@ def test_distinct_collection_keeps_first_occurrence_across_groups(engine, size):
 @pytest.mark.parametrize("keys", [[], ["key"]])
 def test_visible_null_dtype_column_aggregate_identities(engine, size, keys, request):
     from graphistry.compute.ast import group_by
-    if engine == "polars-gpu" and os.environ.get("TEST_POLARS_GPU") != "1":
+    if engine == "polars-gpu" and not POLARS_GPU_LANE:
         pytest.skip("requires actual polars-gpu")
     table = pl.DataFrame({"id": pl.Series(range(size), dtype=pl.Int64),
                           "key": pl.Series([1] * size, dtype=pl.Int64),

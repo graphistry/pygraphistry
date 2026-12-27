@@ -1,6 +1,7 @@
 from abc import abstractmethod
 import logging
 from typing import (
+    Collection,
     Any, TYPE_CHECKING, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast
 )
 from typing_extensions import Literal
@@ -72,6 +73,7 @@ from .predicates.str import (
 from .filter_by_dict import filter_by_dict
 from graphistry.Engine import safe_merge
 from .typing import DataFrameT
+from .util.generate_safe_column_name import allocated_hop_label_col
 
 
 logger = setup_logger(__name__)
@@ -294,6 +296,36 @@ DEFAULT_HOPS = 1
 DEFAULT_FIXED_POINT = False
 DEFAULT_DIRECTION: Direction = 'forward'
 DEFAULT_FILTER_DICT = None
+
+INTERNAL_NODE_HOP_LABEL = '__gfql_output_node_hop__'
+INTERNAL_EDGE_HOP_LABEL = '__gfql_output_edge_hop__'
+
+
+def resolved_hop_label_col(
+    op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge'], existing: Collection[str]
+) -> Optional[str]:
+    """Return the hop label column an ASTEdge writes on a frame that already has ``existing`` columns."""
+    requested = _requested_hop_label_col(op, kind)
+    return None if requested is None else allocated_hop_label_col(requested, existing)
+
+
+def _requested_hop_label_col(op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge']) -> Optional[str]:
+    if not isinstance(op, ASTEdge):
+        return None
+    is_nodes = kind in ('nodes', 'node')
+    explicit = op.label_node_hops if is_nodes else op.label_edge_hops
+    if explicit:
+        return explicit
+    needs_auto = (
+        op.output_min_hops is not None
+        or op.output_max_hops is not None
+        or (op.min_hops is not None and op.min_hops > 0)
+        or op.prune_to_endpoints
+    )
+    if needs_auto:
+        return INTERNAL_NODE_HOP_LABEL if is_nodes else INTERNAL_EDGE_HOP_LABEL
+    return None
+
 
 class ASTEdge(ASTObject):
     """
@@ -641,8 +673,8 @@ class ASTEdge(ASTObject):
         needs_auto_labels = wants_output_slice or (self.min_hops is not None and self.min_hops > 0) or self.prune_to_endpoints
         if return_wavefront and needs_auto_labels:
             # Ensure hop labels exist for post-filtering even if user didn't request explicit labels
-            label_node_hops = label_node_hops or '__gfql_output_node_hop__'
-            label_edge_hops = label_edge_hops or '__gfql_output_edge_hop__'
+            label_node_hops = label_node_hops or INTERNAL_NODE_HOP_LABEL
+            label_edge_hops = label_edge_hops or INTERNAL_EDGE_HOP_LABEL
 
         out_g = g.hop(
             nodes=prev_node_wavefront,
@@ -928,7 +960,7 @@ class ASTLet(ASTObject):
                         chain_ops.append(from_json(op, validate=False))
                     else:
                         chain_ops.append(op)
-                processed_bindings[name] = Chain(chain_ops, validate=False)  # type: ignore
+                processed_bindings[name] = Chain(chain_ops, validate=False)
             elif isinstance(value, dict):
                 # JSON dict - check type and convert if valid
                 if 'type' not in value:
@@ -940,16 +972,16 @@ class ASTLet(ASTObject):
                     # Import Chain here due to circular dependency
                     from graphistry.compute.chain import Chain  # noqa: F401, F811
                     chain_obj = Chain.from_json(value, validate=False)
-                    processed_bindings[name] = chain_obj  # type: ignore
+                    processed_bindings[name] = chain_obj
                 else:
                     # Convert other AST types
                     ast_obj = from_json(value, validate=False)
-                    processed_bindings[name] = ast_obj  # type: ignore
+                    processed_bindings[name] = ast_obj
             else:
                 # Native object - use as-is
                 processed_bindings[name] = value
         
-        self.bindings = processed_bindings  # type: ignore
+        self.bindings = processed_bindings
         
         if validate:
             self.validate()
@@ -1012,7 +1044,7 @@ class ASTLet(ASTObject):
         bindings_json = {}
         for k, v in self.bindings.items():
             if hasattr(v, 'to_json'):
-                bindings_json[k] = v.to_json()  # type: ignore
+                bindings_json[k] = v.to_json()
             else:
                 # Plottable doesn't have to_json
                 raise ValueError(f"Cannot serialize {type(v).__name__} to JSON")
@@ -1047,7 +1079,7 @@ class ASTLet(ASTObject):
                 # Regular AST objects
                 bindings[k] = from_json(v, validate=validate)
         
-        out = cls(bindings=bindings, validate=validate)  # type: ignore
+        out = cls(bindings=bindings, validate=validate)
         return out
     
     def execute(
@@ -1375,6 +1407,9 @@ class ASTCall(ASTObject):
             'get_topological_levels': ['level_col'],
             'compute_cugraph': ['out_col'],
             'compute_igraph': ['out_col'],
+            'compute_scipy': ['out_col'],
+            'compute_graphblas': ['out_col'],
+            'compute_networkit': ['out_col'],
             'encode_point_color': ['column'],
             'encode_edge_color': ['column'],
             'encode_point_size': ['column'],

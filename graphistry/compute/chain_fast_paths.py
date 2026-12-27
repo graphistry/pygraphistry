@@ -10,8 +10,9 @@ import pandas as pd
 
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine, is_polars_series
+from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from .ast import Direction
-from .typing import ArrayLike, ArrayNamespace, DataFrameT, FilterDict, ScalarFilterDict, SeedFilterDict, SeedFilterValue, SeriesT
+from .typing import ArrayLike, ArrayNamespace, DataFrameT, FilterDict, ScalarFilterDict, ScalarFilterValue, SeedFilterDict, SeedFilterValue, SeriesT
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import AdjacencyIndex, GfqlIndexRegistry, NodeIdIndex
@@ -43,11 +44,13 @@ def _tag_fast_path_alias_frames(
     tagged = _tag_fast_path_aliases_eager(nodes, edges, alias_n0, alias_e1, alias_n2, from_col, to_col, node)
     if tagged is not None:
         return tagged
+    from graphistry.Engine import resolve_engine
+    engine = resolve_engine("auto", edges)
     node_flags: Dict[str, SeriesT] = {}
     if alias_n0 is not None:
-        node_flags[alias_n0] = nodes[node].isin(edges[from_col])
+        node_flags[alias_n0] = endpoint_isin(nodes[node], edges[from_col], engine)
     if alias_n2 is not None:
-        node_flags[alias_n2] = nodes[node].isin(edges[to_col])
+        node_flags[alias_n2] = endpoint_isin(nodes[node], edges[to_col], engine)
     if node_flags:
         colliding_node_flags = [name for name in node_flags if name in nodes.columns]
         new_node_flags = [name for name in node_flags if name not in nodes.columns]
@@ -77,9 +80,10 @@ def _tag_fast_path_aliases_eager(
     import numpy as np
     import pandas as pd
     pandas_frames = isinstance(nodes, pd.DataFrame) and isinstance(edges, pd.DataFrame)
+    from graphistry.Engine import resolve_engine
+    engine = resolve_engine("auto", nodes)
     if not pandas_frames:
-        from graphistry.Engine import Engine, resolve_engine
-        if resolve_engine("auto", nodes) != Engine.CUDF or resolve_engine("auto", edges) != Engine.CUDF:
+        if engine != Engine.CUDF or resolve_engine("auto", edges) != Engine.CUDF:
             return None
     if alias_e1 is not None and alias_e1 in edges.columns:
         return None
@@ -102,11 +106,13 @@ def _tag_fast_path_aliases_eager(
                 out_nodes = out_nodes[[node, *[c for c in out_nodes.columns if c != node]]]
         pos = 1
         if alias_n0 is not None:
-            seed_flags = np.isin(ids, ends[0]) if pandas_frames else nodes[node].isin(edges[from_col]).reset_index(drop=True)
+            seed_ids = endpoint_membership_domain(edges[from_col], engine)
+            seed_flags = np.isin(ids, ends[0]) if pandas_frames else nodes[node].isin(seed_ids).reset_index(drop=True)
             out_nodes.insert(pos, alias_n0, seed_flags)
             pos += 1
         if alias_n2 is not None:
-            tail_flags = np.isin(ids, ends[1]) if pandas_frames else nodes[node].isin(edges[to_col]).reset_index(drop=True)
+            tail_ids = endpoint_membership_domain(edges[to_col], engine)
+            tail_flags = np.isin(ids, ends[1]) if pandas_frames else nodes[node].isin(tail_ids).reset_index(drop=True)
             out_nodes.insert(pos, alias_n2, tail_flags)
         nodes = out_nodes
     if alias_e1 is not None:
@@ -199,6 +205,34 @@ def _resident_seed_indexes(
     return cast("NodeIdIndex", nid), cast("AdjacencyIndex", adj), xp, engine
 
 
+def _seed_list_as_array(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: ArrayNamespace) -> ArrayLike:
+    """Convert a Python list once; keep integer ids exact when inference would widen them."""
+    try:
+        arr = xp.asarray(vals)
+    except OverflowError as exc:
+        exact = _in_range_integer_keys(vals, keys, xp)
+        if exact is None:
+            raise ValueError("seed list is not convertible to the index key dtype") from exc
+        return exact
+    if arr.dtype.kind in "iu":
+        return arr
+    # Inference turns a list spanning int64 and uint64 into float64 or object, which merges ids.
+    exact = _in_range_integer_keys(vals, keys, xp)
+    return arr if exact is None else exact
+
+
+def _in_range_integer_keys(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: ArrayNamespace) -> Optional[ArrayLike]:
+    import numpy as np
+
+    if keys.dtype.kind not in "iu":
+        return None
+    ints = [val for val in vals if type(val) is int]
+    if len(ints) != len(vals):
+        return None
+    bounds = np.iinfo(keys.dtype)
+    return xp.asarray([val for val in ints if bounds.min <= val <= bounds.max], dtype=keys.dtype)
+
+
 def _ids_to_key_array(
     vals: Union["SeriesT", Sequence[Any]], keys: ArrayLike, xp: ArrayNamespace,
 ) -> Optional[ArrayLike]:
@@ -221,19 +255,36 @@ def _ids_to_key_array(
         elif hasattr(vals, "to_numpy"):
             raw = vals.to_numpy()
         else:
-            raw = vals
+            raw = _seed_list_as_array(vals, keys, xp)
         arr = xp.asarray(raw)
         if arr.dtype.kind == "f":
             arr = arr[~xp.isnan(arr)]
         if arr.dtype.kind not in "iuf" or keys.dtype.kind not in "iuf":
             return None  # numeric id families only: object/str ids keep the scan path (null-object semantics)
         if arr.dtype != keys.dtype:
-            common = xp.promote_types(arr.dtype, keys.dtype)
-            if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":
-                # int64<->uint64 promotes to float64, which collapses distinct ids
-                # >= 2^53 into false matches; the scan path compares exactly -> decline.
-                return None
-            arr = arr.astype(common)
+            if arr.dtype.kind == "f" and keys.dtype.kind in "iu":
+                # Never widen integer keys to float: it merges ids >= 2^53.
+                bits = 8 * keys.dtype.itemsize
+                low = float(-(1 << (bits - 1))) if keys.dtype.kind == "i" else 0.0
+                high = float(1 << (bits - 1)) if keys.dtype.kind == "i" else float(1 << bits)
+                bounded = ~(arr < low) & (arr < high)
+                cast = xp.where(bounded, arr, arr.dtype.type(0)).astype(keys.dtype)
+                arr = cast[bounded & (cast.astype(arr.dtype) == arr)]
+            elif arr.dtype.kind in "iu" and keys.dtype.kind == "f":
+                # Keep only integers exactly representable in the float key dtype.
+                as_float = arr.astype(keys.dtype)
+                bits = 8 * arr.dtype.itemsize
+                low = float(-(1 << (bits - 1))) if arr.dtype.kind == "i" else 0.0
+                high = float(1 << (bits - 1)) if arr.dtype.kind == "i" else float(1 << bits)
+                bounded = ~(as_float < low) & (as_float < high)
+                back = xp.where(bounded, as_float, keys.dtype.type(0)).astype(arr.dtype)
+                arr = as_float[bounded & (back == arr)]
+            else:
+                common = xp.promote_types(arr.dtype, keys.dtype)
+                if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":
+                    # int64<->uint64 -> float64 collapses ids >= 2^53; scan compares exactly, so decline.
+                    return None
+                arr = arr.astype(common)
         if cudf_series and int(arr.shape[0]) <= 1:
             return arr.copy()
         from graphistry.compute.gfql.index.engine_arrays import sorted_unique
@@ -377,8 +428,8 @@ def _index_answered_cudf_integral_membership(
             members = value.options if type(value) is IsIn else value if type(value) in (list, tuple) else None
             if members is not None and 1 <= len(members) <= 1024:
                 bounds = np.iinfo(dtype)
-                return (all(type(member) is int and bounds.min <= member <= bounds.max for member in members)
-                        and tuple(sorted(set(members))) == n0f[column])
+                ints = [member for member in members if type(member) is int and bounds.min <= member <= bounds.max]
+                return len(ints) == len(members) and tuple(sorted(set(ints))) == n0f[column]
     return False
 
 
@@ -429,7 +480,7 @@ def _verify_scalar_filters_on_hit(
     if engine == Engine.POLARS:
         from graphistry.compute.gfql.lazy.engine.polars.predicates import _filter_small_equalities
         return _filter_small_equalities(seed, n0f)
-    from graphistry.compute.filter_by_dict import _is_numeric_dtype_safe, _is_string_dtype_safe
+    from graphistry.compute.filter_by_dict import _is_numeric_dtype_safe, _is_string_dtype_safe, _pandas_eq_scalar
     if engine not in (Engine.PANDAS, Engine.CUDF) or len(seed) == 0 or not n0f:
         return seed if len(seed) == 0 else None
     import pandas as pd
@@ -456,7 +507,7 @@ def _verify_scalar_filters_on_hit(
             if col_dtype.kind in "biuf" or isinstance(value, str):
                 scalar_match = scalar_match and bool(value == val)
                 continue
-        hit = seed[col] == val
+        hit = _pandas_eq_scalar(seed[col], val)
         mask = hit if mask is None else (mask & hit)
     if not scalar_match:
         return seed.iloc[:0]
