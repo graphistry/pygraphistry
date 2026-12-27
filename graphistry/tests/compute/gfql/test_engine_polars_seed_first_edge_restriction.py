@@ -70,7 +70,7 @@ def _plans(graph: Any, text: str, scope: bool = True) -> List[str]:
     return plans
 
 
-ONE_SEED_CUT = r'col\("[sd]"\)\)? == '
+ONE_SEED_CUT = r'col\("[sd]"\)\)? == (?!\(?col\()'
 
 
 def _seed_cuts(plans: List[str]) -> int:

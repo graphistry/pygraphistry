@@ -79,6 +79,25 @@ def test_other_id_sets_keep_the_membership_filter(dtype: Any, values: List[Any])
     assert frame.filter(expr).equals(frame.filter(row_pipeline.is_in_ids(pl.col("v"), ids)))
 
 
+@pytest.mark.parametrize("dtype", [pl.Categorical, pl.Enum(["7", "a"])], ids=["categorical", "enum"])
+def test_dictionary_ids_keep_the_membership_filter(dtype: Any) -> None:
+    frame = pl.Series("v", ["7", "a", None, "7"], dtype=dtype).to_frame()
+    expr, membership_calls = _endpoint_filter(pl.Series("id", ["7"], dtype=dtype))
+    assert membership_calls == 1
+    assert frame.filter(expr)["v"].to_list() == ["7", "7"]
+
+
+@pytest.mark.parametrize("dtype, value, neighbours", [
+    (pl.Int64, 2**53 + 1, [2**53, 2**53 + 2]), (pl.UInt64, 2**64 - 1, [2**64 - 2]), (pl.Int64, -2**63, [-2**63 + 1]),
+], ids=["above 2**53", "uint64 top", "int64 bottom"])
+def test_a_scalar_comparison_does_not_match_a_neighbour(dtype: Any, value: int, neighbours: List[int]) -> None:
+    column = pl.Series("v", neighbours + [value, None, value], dtype=dtype)
+    frame = column.to_frame().with_columns(pl.Series("row", list(range(len(column)))))
+    expr, membership_calls = _endpoint_filter(pl.Series("id", [value], dtype=dtype))
+    assert membership_calls == 0
+    assert frame.filter(expr)["row"].to_list() == [len(neighbours), len(neighbours) + 2]
+
+
 @pytest.mark.parametrize("dtype", EQUALITY, ids=str)
 def test_the_gpu_target_keeps_the_membership_filter(dtype: Any) -> None:
     with target_mode(ExecutionTarget.GPU):
@@ -98,11 +117,13 @@ def _destination_cut(id_dtype: Any, ids: List[Any], endpoint_dtype: Any) -> Opti
     return row_pipeline._destination_first_restrict(oriented, nodes, "id", 10**9)
 
 
-CUTS = [_seed_cut, _destination_cut]
-CUT_IDS = ["seed-first", "destination-first"]
+CUTS = [
+    pytest.param(_seed_cut, id="seed-first", marks=pytest.mark.route_engaged("polars-seed-first")),
+    pytest.param(_destination_cut, id="destination-first", marks=pytest.mark.route_engaged("polars-destination-first")),
+]
 
 
-@pytest.mark.parametrize("cut", CUTS, ids=CUT_IDS)
+@pytest.mark.parametrize("cut", CUTS)
 @pytest.mark.parametrize("dtype", EQUALITY, ids=str)
 def test_both_restrictions_filter_one_typed_id_without_membership(cut: Any, dtype: Any) -> None:
     value = SAMPLES[dtype][-1]
@@ -111,7 +132,7 @@ def test_both_restrictions_filter_one_typed_id_without_membership(cut: Any, dtyp
     assert restricted.collect().to_series().to_list() == [value]
 
 
-@pytest.mark.parametrize("cut", CUTS, ids=CUT_IDS)
+@pytest.mark.parametrize("cut", CUTS)
 @pytest.mark.parametrize("dtype, ids, kept", (
     [(dtype, SAMPLES[dtype][:2], 3) for dtype in EQUALITY]
     + [(dtype, SAMPLES[dtype][:1], 2) for dtype in (pl.Int8, pl.Int16, pl.UInt8, pl.UInt16)]
@@ -124,7 +145,7 @@ def test_both_restrictions_keep_membership_for_other_id_sets(cut: Any, dtype: An
     assert restricted.collect().height == kept
 
 
-@pytest.mark.parametrize("cut", CUTS, ids=CUT_IDS)
+@pytest.mark.parametrize("cut", CUTS)
 @pytest.mark.parametrize("id_dtype, endpoint_dtype", [
     (pl.Int64, pl.Int32), (pl.Int32, pl.Int64), (pl.UInt32, pl.Int32), (pl.UInt64, pl.Int64), (pl.Int64, pl.String),
 ], ids=str)
@@ -249,6 +270,16 @@ def test_null_and_absent_endpoints_give_the_rows_of_the_general_path(dtype: Any,
     assert _run(graph, text)[0] == _general_rows(graph, text) == _pandas_rows(dtype, text) == []
 
 
+@pytest.mark.route_engaged(*ROUTES)
+@pytest.mark.parametrize("dtype", [pl.String, pl.Int64], ids=str)
+@pytest.mark.parametrize("seed, end", [(1, 99), (99, 4)], ids=["absent destination", "absent seed"])
+def test_an_absent_endpoint_reaches_its_restriction_with_no_id(dtype: Any, seed: int, end: int) -> None:
+    graph = _graph(dtype)
+    text = TWO_HOP.format(seed=_endpoint(dtype, "a", seed), end=_endpoint(dtype, "c", end))
+    taken = _restrictions(graph, text)
+    assert len(taken) == 2 and ([], True) in taken
+
+
 @pytest.mark.parametrize("text", [
     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.month = 1 AND r1.t < r2.t "
     "WITH n.id AS node, count(DISTINCT r1.t) AS cnt RETURN node, cnt ORDER BY cnt DESC, node ASC LIMIT 10",
@@ -264,6 +295,33 @@ def test_unconstrained_endpoints_take_no_endpoint_restriction(text: str) -> None
 def test_lazy_frames_give_the_same_rows(dtype: Any) -> None:
     text = _text(dtype)
     assert _run(_graph(dtype, lazy=True), text)[0] == _run(_graph(dtype), text)[0] == [(1, 3), (2, 1)]
+
+
+@pytest.mark.route_engaged(*ROUTES)
+@pytest.mark.parametrize("dtype", [pl.String, pl.Int64], ids=str)
+def test_lazy_frames_take_the_same_restrictions(dtype: Any) -> None:
+    text = _text(dtype)
+    assert _restrictions(_graph(dtype, lazy=True), text) == _restrictions(_graph(dtype), text) != []
+
+
+@pytest.mark.route_engaged(*ROUTES)
+def test_the_gpu_target_attempts_neither_restriction(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.ast import e_forward, n, serialize_binding_ops
+    from graphistry.compute.gfql import lazy
+
+    calls: List[str] = []
+    for name in ("_seed_first_restrict", "_destination_first_restrict"):
+        monkeypatch.setattr(row_pipeline, name, lambda *args, _name=name: calls.append(_name))
+    monkeypatch.setattr(lazy, "collect", lambda lf, **kw: pl.DataFrame())
+    ops = serialize_binding_ops([n({"id": 1}, name="a"), e_forward(), n({"id": 4}, name="c")])
+    graph = _graph(pl.Int64)
+    with _small_tables_admitted():
+        with target_mode(ExecutionTarget.GPU):
+            assert row_pipeline.binding_rows_polars(graph, ops) is not None
+        assert calls == []
+        with target_mode(ExecutionTarget.CPU):
+            row_pipeline.binding_rows_polars(graph, ops)
+    assert sorted(calls) == ["_destination_first_restrict", "_seed_first_restrict"]
 
 
 @pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")
