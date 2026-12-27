@@ -872,7 +872,11 @@ class ComputeMixin(Plottable):
         engine: EngineAbstractType = 'auto',
         include_engine_plans: bool = False,
     ) -> 'GfqlExplainReport':
-        """Explain how the GFQL planner runs ``query``: per-hop index-vs-scan choice, cost-gate numbers, resident-index validity, and optionally Polars / polars-gpu operator plans and collect timings when ``include_engine_plans=True``."""
+        """Explain how the GFQL planner runs ``query``: per-hop index-vs-scan choice, cost-gate numbers, resident-index validity, and optionally Polars / polars-gpu operator plans and collect timings when ``include_engine_plans=True``.
+
+        This executes the query locally. Remote graph and shape endpoints do not
+        return diagnostic reports. Plan text may expose paths and filter values.
+        """
         from graphistry.compute.gfql.index.explain import gfql_explain as _ge
         return _ge(
             self,
