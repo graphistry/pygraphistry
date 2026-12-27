@@ -334,7 +334,14 @@ def hop_polars(
         source_node_query=source_node_query,
         destination_node_query=destination_node_query,
         edge_query=edge_query,
-        include_zero_hop_seed=include_zero_hop_seed or None,
+        include_zero_hop_seed=(
+            include_zero_hop_seed
+            if (
+                include_zero_hop_seed
+                and not (to_fixed_point and direction in ("forward", "reverse") and min_hops in (None, 0))
+            )
+            else None
+        ),
     )
 
     if target_wave_front is not None and nodes is None:
@@ -675,6 +682,19 @@ def hop_polars(
         dropped_seeds = seed.select(NID).join(kept_seeds, on=NID, how="anti")
         if dropped_seeds.height > 0:
             visited_nodes = visited_nodes.join(dropped_seeds, on=NID, how="anti")
+
+    if include_zero_hop_seed and to_fixed_point and min_hops in (None, 0):
+        zero_hop = seed
+        if allowed_source is not None:
+            zero_hop = zero_hop.join(allowed_source, on=NID, how="semi")
+        if allowed_dest is not None:
+            zero_hop = zero_hop.join(allowed_dest, on=NID, how="semi")
+        if target_final is not None:
+            zero_hop = zero_hop.join(target_final, on=NID, how="semi")
+        if zero_hop.height > 0:
+            visited_nodes = pl.concat([zero_hop, visited_nodes], how="vertical_relaxed").unique(subset=[NID])
+            if track_node_hops and label_seeds and label_node_hops is not None:
+                node_hop_frames.insert(0, zero_hop.with_columns(pl.lit(0, dtype=pl.Int64).alias(NHOP)))
 
     # Final node set: reached ∪ (edge endpoints, unless wavefront-with-seeds).
     needed = visited_nodes

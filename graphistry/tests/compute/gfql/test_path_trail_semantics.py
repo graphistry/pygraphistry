@@ -651,6 +651,95 @@ def test_unbounded_distinct_keeps_endpoint_route(engine):
 
 
 @pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize(
+    ("start", "pattern", "expected"),
+    [
+        (1, "*0..", [1]),
+        (0, "*0..", [0, 1]),
+        (1, "*0..1", [1]),
+        (0, "*0..1", [0, 1]),
+        (1, "*1..", []),
+        (0, "*1..", [1]),
+    ],
+)
+def test_unbounded_zero_min_distinct_preserves_seed_on_dag(engine, start, pattern, expected):
+    nodes = pd.DataFrame({"id": [0, 1]})
+    edges = pd.DataFrame({"s": [0], "d": [1]})
+    query = f"MATCH (a {{id: {start}}})-[{pattern}]->(d) RETURN DISTINCT d.id AS v ORDER BY v"
+    assert _run_varlen_graph(nodes, edges, query, engine)["v"].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize(("start", "expected"), [(0, [0, 1, 2]), (1, [0, 1, 2]), (2, [2])])
+def test_unbounded_zero_min_distinct_handles_cycles(engine, start, expected):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 0, 1, 1], "d": [1, 1, 0, 2]})
+    query = f"MATCH (a {{id: {start}}})-[*0..]->(d) RETURN DISTINCT d.id AS v ORDER BY v"
+    assert _run_varlen_graph(nodes, edges, query, engine)["v"].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+def test_unbounded_zero_min_distinct_respects_destination_filter(engine):
+    nodes = pd.DataFrame({"id": [0, 1], "tag": ["a", "b"]})
+    edges = pd.DataFrame({"s": [0], "d": [1]})
+    q_excl = "MATCH (a {id: 1})-[*0..]->(d {tag: 'a'}) RETURN DISTINCT d.id AS v ORDER BY v"
+    assert _run_varlen_graph(nodes, edges, q_excl, engine)["v"].tolist() == []
+    q_incl = "MATCH (a {id: 0})-[*0..]->(d {tag: 'b'}) RETURN DISTINCT d.id AS v ORDER BY v"
+    assert _run_varlen_graph(nodes, edges, q_incl, engine)["v"].tolist() == [1]
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("MATCH (a {id: 1})-[*0..]->(d) RETURN DISTINCT a.id AS v ORDER BY v", [1]),
+        ("MATCH (a)-[*0..]->(d) RETURN DISTINCT a.id AS v ORDER BY v", [0, 1]),
+        ("MATCH (a)-[*0..]->(d {id: 0}) RETURN DISTINCT a.id AS v ORDER BY v", [0]),
+    ],
+)
+def test_unbounded_zero_min_distinct_preserves_source_alias_on_dag(engine, query, expected):
+    nodes = pd.DataFrame({"id": [0, 1]})
+    edges = pd.DataFrame({"s": [0], "d": [1]})
+    assert _run_varlen_graph(nodes, edges, query, engine)["v"].tolist() == expected
+
+
+def test_unbounded_zero_min_distinct_prune_to_endpoints_preserves_seed():
+    nodes = pd.DataFrame({"id": [1, 2]})
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    query = "MATCH (a {id: 1})-[*0..]->(d)-[]->(e) RETURN DISTINCT e.id AS v ORDER BY v"
+    assert _run_varlen_graph(nodes, edges, query, "pandas")["v"].tolist() == [2]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_hop_include_zero_hop_seed_respects_min_hops_parity(engine):
+    nodes = pd.DataFrame({"id": [0, 1]})
+    edges = pd.DataFrame({"s": [0], "d": [1]})
+    seed = pd.DataFrame({"id": [1]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    if engine == "polars":
+        with pytest.raises(NotImplementedError):
+            g.hop(
+                nodes=seed,
+                min_hops=1,
+                to_fixed_point=True,
+                include_zero_hop_seed=True,
+                return_as_wave_front=True,
+                engine=engine,
+            )
+    else:
+        out = g.hop(
+            nodes=seed,
+            min_hops=1,
+            to_fixed_point=True,
+            include_zero_hop_seed=True,
+            return_as_wave_front=True,
+            engine=engine,
+        )
+        assert out._nodes is not None
+        assert len(out._nodes) == 0
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
 @pytest.mark.parametrize("pattern", ["r*1..2 {w: 1}", "r:KNOWS*1..2"])
 def test_named_range_filter_keeps_endpoint_support(engine, pattern):
     nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
@@ -660,3 +749,31 @@ def test_named_range_filter_keeps_endpoint_support(engine, pattern):
     })
     query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN y.id AS y ORDER BY y"
     assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [1, 2]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("label_seeds", [False, True])
+def test_hop_include_zero_hop_seed_label_seeds_parity(engine, label_seeds):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 1], "d": [1, 0]})
+    seeds = pd.DataFrame({"id": [0, 2]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.hop(
+        nodes=seeds,
+        min_hops=0,
+        to_fixed_point=True,
+        include_zero_hop_seed=True,
+        label_node_hops="h",
+        label_seeds=label_seeds,
+        engine=engine,
+    )
+    assert out._nodes is not None
+    df = out._nodes.to_pandas() if hasattr(out._nodes, "to_pandas") else out._nodes
+    got = {
+        int(row["id"]): (None if pd.isna(row["h"]) else int(row["h"]))
+        for _, row in df.sort_values("id").iterrows()
+    }
+    if label_seeds:
+        assert got == {0: 0, 1: 1, 2: 0}
+    else:
+        assert got == {0: 2, 1: 1, 2: None}

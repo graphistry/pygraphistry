@@ -3391,7 +3391,10 @@ def _binding_rows_polars_outcome(
                 )
             ):
                 return _BINDING_ROWS_DECLINED
-            if bool(op.label_seeds) or bool(op.include_zero_hop_seed):
+            if bool(op.label_seeds) or (
+                bool(op.include_zero_hop_seed)
+                and not (bool(op.to_fixed_point) and op.min_hops == 0)
+            ):
                 return _BINDING_ROWS_DECLINED
 
     node_id = str(node_id)
