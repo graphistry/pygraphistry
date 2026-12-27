@@ -199,8 +199,7 @@ class Backend(NamedTuple):
     assemble: Assemble
 
 
-# Every cache shares RMM's current resource. A per-cache lock cannot protect a
-# second session from observing a temporary resource or restoring it out of order.
+# RMM shares its current resource across sessions, so per-cache locks cannot protect a swap.
 _RESOURCE_LOCK = threading.RLock()
 
 
