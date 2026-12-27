@@ -34,6 +34,10 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_where_bool_conformance.py
     graphistry/tests/compute/gfql/test_date_predicates_date32_and_params.py
     graphistry/tests/compute/gfql/cypher/test_relationship_projection_multiplicity.py
+    graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
+    graphistry/tests/compute/gfql/index/test_pandas_csr_no_polars.py
+    graphistry/tests/compute/gfql/index/test_explain_engine_plans.py
+
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
     graphistry/tests/compute/gfql/index/test_single_index_decision.py
@@ -83,6 +87,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_fused_row_finish_aggregate.py
     graphistry/tests/compute/gfql/test_q2_scheduled_precollect.py
     graphistry/tests/compute/gfql/test_engine_polars_semi_join_dedupe.py
+    graphistry/tests/compute/gfql/test_engine_polars_destination_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_seed_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py

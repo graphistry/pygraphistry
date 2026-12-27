@@ -530,6 +530,43 @@ tests:
   ``col_stats_served`` -- the column statistics (below) are missing, out of date, not
   enough for this query, or used to answer it.
 
+Inspect local Polars collections
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``gfql_explain`` executes the query locally. To inspect the Polars work that GFQL
+collects, request a trace on a local graph:
+
+.. code-block:: python
+
+   import graphistry
+   import polars as pl
+   from graphistry import n, e_forward
+
+   plan_edges = pl.DataFrame({"s": [1, 2], "d": [2, 3]}).lazy()
+   plan_nodes = pl.DataFrame({"id": [1, 2, 3], "kind": ["a", "b", "b"]}).lazy()
+   plan_graph = graphistry.edges(plan_edges, "s", "d").nodes(plan_nodes, "id")
+   plan_report = plan_graph.gfql_explain(
+       [n({"kind": "a"}), e_forward(), n()],
+       engine="polars", include_engine_plans=True,
+   )
+   print(plan_report["error"], plan_report["total_ms"], plan_report["collect_ms"])
+   for step in plan_report["engine_plans"]:
+       print(step["op"], step["engine"], step["output_shape"], step["elapsed_ms"])
+       print(step["plan"])
+
+For example, a node collection on Polars 1.42 can show
+``DF ["id", "kind"]; PROJECT */2 COLUMNS`` with shape ``(3, 2)``.
+A ``collect_all`` entry has a list of shapes. The engine indicates the requested
+collection mode. A GPU label alone cannot confirm GPU execution. Plan text varies
+by version and may contain paths or filter values. Review it before sharing.
+
+``total_ms`` includes planning and tracing. ``collect_ms`` sums the timed GFQL
+collections. Other work, including plan formatting, contributes to the difference.
+On pandas and cuDF the list is empty. Omit the flag to omit all three extra fields.
+
+The flag applies only to local ``gfql_explain``. Remote GFQL graph and shape calls
+return data or counts and do not provide this diagnostic report.
+
 Column statistics
 ~~~~~~~~~~~~~~~~~
 
