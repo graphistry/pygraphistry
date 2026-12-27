@@ -194,6 +194,13 @@ can keep the pages by setting ``_RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_
 ``polars`` is first imported; freed memory is then never returned to the operating system. GFQL
 does not set this.
 
+On a host with many cores, a short query can run slower than on a smaller one: Polars splits
+each step of a plan across its whole thread pool, and on small intermediate results the hand-off
+costs more than the work. If short queries matter there, set ``POLARS_MAX_THREADS`` before
+Python starts and measure with your own queries, since large scans and aggregations can still
+gain from more threads. Polars reads it once and the pool is shared by the whole process, so GFQL
+does not set it.
+
 Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
 through a per-query out-of-core collect scope. This scope does not imply bounded support for
 ``chain()`` or Cypher queries.
