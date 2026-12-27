@@ -68,6 +68,8 @@ SHA restrictions. Stop on failed gates or out-of-scope changes. Once all
 authorized conditions hold, execute without re-asking and record the verified
 merge commit and issue state.
 
+For any public response, follow the [maintainer reply attribution](../external-pr-disposition/SKILL.md#maintainer-reply-attribution) rules. Identify the human decision and the agent’s role separately, including for self-merges. Keep the attribution in the proposed text.
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables or
