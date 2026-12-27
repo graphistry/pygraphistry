@@ -358,8 +358,6 @@ def from_igraph(self: Plottable,
                 if edge_key is not None and edge_key in edges_df:
                     edges_df = edges_df.merge(g_edges_frame[[edge_key, *missing]], how='left', on=edge_key)
                 else:
-                    # igraph numbers edges by position. Keep index labels and temporary
-                    # key names out of the data, even when only some attributes return.
                     logger.warning('No shared edge ID; assuming igraph preserved the original edge order')
                     edges_df = edges_df.reset_index(drop=True).join(
                         g_edges_frame[missing].reset_index(drop=True), how='left'
