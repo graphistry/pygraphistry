@@ -331,6 +331,7 @@ def test_cypher_without_gpu_keep_returns_the_same_rows():
     assert g.gfql(_CYPHER, engine="polars", gpu_keep="off")._nodes.equals(plain._nodes)
 
 
+@pytest.mark.route_engaged("device-cache")
 def test_cypher_entry_selects_session_cache_and_honors_off(monkeypatch):
     record, scan = _stand_in(monkeypatch)
     kept = _graph().gfql_keep_on_gpu(max_bytes=10 ** 9)
