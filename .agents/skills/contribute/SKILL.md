@@ -28,17 +28,17 @@ side effects and failure handling. Provide a failing example and a successful co
    1. while editing: `./bin/pytest.sh <your test file>`
    2. fast loop for GFQL: `./bin/check-gfql.sh --changed` (lint, types, your changed test files on pandas, the Polars lane)
    3. before every push: `./bin/lint.sh` (ruff, type-hygiene, comment-density, relative-import checks, and quick CI guards `ci_gpu_gate_audit.py` + `ci_cypher_surface_guard.py`; quick guards default on via `LINT_QUICK_GUARDS=1`, disable only them with `LINT_QUICK_GUARDS=0`), `./bin/typecheck.sh`, and for GFQL `./bin/check-gfql.sh` (the whole GFQL test tree on pandas, then the Polars lane). On Windows or without Bash, run `ruff check graphistry` and `python bin/ci/ci_type_hygiene_guard.py`, `python bin/ci/ci_comment_density_guard.py`, `python bin/ci/ci_gpu_gate_audit.py`, and `python bin/ci/ci_cypher_surface_guard.py` from the repository root.
-   4. last, if you have a GPU: add `--cudf` and `--polars-gpu`
+   4. for changes to the GPU backends, run the applicable flags: `--cudf` and `--polars-gpu`
 6. **Engines** (GFQL changes under `graphistry/compute/`): every engine the change can affect.
 
    | Engine | Required | How |
    |---|---|---|
    | pandas | yes | `./bin/check-gfql.sh` |
    | Polars (CPU) | yes | `./bin/check-gfql.sh` (runs `./bin/test-polars.sh`) |
-   | cuDF | recommended | GPU: `./bin/check-gfql.sh --cudf` |
-   | polars-gpu | recommended | GPU: `./bin/check-gfql.sh --polars-gpu` |
+   | cuDF | required for changes to this backend | GPU: `./bin/check-gfql.sh --cudf` |
+   | polars-gpu | required for changes to this backend | GPU: `./bin/check-gfql.sh --polars-gpu` |
 
-   If you lack a compatible GPU, say which tests you ran, which you could not run and what results you expect. Maintainers cover the GPU runs. The [Colab GPU guide](../../../docs/contributing/gfql-gpu-colab.md) is optional. Use public examples or synthetic inputs. Never upload credentials or private data to a hosted notebook. New tests copy the engine fixture of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py`.
+   Before opening even a draft that changes GPU behavior, run the changed path on a compatible GPU. Include the tested commit, GPU model, runtime and library versions, commands, expected and actual results on base and head, a nearby control and skip counts. A mock, import, CPU fallback or skipped GPU test cannot establish GPU behavior. Without GPU access, contribute a separate CPU reproducer, pandas or Polars reference, fixture or independent expected results. Leave GPU implementation to someone who can run it. Follow the [GPU evidence guide](../../../docs/contributing/gfql-gpu-colab.md). Use public examples or synthetic inputs. Never upload credentials or private data to a hosted notebook. New tests copy the engine fixture of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py`.
 7. **Performance**: for a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch), include a before-and-after measurement for the changed case and two unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](../../../benchmarks/gfql/README.md#contributor-before-and-after-recipe).
 8. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, add a `CHANGELOG.md` line in the appropriate `[Development]` subsection (near related entries when possible, never inside a released version section), and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
 
@@ -65,8 +65,8 @@ does not identify an untested line.
 
 For file conversions, compare values, types, column names and row order
 after serialization. Include an empty result, a limit inside one partition
-and a limit crossing partitions. If a device is unavailable, describe the
-untested case and give maintainers a small public fixture.
+and a limit crossing partitions. If a device is unavailable, submit only the
+independently testable CPU preparation.
 
 ## What to paste in the pull request
 
@@ -77,7 +77,7 @@ Especially when a pull request is written or assisted by a coding agent, make th
 - for a GFQL query change, a short concrete query example showing the impacted shape (for example `g.gfql("MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN properties(e)")` or `g.gfql([n(...), e_forward(), n(...)])`) in both the pull request description and `CHANGELOG.md`;
 - the exact commands/test files you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
 - the test that failed before and passes after (`path::test_name`) with brief before-state proof;
-- a cross-engine / cross-platform matrix: every engine you ran (`pandas`, `Polars (CPU)`, `cuDF`, `polars-gpu`), Python and RAPIDS versions where applicable, and for GPU engines either the output or `"no GPU: maintainers please cover"`;
+- an engine and version matrix with actual results and skips. For GPU changes attach the evidence above. If hardware is unavailable, stop before creating a GPU implementation PR and propose CPU-only scope to the person.
 - precision & dtype boundary check: for changes touching IDs, numeric columns, joins, indexing, aggregates, or engine conversions, state whether you checked 64-bit integer precision (`> 2**53`), mixed `int64`/`uint64` signedness, `NaN` vs `null` handling, and timestamp units (or `"n/a"` with reason);
 - for GFQL changes, conformance (`tck-gfql`) status: xfail-flip count (`0` or exact flipped scenarios) and whether any new TCK scenario is missing;
 - the performance/hot-path assessment: before-and-after benchmark table, or `"n/a"` with the reason (never cite private repository names or internal paths in public pull request text);

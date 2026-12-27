@@ -17,6 +17,8 @@ Use this skill when catching up on open **external (fork) contributor PRs** and 
 decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
 [internal-pr-disposition](../internal-pr-disposition/SKILL.md).
 
+Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before reviewing GPU implementations. Stop for missing author runs and offer CPU-only preparation.
+
 ## Prerequisites (Mandatory)
 
 1. **Screen every unscreened external head with LLM content analysis first.** Follow
@@ -75,8 +77,7 @@ each disposition. Base it on the actual diff and reproducer.
   repros, expected behavior, controls, documentation and stacking guidance
   into one reply. Keep our own validation responsibilities explicit.
 - Read the contributor's validation notes. State which results they observed
-  and which maintainers reproduced. Assign unavailable GPU, version and private
-  workload checks to maintainers. Offer public reproductions or optional hosted
+  and which maintainers reproduced. Assign additional versions and private workloads to maintainers after the contributor baseline. Offer public reproductions or optional hosted
   hardware only when useful. Keep private data and internal paths out of replies.
 - For either path, compare base, submitted head and repair. Include a failing
   case, nearby unaffected queries and independent expected results. For hot

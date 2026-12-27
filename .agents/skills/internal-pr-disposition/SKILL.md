@@ -15,6 +15,8 @@ PRs**. For external (fork) contributor PRs, use
 [external-pr-disposition](../external-pr-disposition/SKILL.md), which adds mandatory
 `screen-untrusted` LLM screening, fork CI approval, and public contributor response drafts.
 
+Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before reviewing GPU implementations. Stop for missing author runs and offer CPU-only preparation.
+
 ## Prerequisites
 
 1. **Re-verify live GitHub state before writing.** Query `gh pr list` and `gh pr checks`
