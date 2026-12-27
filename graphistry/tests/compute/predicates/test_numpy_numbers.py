@@ -13,6 +13,7 @@ import graphistry
 from graphistry import n
 from graphistry.compute import between, eq, ge, gt, is_in, le, lt, ne
 from graphistry.compute.chain import Chain
+from graphistry.compute.exceptions import GFQLTypeError
 
 ENGINES = ["pandas", "polars", "cudf", "polars-gpu"]
 NODES = pd.DataFrame({"id": [0, 1, 2], "i": [1, 2, 3], "f": [0.5, 2.0, 2.5]})
@@ -45,9 +46,12 @@ def test_numpy_number_in_a_predicate(
     graph = graphistry.nodes(_frame(NODES, engine), "id").edges(_frame(EDGES, engine), "s", "d")
     query = Chain([n({column: predicate(two)})])
     loaded = Chain.from_json(json.loads(json.dumps(query.to_json())))
+    def ids(frame: Any) -> List[int]:
+        return frame["id"].to_arrow().to_pylist() if engine == "cudf" else frame["id"].to_list()
+
     for chain in (query, loaded):
-        assert graph.gfql(chain, engine=engine)._nodes["id"].to_list() == expected
-    assert graph.filter_nodes_by_dict({column: predicate(two)}, engine=engine)._nodes["id"].to_list() == expected
+        assert ids(graph.gfql(chain, engine=engine)._nodes) == expected
+    assert ids(graph.filter_nodes_by_dict({column: predicate(two)}, engine=engine)._nodes) == expected
 
 
 @pytest.mark.parametrize("predicate", [predicate for predicate, _ in PREDICATES], ids=NAMES)
@@ -62,3 +66,10 @@ def test_large_numpy_integer_stays_exact() -> None:
     graph = graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": [big], "d": [big]}), "s", "d")
     for predicate in (eq(np.int64(big)), is_in([np.int64(big)]), between(np.int64(big), np.int64(big))):
         assert graph.gfql([n({"id": predicate})])._nodes["id"].tolist() == [big]
+
+
+@pytest.mark.parametrize("unit", ["ns", "ps", "fs", "as", "D", "M", "Y"])
+@pytest.mark.parametrize("predicate", [eq, lambda x: is_in([x]), lambda x: between(x, x)])
+def test_duration_is_not_a_numeric_threshold(unit: str, predicate: Callable[[Any], Any]) -> None:
+    with pytest.raises(GFQLTypeError):
+        predicate(np.timedelta64(1, unit)).validate()

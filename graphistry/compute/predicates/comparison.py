@@ -30,7 +30,7 @@ class ComparisonPredicate(ASTPredicate):
         """Convert various input types to internal representation"""
         # Numerics stay scalar; bare numeric-vs-datetime is E302; epochs are DateTimeValue.
         if is_native_numeric(val):
-            return val.item() if isinstance(val, np.number) else val
+            return val.item() if isinstance(val, np.number) and val.dtype.kind in "iuf" else val
         elif is_any_temporal(val):
             # to_ast always returns TemporalValue for valid temporal inputs
             temporal_val = to_ast(val)
