@@ -1668,6 +1668,15 @@ def _apply_pre_collect_predicates(
     return joined_state
 
 
+def _project_binding_rows(
+    visible: "pl.LazyFrame", calls: "Sequence[ASTObject]", g: Plottable, ops: "Sequence[ASTObject]",
+) -> Optional["pl.LazyFrame"]:
+    from .row_finish_projection import projection_columns
+
+    columns = projection_columns(calls, g, ops, visible.collect_schema())
+    return visible.select(columns) if columns is not None else None
+
+
 def _finish_binding_rows_polars(
     g: Plottable,
     ops: "Sequence[ASTObject]",
@@ -1682,6 +1691,7 @@ def _finish_binding_rows_polars(
     fused_aggregate: Optional[RowFinishAggregate] = None,
     known_edge_rows: Optional[int] = None,
     row_finish_shape: Optional[RowFinishShape] = None,
+    projection_calls: "Sequence[ASTObject]" = (),
     pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> BindingRowsOutcome:
     """Canonical property attachment/materialization for generic or indexed state.
@@ -1847,10 +1857,18 @@ def _finish_binding_rows_polars(
                 dropped = [WALK_CURRENT_COL]
             if all(col == WALK_CURRENT_COL for col in state_names):  # Polars 1.x: a frame without columns has no rows
                 finished = finished.with_columns(pl.lit(True).alias(ROWS_HEIGHT_COL))
+            visible = finished.drop(dropped)
+            projected = _project_binding_rows(visible, projection_calls, g, ops) if projection_calls else None
             out_df = _lazy_collect(
-                finished.drop(dropped), site=CpuCollectSite.ROW_FINISH,
+                projected if projected is not None else visible, site=CpuCollectSite.ROW_FINISH,
                 known_rows=known_edge_rows, shape_key=row_finish_shape,
             )
+            if projection_calls:
+                from graphistry.compute.gfql.index.api import record_fast_path_decision
+                record_fast_path_decision(
+                    path="row_finish_projection", served=projected is not None, engine="polars-gpu",
+                    reason="projected grouped-count inputs" if projected is not None else "kept full bindings",
+                )
     except pl.exceptions.SchemaError:
         if not decline_on_schema_error:
             raise
@@ -3185,6 +3203,7 @@ def _binding_rows_polars_outcome(
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
     row_finish_shape: Optional[RowFinishShape] = None,
+    projection_calls: "Sequence[ASTObject]" = (),
     pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> BindingRowsOutcome:
     """Native polars bindings-row table for connected alias patterns (#1709).
@@ -3356,6 +3375,7 @@ def _binding_rows_polars_outcome(
             fused_aggregate=fused_aggregate,
             known_edge_rows=known_edge_rows,
             row_finish_shape=row_finish_shape,
+            projection_calls=projection_calls,
         )
 
     for idx, op in enumerate(ops):
@@ -3947,6 +3967,7 @@ def _binding_rows_polars_outcome(
             fused_aggregate=fused_aggregate,
             known_edge_rows=known_edge_rows,
             row_finish_shape=row_finish_shape,
+            projection_calls=projection_calls,
             pre_collect_predicates=pre_collect_predicates,
         )
     except pl.exceptions.SchemaError:

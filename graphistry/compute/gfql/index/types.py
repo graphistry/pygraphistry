@@ -37,6 +37,7 @@ FastPathName = Literal[
     "rows_bindings_skip_traversal", "point_rows_scan", "edge_where_semijoin",
     "binding_order_insensitive",
     "row_finish_aggregate_fused",
+    "row_finish_projection",
     "q2_scheduled_precollect",
     "seed_first_edge_restriction",
     "destination_first_edge_restriction",
