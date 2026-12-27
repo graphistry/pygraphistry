@@ -7,8 +7,21 @@ import pandas as pd
 from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
 
 
-def _loaded_cudf() -> Optional[ModuleType]:
-    return sys.modules.get("cudf")
+def loaded_cudf() -> Optional[ModuleType]:
+    """Inspect an already initialized cuDF without importing it during CPU dispatch."""
+    module = sys.modules.get("cudf")
+    if module is None or not all(
+        isinstance(vars(module).get(name), type) for name in ("DataFrame", "Series", "Index")
+    ):
+        return None
+    return module
+
+
+def _cudf_for(obj: object) -> Optional[ModuleType]:  # hygiene-ok: object-annotation -- runtime check accepts arbitrary CPU and GPU values
+    module = loaded_cudf()
+    if module is not None and isinstance(obj, (module.DataFrame, module.Series, module.Index)):
+        return module
+    return None
 
 
 def dbg_df(df: Optional[Any]) -> str:
@@ -26,13 +39,12 @@ def dbg_df(df: Optional[Any]) -> str:
 
 
 def is_cudf_obj(obj: object) -> bool:
-    cudf_mod = _loaded_cudf()
-    return cudf_mod is not None and isinstance(obj, (cudf_mod.DataFrame, cudf_mod.Series, cudf_mod.Index))
+    return _cudf_for(obj) is not None
 
 
 def df_cons(template_df: DataFrameT, data: dict) -> DataFrameT:
-    cudf_mod = _loaded_cudf()
-    if cudf_mod is not None and is_cudf_obj(template_df):
+    cudf_mod = _cudf_for(template_df)
+    if cudf_mod is not None:
         return cudf_mod.DataFrame(data)
     return pd.DataFrame(data)
 
@@ -52,16 +64,14 @@ def concat_frames(frames: Sequence[DataFrameT]) -> Optional[DataFrameT]:
     if len(non_empty) == 1:
         return non_empty[0]
     first = non_empty[0]
-    if first.__class__.__module__.startswith("cudf"):
-        import cudf
-
+    if (cudf := _cudf_for(first)) is not None:
         return cudf.concat(non_empty, ignore_index=True)
     return pd.concat(non_empty, ignore_index=True)
 
 
 def series_values(series: SeriesT) -> DomainT:
-    cudf_mod = _loaded_cudf()
-    if cudf_mod is not None and is_cudf_obj(series):
+    cudf_mod = _cudf_for(series)
+    if cudf_mod is not None:
         if isinstance(series, cudf_mod.Index):
             return series.dropna().unique()
         return cudf_mod.Index(series.dropna().unique())
@@ -77,8 +87,8 @@ def series_values(series: SeriesT) -> DomainT:
 
 
 def domain_empty(template: Optional[Any] = None) -> DomainT:
-    cudf_mod = _loaded_cudf()
-    if cudf_mod is not None and template is not None and is_cudf_obj(template):
+    cudf_mod = _cudf_for(template)
+    if cudf_mod is not None:
         return cudf_mod.Index([])
     return pd.Index([])
 
@@ -90,14 +100,15 @@ def domain_is_empty(domain: Optional[DomainT]) -> bool:
 def domain_from_values(values: Any, template: Optional[Any] = None) -> DomainT:
     if domain_is_empty(values):
         return domain_empty(template)
-    cudf_mod = _loaded_cudf()
-    if cudf_mod is not None and is_cudf_obj(values):
+    cudf_mod = _cudf_for(values)
+    if cudf_mod is not None:
         if isinstance(values, cudf_mod.Index):
             return values
         return cudf_mod.Index(values)
     if isinstance(values, pd.Index):
         return values
-    if cudf_mod is not None and template is not None and is_cudf_obj(template):
+    cudf_mod = _cudf_for(template)
+    if cudf_mod is not None:
         return cudf_mod.Index(values)
     return pd.Index(values)
 

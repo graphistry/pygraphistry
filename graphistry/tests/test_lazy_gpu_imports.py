@@ -98,3 +98,20 @@ def test_cudf_loaded_after_graphistry_is_recognized() -> None:
         assert isinstance(frames.domain_from_values(series), Index)
         assert isinstance(frames.domain_from_values([3], frame), Index)
         assert isinstance(frames.domain_empty(frame), Index)
+
+
+def test_partial_cudf_import_keeps_pandas_dispatch() -> None:
+    from types import ModuleType
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from graphistry.compute.dataframe_utils import is_cudf_obj
+    from graphistry.embed_utils import _is_cudf_df
+    from graphistry.gfql.ref.enumerator import _to_pandas
+
+    df = pd.DataFrame({"id": [1]})
+    with patch.dict(sys.modules, {"cudf": ModuleType("cudf")}):
+        assert not is_cudf_obj(df)
+        assert not _is_cudf_df(df)
+        pd.testing.assert_frame_equal(_to_pandas(df), df)

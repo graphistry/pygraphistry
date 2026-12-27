@@ -1,11 +1,11 @@
 import logging
-import sys
 from types import ModuleType
 import numpy as np
 import pandas as pd
 from typing import Optional, Union, Callable, List, Protocol, TYPE_CHECKING, Any, Tuple, Type, TypeVar, cast
 from typing_extensions import TypeGuard
 
+from graphistry.compute.dataframe_utils import loaded_cudf
 from graphistry.plugins_types.embed_types import XSymbolic, ProtoSymbolic, TT
 from graphistry.utils.lazy_import import lazy_embed_import
 from .PlotterBase import Plottable
@@ -28,7 +28,7 @@ class _SupportsToPandas(Protocol):
 
 
 def _is_cudf_df(obj: _ObjT) -> TypeGuard[_SupportsToPandas]:
-    cudf_mod = sys.modules.get("cudf")
+    cudf_mod = loaded_cudf()
     return cudf_mod is not None and isinstance(obj, cudf_mod.DataFrame)
 
 

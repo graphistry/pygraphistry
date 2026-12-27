@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import sys
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import pandas as pd
 
+from graphistry.compute.dataframe_utils import loaded_cudf
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.chain import Chain
@@ -359,7 +359,7 @@ def _coerce_ops(ops: Sequence[ASTObject]) -> List[ASTObject]:
 def _to_pandas(df_like: Any) -> pd.DataFrame:
     if isinstance(df_like, pd.DataFrame):
         return df_like.copy()
-    cudf_mod = sys.modules.get("cudf")
+    cudf_mod = loaded_cudf()
     if cudf_mod is not None and isinstance(df_like, cudf_mod.DataFrame):
         return df_like.to_pandas().copy()
     if hasattr(df_like, "to_pandas"):
