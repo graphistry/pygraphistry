@@ -12,6 +12,8 @@ ROUTES = (
     "q2-scheduled-precollect",
     "polars-seed-first",
     "polars-open-endpoint",
+    "polars-single-pass-hop",
+    "polars-open-node",
 )
 
 
@@ -84,6 +86,12 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "polars-open-endpoint" in routes:
         import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths as hotpaths
         out.append((hotpaths, "_open_endpoint_column"))
+    if "polars-single-pass-hop" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.hop_eager as hop_eager
+        out.append((hop_eager, "_single_hop_checking_matched_nodes"))
+    if "polars-open-node" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_defers_destination_check"))
     return out
 
 
