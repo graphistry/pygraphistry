@@ -36,6 +36,34 @@ decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
    without explicit maintainer approval (except pre-authorized maintainer finishes where
    documented). Personal-track contributor threads stay private (`PRIVATE DRAFT — DO NOT POST`).
 
+## Which decisions belong in the report
+
+Apply this filter at every queue size, including a single PR. Check current owner
+instructions, standing grants, holds, and the latest head before drafting.
+
+- Lead with decisions only the owner can make now. State what the answer unlocks,
+  the options, your recommendation, and exact reply or clearance text. Rank by
+  current owner priorities, then impact and urgency, including time-sensitive
+  customer deliverables and contributors waiting for a decision.
+- A standing grant counts as approval within its scope. Push the maintainer's
+  own commits to their own PR branches after verifying ownership, destination,
+  checks and a safe fast-forward. Preserve draft state. This grants no merge,
+  force-push, publication of private material, or changes to a contributor's fork.
+- Exclude routine work, already authorized actions, unchanged holds and unfinished
+  engineering checks from decision requests. Reopen a decision only when the
+  owner can resolve a specific blocker or new evidence changes the choice.
+- If nothing qualifies, say so. Keep requested status separate. Record the
+  responsible person or lane, next check and evidence of completion. Verify the
+  resulting head, CI run or comment before marking work done. A dispatch alone
+  does not establish completion.
+
+After a written security PASS under the screen-untrusted skill, including a
+prompt-injection review, automatically approve pending CI runs for that exact
+external head under standing authority. Recheck the PR and run SHA immediately
+before approval and verify the run state afterward. A changed head requires a
+fresh screen. Respect explicit holds and stop on an incomplete or failed screen.
+CI approval grants no code review approval, public reply or merge.
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
@@ -43,12 +71,6 @@ decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
   decide without opening any other file.
 - **Bare actionable URL on its own line, unwrapped.** Put `https://github.com/graphistry/pygraphistry/pull/<N>`
   on its own line with no markdown link wrapper, no angle brackets, and no trailing prose.
-- **Strict priority order when `>15` PRs.** Order top-down by maintainer/commercial leverage:
-  1. Ready to merge (CI green, reviewed, commercial-sensitive Cypher/GFQL first, then connectors/algos)
-  2. Ready / near-ready awaiting author draft-flip or final CI / GPU / benchmark gate
-  3. Active change requests / CI fixes needed (commercial-sensitive first)
-  4. Competing / superseded PRs recommended to close
-  5. Held / personal-track / blocked PRs (clearly labeled)
 - **Plain-English engineering context (no checkbox soup).** Explain the user-visible change,
   how the code works (files, design, tradeoffs — including whether an earlier, cleaner, or
   single-pass choke-point exists instead of a redo/shim), concrete red-before-green behavior,
