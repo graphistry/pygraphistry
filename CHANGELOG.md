@@ -25,6 +25,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Documentation
 
+- Maintainer replies now distinguish automated feedback, personal maintainer decisions and actions carried out by an AI agent.
 - The pull request template and contributing guides now invite a sentence on why you are contributing.
 - **Reusing one cuGraph graph**: the `compute_cugraph` docstring shows how to build the graph once with `g.to_cugraph()` and pass it as `G=` to several calls, and says what that does not check.
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
@@ -267,6 +268,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Exact mixed numeric ID equality in GFQL scans and indexes** (#2797): with int64 node IDs `[9007199254740995, 9007199254740996, 9007199254740997]`, `g.gfql([n({"id": 9007199254740996.0})])` now returns only the middle node on pandas and Polars, with or without `gfql_index_all()`; previously the scan returned all three and the node-id index returned the first. Float predicates are matched against integer columns only when finite, integral, and in range, and integer predicates against float columns only when exactly representable, so list filters and one-hop traversals keep exact equality instead of widening IDs through float64.
 - **GFQL Polars `na=True` in string predicates** (#3127): `n({'name': contains('A', na=True)})` ignored `na=True` on `engine='polars'` and left out rows with a missing `name`, which pandas returns. The same goes for `startswith`, `endswith`, `match` and `fullmatch`, also inside `all_of`.
+- **`from_igraph()` on edges that were filtered or sorted**: without an edge id binding, edge columns that the igraph graph does not have were matched by index label, while igraph numbers edges by row. `g.edges(edges.sort_values('w'), 's', 'd')` could get the `w` of another edge, a null, or a repeated edge. They are now matched by row. Edges with a column named `index` no longer raise `ValueError` or gain a `level_0` column, also in `g.compute_igraph('spanning_tree')`. Partial exports also preserve omitted edge IDs and user columns named `__edge_index__`.
 - **`from_networkx()` on a graph without edges** (#3126): the edge table had no source and destination columns, so `g.gfql('MATCH (a)-[r]->(b) RETURN a')`, `g.hop()` and `g.to_igraph()` raised `KeyError: 'src'`. It is now an empty table with these columns, and an empty graph has its node column.
 
 ### Performance
