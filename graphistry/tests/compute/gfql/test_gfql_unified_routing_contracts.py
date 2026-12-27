@@ -185,6 +185,38 @@ def _assert_declines_rather_than_raising(graph, query, marker, expected):
     assert sorted(out._nodes.to_dicts(), key=repr) == sorted(expected, key=repr)
 
 
+@pytest.mark.parametrize("failure", ["memory", "runtime", "explicit", "implicit", "suppressed"])
+def test_gpu_fast_path_propagates_collect_failure_without_replay(monkeypatch, failure):
+    """Exercise the real lazy collect translation without sending work to a device."""
+    from graphistry.compute.gfql.lazy import collect
+
+    attempts = []
+
+    def fail_collect(self, *, engine):
+        attempts.append(engine)
+        if failure == "runtime":
+            raise RuntimeError("backend failed")
+        try:
+            raise MemoryError("allocation failed")
+        except MemoryError as exc:
+            if failure == "memory":
+                raise
+            if failure == "explicit":
+                raise NotImplementedError("wrapped") from exc
+            if failure == "suppressed":
+                raise NotImplementedError("wrapped") from None
+            raise NotImplementedError("wrapped")
+
+    plan = pl.LazyFrame({"id": [1]})
+    monkeypatch.setattr(pl.LazyFrame, "collect", fail_collect)
+    with pytest.raises(NotImplementedError) as caught:
+        gfql_unified._run_fast_path_on_requested_target("polars-gpu", lambda: collect(plan))
+    assert len(attempts) == 1
+    assert isinstance(attempts[0], pl.GPUEngine)
+    source = caught.value.__cause__ or caught.value.__context__
+    assert isinstance(source, RuntimeError if failure == "runtime" else MemoryError)
+
+
 def test_gpu_fast_path_not_implemented_error_declines_to_the_generic_route(monkeypatch):
     marker = "plan is not GPU-executable"
 
