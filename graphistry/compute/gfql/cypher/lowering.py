@@ -1417,13 +1417,19 @@ def _rewrite_connected_join_order_by_clause(
     *,
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],
+    output_names: AbstractSet[str] = frozenset(),
 ) -> Optional[OrderByClause]:
     if clause is None:
         return None
+    # ORDER BY resolves a name against the projected columns first, so an output may be named
+    # like a MATCH alias (`RETURN count(p) AS n, c.city AS p ... ORDER BY p`). Rewriting that
+    # item as the alias identity (`p.__gfql_node_id__`) made a projected scalar unorderable.
     return replace(
         clause,
         items=tuple(
-            replace(
+            item
+            if item.expression.text.strip() in output_names
+            else replace(
                 item,
                 expression=ExpressionText(
                     text=_connected_join_alias_identity_expr(
@@ -8869,6 +8875,7 @@ def _compile_connected_match_join(
                 stage.order_by,
                 alias_targets=combined_alias_targets,
                 params=params,
+                output_names={item.alias or item.expression.text for item in stage.clause.items},
             ),
         )
         stage_steps, scope = _lower_row_column_stage(rewritten_stage, scope=scope, params=params)
@@ -8885,6 +8892,7 @@ def _compile_connected_match_join(
             query.order_by,
             alias_targets=combined_alias_targets,
             params=params,
+            output_names={item.alias or item.expression.text for item in query.return_.items},
         ),
         skip=query.skip,
         limit=query.limit,
