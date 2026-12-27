@@ -137,6 +137,14 @@ def _projection_reads_node_properties(
     return saw_node_prop_ref
 
 
+def _has_unbounded_varlen_match(query: CypherQuery) -> bool:
+    return any(
+        isinstance(element, RelationshipPattern) and element.to_fixed_point
+        for clause in query.matches
+        for element in _match_pattern_elements(clause)
+    )
+
+
 def _split_qualified_name(expr: str, *, line: int, column: int) -> Tuple[str, Optional[str]]:
     parts = expr.split(".")
     if len(parts) <= 2:

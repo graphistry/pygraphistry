@@ -2564,12 +2564,6 @@ def _forces_relationship_multiplicity_projection_bindings(
     variable-length arms are excluded."""
     if relationship_count <= 0 or not alias_targets:
         return False
-    if distinct and any(
-        isinstance(element, RelationshipPattern) and element.to_fixed_point
-        for clause in query.matches
-        for element in _match_pattern_elements(clause)
-    ):
-        return False
     if any(clause.optional for clause in query.matches) and not _sole_leading_optional_match(query):
         return False
     if not all(isinstance(target, (ASTNode, ASTEdge)) for target in alias_targets.values()):
@@ -2577,6 +2571,9 @@ def _forces_relationship_multiplicity_projection_bindings(
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
     from graphistry.compute.gfql.cypher import projection_planning as _projection
+
+    if distinct and _projection._has_unbounded_varlen_match(query):
+        return False
 
     return _projection._projection_reads_node_properties(
         items, order_by,

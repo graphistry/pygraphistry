@@ -170,7 +170,7 @@ def _expr_referenced_aliases(
 
     def _visit(current: ExprNode, local_shadowed: Set[str]) -> None:
         if isinstance(current, Identifier):
-            root = current.name.split(".", 1)[0]
+            root = current.name if current.quoted else current.name.split(".", 1)[0]
             if root in candidate_aliases and root not in local_shadowed:
                 found.add(root)
             return

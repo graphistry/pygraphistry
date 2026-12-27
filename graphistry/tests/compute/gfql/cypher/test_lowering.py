@@ -12209,6 +12209,15 @@ def test_single_hop_lowering_skips_multihop_alias_expr_parsing(monkeypatch: pyte
     assert any(isinstance(op, ASTCall) and op.function == "rows" for op in compiled.chain)
 
 
+def test_multihop_quoted_dotted_alias_preserved_in_residual_where() -> None:
+    compiled = cypher_to_gfql(
+        "MATCH (x {id:0})-[`r.1`*1..2]->(y) WHERE `r.1` IS NOT NULL RETURN y.id AS y"
+    )
+    edge_ops = [op for op in compiled.chain if isinstance(op, ASTEdge)]
+    assert len(edge_ops) == 1
+    assert edge_ops[0]._name == "r.1"
+
+
 def test_string_cypher_executes_unbounded_cycle_trail_termination() -> None:
     """#1903: trail semantics bound an unbounded walk on a cycle (each edge
     binds once per path), so `[*0..]` on a 2-cycle now SERVES on pandas:
