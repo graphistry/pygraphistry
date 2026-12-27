@@ -1381,7 +1381,7 @@ def _connected_join_two_star_fast_grouped_count(
             ascending.extend([not desc, not desc])
             helper_cols.append(indicator)
         out_df = out_df.sort_values(by=sort_cols, ascending=ascending)
-        out_df = cast(DataFrameT, out_df.drop(columns=helper_cols))
+        out_df = out_df.drop(columns=helper_cols)
     if limit_value is not None:
         out_df = cast(DataFrameT, out_df.head(limit_value))
     if select_items is not None:
