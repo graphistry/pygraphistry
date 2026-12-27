@@ -662,3 +662,44 @@ def test_endpoints_only_count_fuses_only_with_a_key_column():
     for query in (_ENDPOINTS_BY_END, _ENDPOINTS_TWO_HOP):
         assert_fast_path(graph, query, SEAM, served=True, engine="polars")
     assert_fast_path(graph, _ENDPOINTS_CONSTANT_KEY, SEAM, served=False, engine="polars")
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("failure", [MemoryError("allocation failed"), RuntimeError("device failure")])
+def test_fused_gpu_collect_does_not_retry_a_wrapped_failure(monkeypatch, failure):
+    from graphistry.compute.gfql import lazy
+
+    original = lazy.collect
+    target = lazy.active_target
+    attempts = []
+
+    def fail_once(plan, *args, **kwargs):
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH:
+            attempts.append(plan)
+            if len(attempts) == 1:
+                def gpu_once():
+                    monkeypatch.setattr(lazy, "active_target", target)
+                    return lazy.ExecutionTarget.GPU
+
+                monkeypatch.setattr(lazy, "active_target", gpu_once)
+                raise lazy._gpu_raise(failure) from failure
+        return original(plan, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", fail_once)
+    with pytest.raises(NotImplementedError) as err:
+        _rows_for("polars", Q1)
+    assert err.value.__cause__ is failure
+    assert len(attempts) == 1
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("query", [Q_DESC, Q_TWO_KEY_DESC, Q_REORDER, Q_COUNTCOL])
+def test_gpu_fused_result_preserves_order_and_schema(query):
+    graph = _graph_for("polars-gpu")
+    actual = graph.gfql(query, engine="polars-gpu")._nodes
+    with routes_off([ROUTE]):
+        expected = graph.gfql(query, engine="polars-gpu")._nodes
+    assert actual.columns == expected.columns
+    assert actual.schema == expected.schema
+    assert actual.rows() == expected.rows()
