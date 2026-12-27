@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- GFQL Cypher now keeps one row per matching path when computing a value from a fixed relationship in a longer pattern. For example, `MATCH (a)-[r]->()-[]->(d) RETURN r.w + 1` returns two rows when the same first edge has two continuations.
+- GFQL Cypher now keeps one row per matching path when computing a value from a fixed relationship in a longer pattern with fixed hops or bounded unnamed ranges. For example, `MATCH (a)-[r]->()-[]->(d) RETURN r.w + 1` returns two rows when the same first edge has two continuations.
 
 - **GFQL Polars fused grouped count `with_` validation** (#3111): adding `order_by` to a binding `rows()` + `with_` + `group_by` count query—such as `[rows(binding_ops=...), with_([("k", "r.s"), ("unused", "r.missing")], extend=True), group_by(["k"], [("n", "count")]), order_by([("k", "asc")])]` or `with_([("k", "r.s"), ("k", "r.d")], extend=True)`—no longer silently skips missing-property `GFQLSchemaError`/warnings or duplicate-alias `GFQLTypeError` checks.
 - **GFQL Cypher variable-length `ORDER BY` shadowing alias** (#3136): bounded unnamed variable-length queries such as `MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS y ORDER BY y` now preserve one row per path on pandas and Polars (including `LazyFrame` inputs).

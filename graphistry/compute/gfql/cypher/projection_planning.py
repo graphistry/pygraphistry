@@ -91,6 +91,7 @@ def _projection_reads_node_properties(
     params: Optional[Mapping[str, object]],
     bag_preserving_whole_row_aliases: AbstractSet[str],
     allow_shadowed_order_by_aliases: bool = False,
+    allow_fixed_edge_expressions: bool = False,
 ) -> bool:
     """Check projection and ordering expressions for binding-row eligibility."""
     texts = [(item.expression.text, item.span.line, item.span.column, alias_targets) for item in items]
@@ -132,7 +133,7 @@ def _projection_reads_node_properties(
             params=params,
             line=line,
             column=column,
-            allow_fixed_edges=relationship_count >= 2,
+            allow_fixed_edges=allow_fixed_edge_expressions and relationship_count >= 2,
         )
         if not prop_aliases:
             return False

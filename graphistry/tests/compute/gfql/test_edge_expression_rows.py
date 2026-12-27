@@ -4,7 +4,7 @@ import pytest
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars", "polars-lazy"])
-@pytest.mark.parametrize("suffix", ["", "*1..2", "*"])
+@pytest.mark.parametrize("suffix", ["", "*1..2"])
 def test_first_edge_expression_follows_path_multiplicity(engine: str, suffix: str) -> None:
     import graphistry
 
@@ -37,3 +37,18 @@ def test_converging_prefix_preserves_second_edge_values(engine: str) -> None:
         engine=engine,
     )._nodes
     assert result["x"].to_list() == [8, 8]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("suffix", ["<-[*]-", "-[rels*1..2 {w: 1}]->", "-[*]->"])
+def test_expression_preserves_existing_range_answers(engine: str, suffix: str) -> None:
+    import graphistry
+
+    frames = pytest.importorskip(engine)
+    nodes = frames.DataFrame({"id": [0, 1, 2]})
+    # The reverse walk cannot reuse r. The directed walk has one legal loop.
+    second = (2, 1) if suffix.startswith("<") else (1, 1)
+    edges = frames.DataFrame({"s": [0, second[0]], "d": [1, second[1]], "w": [7, 1]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a {id:0})-[r]->()" + suffix + "(d) RETURN r.w + 1 AS x"
+    assert graph.gfql(query, engine=engine)._nodes["x"].to_list() == [8]

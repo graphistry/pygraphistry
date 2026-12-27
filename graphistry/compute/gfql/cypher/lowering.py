@@ -2575,7 +2575,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         for pattern in clause.patterns
         for rel in pattern
         if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
-    ] if order_by is not None else []
+    ]
     bounded_unnamed = bool(ranges) and all(
         rel.variable is None and rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
     )
@@ -2588,6 +2588,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
         allow_shadowed_order_by_aliases=bounded_unnamed,
+        allow_fixed_edge_expressions=not ranges or bounded_unnamed,
     )
 
 
