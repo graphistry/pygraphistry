@@ -90,6 +90,41 @@ each disposition. Base it on the actual diff and reproducer.
   once evidenced. A maintainer finish does not waive review, CI, issue closure
   checks or merge permissions. Recheck the head and discussion before acting.
 
+### Maintainer reply attribution
+
+Start each agent-written or agent-posted maintainer reply on an issue, PR or
+review thread with one short attribution line. Include it in the proposed
+text the maintainer sees. Use 🤖 for autonomous work and 👤 for a specific
+human decision. Keep the words even if the client cannot display the icon.
+
+Choose the narrowest accurate example. Replace the handle with the actual
+decision maker and describe the work the agent really did. Mention a pending
+human review only if one is actually planned.
+
+- **First pass** — 🤖 **Automated first-pass review by Graphistry’s AI coding agent.** Awaiting human maintainer review.
+- **Standing instructions** — 🤖 **Automated action by Graphistry’s AI coding agent under standing maintainer instructions.**
+- **Direct instruction** — 👤 **@lmeyerov personally directed this response.** Written and posted by Graphistry’s AI coding agent.
+- **Takeover** — 👤 **@lmeyerov personally asked us to finish this contribution.** An AI agent will handle the patch and validation.
+- **Conditional merge** — 👤 **@lmeyerov personally authorized merging this PR once validation passes.** An AI agent will run the remaining checks and merge if they pass.
+- **Personal code review** — 👤 **@lmeyerov personally reviewed and approved these changes.** An AI agent ran the checks and performed the merge.
+
+Check the recorded instruction, revision and conditions before posting.
+Say “personally” only for the specific act the maintainer confirmed. Approval
+of a reply, a takeover or a conditional merge does not establish personal
+inspection of the diff. Reserve “reviewed and approved” for confirmed human
+review and approval of this revision. A new push requires checking scope
+again. Account identity, agent reviews and green CI cannot supply that proof.
+
+For exact text supplied by the maintainer, say who wrote it and who posted it.
+Preserve already approved wording. If the attribution would change an exact
+approval, resolve that before posting. Report completed actions only after
+verification. Never imply a manual merge when an agent executed it.
+
+Follow with the evidence, next owner and any action needed from the author.
+Invite corrections or a request for human review. Keep private instructions
+out of the reply. Attribution grants no permission and requires no separate
+comment. Preserve screening, posting and merge gates.
+
 ### Close the loop with the contributor
 
 After checking the latest head, thread, other owners and posting authority,
@@ -117,7 +152,9 @@ review again. A partial review leaves the acceptance gates open.
 
 For example, adapt this to the actual evidence and use public links in the reply.
 
-> Thanks for the new parser tests. This is a first pass. The empty-input case
+> 🤖 **Automated first-pass review by Graphistry’s AI coding agent.**
+>
+> Thanks for the new parser tests. The empty-input case
 > still returns a row where the documented result is empty. Could you add the
 > reproducer above as a regression test and fix that case? We still need to
 > check the lazy path and measure larger inputs here. Please flag any cases
@@ -258,5 +295,7 @@ https://github.com/graphistry/pygraphistry/pull/<number>
   - *`tck-gfql` xfail flips & tests vs `pyg-bench` regression pins:* `tck-gfql` (`...`), `pyg-bench` (`...`)
 - **Follow-on issues:** `<concrete follow-on(s) to file, or none>`
 - **Proposed response text:**
-  > <complete, ready-to-post reply text>
+  > <verified attribution line>
+  >
+  > <complete, ready-to-post reply body>
 ```

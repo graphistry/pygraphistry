@@ -519,6 +519,8 @@ Write `plans/<task>/final-report.md` with:
 - resolution matrix (status of non-rejected findings)
 - sections: `Blockers`, `Important`, `Suggestions`, `Rejected/False Positives`, `Methodology`
 
+When drafting public feedback, use the [maintainer reply attribution](../external-pr-disposition/SKILL.md#maintainer-reply-attribution) rules. Keep an autonomous first pass distinct from a human review of the current diff.
+
 ## Phase 4: Output Behavior
 
 `findings` mode:
