@@ -322,10 +322,15 @@ def _lark_imports() -> Tuple[type, type, Type[Exception]]:
         ) from exc
 
 
+from graphistry.compute.gfql.parser_cache import build_lalr
+
+
 @lru_cache(maxsize=1)
 def _parser() -> _ParserLike:
-    Lark, _, _ = _lark_imports()
-    parser = Lark(_GRAMMAR, start="start", parser="lalr", maybe_placeholders=False)
+    _lark_imports()
+    import lark
+
+    parser = build_lalr(lark.Lark, lark.__version__, _GRAMMAR, "start", {"maybe_placeholders": False})
     return cast(_ParserLike, parser)
 
 
