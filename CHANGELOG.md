@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- GFQL Cypher preserves repeated matches when a node passes through `WITH` into a second `MATCH` that returns relationship properties. A single undirected match now returns each non-loop relationship in both matching orientations and each self-loop once.
+- GFQL Cypher preserves repeated matches when a node passes through `WITH` into a second `MATCH` that returns relationship properties. For example, `MATCH (s)-[r]->(m) WITH m MATCH (m)-[t]->(d) RETURN t.eid` repeats each outgoing ID for every incoming match. `MATCH (a)-[t]-(b) RETURN t.eid` returns each non-loop edge twice and each self-loop once.
 
 - **GFQL Polars fused grouped count `with_` validation** (#3111): adding `order_by` to a binding `rows()` + `with_` + `group_by` count query—such as `[rows(binding_ops=...), with_([("k", "r.s"), ("unused", "r.missing")], extend=True), group_by(["k"], [("n", "count")]), order_by([("k", "asc")])]` or `with_([("k", "r.s"), ("k", "r.d")], extend=True)`—no longer silently skips missing-property `GFQLSchemaError`/warnings or duplicate-alias `GFQLTypeError` checks.
 - **GFQL Cypher variable-length `ORDER BY` shadowing alias** (#3136): bounded unnamed variable-length queries such as `MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS y ORDER BY y` now preserve one row per path on pandas and Polars (including `LazyFrame` inputs).
