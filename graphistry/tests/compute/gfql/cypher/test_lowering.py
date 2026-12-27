@@ -43,9 +43,9 @@ from graphistry.compute.gfql.cypher.procedures.networkx import (
     _ensure_scipy_version_policy,
     _networkx_component_labels,
     _networkx_hits_scores,
-    _networkx_pagerank_scores,
     networkx_normalized_value_columns,
 )
+from graphistry.plugins.networkx.pagerank import networkx_pagerank_scores
 from graphistry.plugins.networkx.policy import NETWORKX_SCIPY_EXTRA_REQUIREMENTS, NETWORKX_VERSION_SPEC, SCIPY_VERSION_SPEC
 from graphistry.compute.gfql.cypher.ast import ExpressionText, LabelRef, OrderByClause, OrderItem, ParameterRef, PropertyRef, ReturnClause, ReturnItem, SourceSpan, WherePredicate
 import graphistry.compute.gfql.cypher.lowering as lowering_module
@@ -234,6 +234,9 @@ class _MiniNxGraph:
 
     def is_directed(self) -> bool:
         return self._directed
+
+    def edges(self, data: str = "", default: float = 1) -> List[Tuple[str, str]]:
+        return self._edges
 
     def predecessors(self, node: str) -> List[str]:
         return [src for src, dst in self._edges if dst == node]
@@ -10514,7 +10517,7 @@ def test_networkx_pagerank_fallback_scores_directed_path_without_networkx_depend
         nodes=["a", "b", "c"],
     )
 
-    scores = _networkx_pagerank_scores(graph, max_iter=50)
+    scores = networkx_pagerank_scores(graph, max_iter=50)
 
     assert set(scores) == {"a", "b", "c"}
     assert sum(scores.values()) == pytest.approx(1.0)

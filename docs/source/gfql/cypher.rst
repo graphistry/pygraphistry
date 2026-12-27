@@ -553,6 +553,9 @@ Procedure And Multi-Branch Forms
   calls such as ``k_core`` require ``.write()``. Multi-output ``hits`` returns
   ``nodeId``, ``hubs``, and ``authorities``.
 
+  ``graphistry.nx.pagerank`` adds up parallel edges, each counting as one. Pass
+  an edge column to weigh them: ``CALL graphistry.nx.pagerank({weight: 'amount'})``.
+
   The same curated NetworkX algorithm subset is available from regular Python
   as ``g.compute_networkx(...)`` for users who do not need the local Cypher
   ``CALL`` path.

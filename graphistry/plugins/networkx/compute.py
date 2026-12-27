@@ -9,6 +9,7 @@ from graphistry.Engine import is_polars_df, safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
 from graphistry.compute.typing import DataFrameT, SeriesT
+from graphistry.plugins.networkx.pagerank import networkx_pagerank_graph, networkx_pagerank_scores, pagerank_edge_columns
 from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 
@@ -128,41 +129,10 @@ def _networkx_hits_scores(
     return hubs, authorities
 
 
-def _networkx_pagerank_scores(
-    graph_nx: Any,
-    *,
-    alpha: float = 0.85,
-    max_iter: int = 100,
-    tol: float = 1.0e-6,
-) -> Dict[Any, float]:
-    nodes = list(graph_nx.nodes())
-    if not nodes:
-        return {}
-    node_count = len(nodes)
-    scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    if graph_nx.is_directed():
-        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
-    else:
-        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
-        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
-    for _ in range(max_iter):
-        dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
-        next_scores = {
-            node: ((1.0 - alpha) / node_count)
-            + dangling_mass
-            + alpha * sum(scores[pred] / degree_fn(pred) for pred in predecessor_fn(node) if degree_fn(pred) > 0)
-            for node in nodes
-        }
-        if sum(abs(next_scores[node] - scores[node]) for node in nodes) <= tol * node_count:
-            return next_scores
-        scores = next_scores
-    return scores
-
-
 def _networkx_algorithm_result(alg: str, graph_nx: Any, params: Mapping[str, Any], nx: Any) -> Any:
     try:
         if alg == "pagerank":
-            return _networkx_pagerank_scores(graph_nx, **params)
+            return networkx_pagerank_scores(graph_nx, **params)
         if alg == "betweenness_centrality":
             _ensure_networkx_feature(nx, "betweenness_centrality")
             return nx.betweenness_centrality(graph_nx, **params)
@@ -229,7 +199,9 @@ def _as_pandas_frame(df: Any, columns: Sequence[str]) -> pd.DataFrame:
     return ensure_pandas(df[list(columns)]).copy()
 
 
-def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Optional[Any]) -> Tuple[Plottable, Any]:
+def _networkx_graph(
+    base_graph: Plottable, nx: Any, *, alg: str, params: Mapping[str, Any], directed: bool, G: Optional[Any]
+) -> Tuple[Plottable, Any]:
     graph_with_nodes = _materialized_graph(base_graph)
     if G is not None:
         return graph_with_nodes, G
@@ -240,12 +212,19 @@ def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Option
     assert graph_with_nodes._destination is not None
 
     nodes_pdf = _as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
-    edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
+    source, destination = graph_with_nodes._source, graph_with_nodes._destination
     edges_df = getattr(graph_with_nodes, "_edges", None)
+    weight = params.get("weight") if alg == "pagerank" else None
+    edge_columns = pagerank_edge_columns(edges_df, source, destination, weight)
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else _as_pandas_frame(edges_df, edge_columns)
 
+    node_ids = nodes_pdf[graph_with_nodes._node].tolist()
+    if alg == "pagerank":
+        return graph_with_nodes, networkx_pagerank_graph(
+            nx, node_ids, edges_pdf, source, destination, directed=directed, weight=weight
+        )
     graph_nx = nx.DiGraph() if directed else nx.Graph()
-    graph_nx.add_nodes_from(nodes_pdf[graph_with_nodes._node].tolist())
+    graph_nx.add_nodes_from(node_ids)
     if not edges_pdf.empty:
         graph_nx.add_edges_from(edges_pdf[list(edge_columns)].itertuples(index=False, name=None))
     return graph_with_nodes, graph_nx
@@ -476,7 +455,7 @@ def compute_networkx(
     :type alg: str
     :param out_col: Optional output column name for single-column node/edge algorithms. Replaces an existing column of that name, but raises ``ValueError`` for a bound node ID, source, destination or edge ID column.
     :type out_col: Optional[str]
-    :param params: Keyword parameters forwarded to the selected NetworkX algorithm.
+    :param params: Keyword parameters forwarded to the selected NetworkX algorithm. For ``pagerank``, ``weight`` names an edge column (or an edge attribute of ``G``) with finite, non-negative weights; without it every edge counts as one.
     :type params: Optional[Mapping[str, Any]]
     :param directed: Whether to build a directed NetworkX graph from the current graph.
     :type directed: bool
@@ -489,6 +468,11 @@ def compute_networkx(
         ::
 
             g2 = g.compute_networkx("degree_centrality", out_col="degree_score")
+
+    **Example: Weighted PageRank**
+        ::
+
+            g2 = g.compute_networkx("pagerank", params={"weight": "amount"})
 
     **Example: HITS**
         ::
@@ -512,7 +496,7 @@ def compute_networkx(
         # validate the materialized edges that are scored and written back, read once
         graph = _materialized_graph(self)
         _reject_missing_endpoint_ids(graph, alg)
-    graph_with_nodes, graph_nx = _networkx_graph(graph, nx, directed=directed, G=G)
+    graph_with_nodes, graph_nx = _networkx_graph(graph, nx, alg=alg, params=params_dict, directed=directed, G=G)
     value_columns = _normalized_value_columns(alg, out_col)
     if result_kind != "graph":
         error = structural_output_error(graph_with_nodes, result_kind, value_columns)
