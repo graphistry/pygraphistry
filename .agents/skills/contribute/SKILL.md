@@ -55,6 +55,19 @@ State which local and remote forms support it, what happens when omitted,
 and any extra execution cost or sensitive output. Identify unavailable
 environments so maintainers can pick up those checks.
 
+## When CI reports several failures
+
+Start with the earliest failing prerequisite on your latest commit. If a
+coverage job cannot download a report, check whether the test job ran and
+uploaded it. Include the first failing job link and the local command you
+tried. Flag missing infrastructure for maintainers. A missing report alone
+does not identify an untested line.
+
+For file conversions, compare values, types, column names and row order
+after serialization. Include an empty result, a limit inside one partition
+and a limit crossing partitions. If a device is unavailable, describe the
+untested case and give maintainers a small public fixture.
+
 ## What to paste in the pull request
 
 Especially when a pull request is written or assisted by a coding agent, make the description self-contained so a reviewer can see what was tested without digging through logs:

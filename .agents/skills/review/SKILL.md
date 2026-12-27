@@ -9,6 +9,16 @@ description: |
 
 # PR Review (pygraphistry)
 
+## Conversion and execution controls
+
+For lazy scans, verify projection, filters, row indices, partition columns and
+explicit types after the actual I/O round trip. Compare with a homogeneous
+control on the same engine. When native execution rejects a feature, verify
+the precise refusal and record it separately from successful execution.
+A passing refusal test does not demonstrate GPU support. For partition timing,
+distinguish repeated references from distinct files and pair limited and
+unlimited scans against the same baseline.
+
 ## Invocation
 
 ```text

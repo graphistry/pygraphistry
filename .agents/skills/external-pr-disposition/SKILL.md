@@ -100,6 +100,22 @@ required changes from checks maintainers own. Do not repeat pending requests.
 Record the verified permalink, owner and next trigger. A new push during
 drafting requires reconciliation before posting.
 
+## Triage before requesting another contributor round
+
+- Match the PR head to its checks, statuses, review and CI approval. Refresh
+  on a mismatch. Track merge conflicts separately from CI. A green old head
+  can conflict with the current base. An absent required check is unresolved.
+- Trace a failed summary or artifact download to the job that should have
+  produced it. For example, lint may skip a test job while the coverage job
+  still runs. Ask for coverage changes only when a measured gap supports them.
+  If all prerequisites passed, check the workflow conditions and artifact names.
+- Review the oldest unanswered contributions and recent author updates each
+  cycle. Check human replies and parallel maintainer work before deciding who
+  owes the next step. A bot message or an editable fork grants no authority.
+- Track acknowledged, validated and landed changes separately. Record a head,
+  evidence, next owner and resume condition. After a maintainer push, verify
+  the resulting SHA and restart affected checks before proposing a merge.
+
 ## Which decisions belong in the report
 
 Apply this filter at every queue size, including a single PR. Check current owner
