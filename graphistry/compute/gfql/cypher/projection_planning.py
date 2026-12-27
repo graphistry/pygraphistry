@@ -29,10 +29,11 @@ def _node_property_expr_aliases(
     params: Optional[Mapping[str, object]],
     line: int,
     column: int,
+    allow_edge_properties: bool = False,
 ) -> Optional[Set[str]]:
-    """Node aliases read as ``alias.prop`` in a scalar expression over node properties.
+    """Collect property references supported by the selected binding route.
 
-    Returns ``None`` for anything else: bare alias refs, edge aliases, nested
+    Returns ``None`` for anything else: bare alias refs, ineligible edges, nested
     property chains, or expressions that do not parse here. Those keep the
     conservative source-table path.
     """
@@ -59,7 +60,10 @@ def _node_property_expr_aliases(
             if (
                 isinstance(current.value, Identifier)
                 and current.value.name in alias_targets
-                and isinstance(alias_targets[current.value.name], ASTNode)
+                and (
+                    isinstance(alias_targets[current.value.name], ASTNode)
+                    or (allow_edge_properties and isinstance(alias_targets[current.value.name], ASTEdge))
+                )
             ):
                 aliases.add(current.value.name)
                 return
@@ -85,6 +89,7 @@ def _projection_reads_node_properties(
     params: Optional[Mapping[str, object]],
     bag_preserving_whole_row_aliases: AbstractSet[str],
     allow_shadowed_order_by_aliases: bool = False,
+    allow_edge_properties: bool = False,
 ) -> bool:
     """Check projection and ordering expressions for binding-row eligibility."""
     texts = [(item.expression.text, item.span.line, item.span.column, alias_targets) for item in items]
@@ -114,7 +119,7 @@ def _projection_reads_node_properties(
             continue
         bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
         if bare is not None and bare.group(1) in targets:
-            if isinstance(targets[bare.group(1)], ASTEdge) and relationship_count < 2:
+            if isinstance(targets[bare.group(1)], ASTEdge) and relationship_count < 2 and not allow_edge_properties:
                 return False
             if not isinstance(targets[bare.group(1)], (ASTNode, ASTEdge)):
                 return False
@@ -126,6 +131,7 @@ def _projection_reads_node_properties(
             params=params,
             line=line,
             column=column,
+            allow_edge_properties=allow_edge_properties,
         )
         if not prop_aliases:
             return False
@@ -818,7 +824,16 @@ def _whole_node_projection_routing(
     final_whole_node_binding_rows = (
         plan.clause_kind == "return"
         and not query.with_stages
-        and not query.return_is_reentry_carry
+        and (
+            not query.return_is_reentry_carry
+            or plan.all_source_aliases is not None
+            or any(
+                isinstance(rel, RelationshipPattern) and rel.variable is None
+                and rel.max_hops is not None and not rel.to_fixed_point
+                for clause in query.matches
+                for rel in _match_pattern_elements(clause)
+            )
+        )
         and query.return_.distinct
         and not any(clause.optional for clause in query.matches)
         and bool(plan.whole_row_output_names)
@@ -855,15 +870,18 @@ def _bag_preserving_whole_row_aliases(
         return frozenset()
     whole_row_sources = frozenset(plan.whole_row_sources.values())
     if query.return_is_reentry_carry and (
-        query.order_by is not None
-        or query.skip is not None
-        or query.limit is not None
-        or not query.return_.items
+        not query.return_.items
         or not all(item.expression.text.strip() in whole_row_sources for item in query.return_.items)
     ):
         return frozenset()
     if any(
         _is_variable_length_relationship_pattern(element)
+        and not (
+            query.return_is_reentry_carry
+            and element.variable is None
+            and element.max_hops is not None
+            and not element.to_fixed_point
+        )
         for clause in query.matches
         for element in _match_pattern_elements(clause)
         if isinstance(element, RelationshipPattern)

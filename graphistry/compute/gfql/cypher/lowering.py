@@ -2575,7 +2575,16 @@ def _forces_relationship_multiplicity_projection_bindings(
         for pattern in clause.patterns
         for rel in pattern
         if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
-    ] if order_by is not None else []
+    ] if order_by is not None or query.is_reentry_suffix else []
+    fixed_reentry = query.is_reentry_suffix and relationship_count == 1 and not ranges
+    single_undirected = relationship_count == 1 and any(
+        isinstance(rel, RelationshipPattern)
+        and rel.direction == "undirected"
+        and not _is_variable_length_relationship_pattern(rel)
+        for clause in query.matches
+        for pattern in clause.patterns
+        for rel in pattern
+    )
     bounded_unnamed = bool(ranges) and all(
         rel.variable is None and rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
     )
@@ -2585,9 +2594,10 @@ def _forces_relationship_multiplicity_projection_bindings(
         items, order_by,
         alias_targets=alias_targets,
         relationship_count=relationship_count,
+        allow_edge_properties=single_undirected or (fixed_reentry and not query.reentry_seed_only_distinct),
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
-        allow_shadowed_order_by_aliases=bounded_unnamed,
+        allow_shadowed_order_by_aliases=bounded_unnamed or fixed_reentry,
     )
 
 
