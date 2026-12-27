@@ -497,7 +497,8 @@ def test_fixed_path_order_by_preserves_each_match(engine, projection, expected):
     query = "MATCH (p)-[:LIKES]->(i), (p)-[:IN]->(c) RETURN " + projection
     result = _run_varlen_graph(nodes, edges, query, engine)
     assert result.columns.tolist() == (["city"] if "AS city" in projection else ["p"])
-    assert result.iloc[:, 0].tolist() == expected
+    actual = [None if pd.isna(value) else value for value in result.iloc[:, 0]]
+    assert actual == expected
 
 
 @pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
