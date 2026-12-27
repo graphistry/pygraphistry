@@ -33,11 +33,16 @@ observed behavior, environment, artifact and status. Explain exclusions.
 
 - Check architecture, reuse and the long-term plan. Name the prerequisite,
   its owner and release order when a temporary fix depends on a later change.
+- Run the same regression cases on the base and proposed head. Identify which
+  fail before the fix, which serve as controls and which could not run.
 - For persistent state, test upgrades, rollback, dependency and runtime changes,
   invalidation, permissions, corruption and concurrent access. Verify documented
   defaults, environment overrides and the off switch in a fresh process.
-- For optional dependencies, separate absent, installed without visible hardware
-  and installed with hardware. Test import order and actual backend dispatch.
+  Prove reuse on a second start with default paths and common permission masks.
+- For optional dependencies, separate absent, broken or partially loaded,
+  installed without visible hardware
+  and installed with hardware. Record device masking separately from missing
+  hardware. Test import order and actual backend dispatch.
   Record versions, controls and matched performance runs on affected workloads.
 - Separate passed, failed, skipped, cancelled and pending checks. A mock, skip
   or fallback gives no evidence for the target backend. Verify user documentation
