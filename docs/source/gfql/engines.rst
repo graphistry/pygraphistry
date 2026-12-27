@@ -437,3 +437,11 @@ Local Cypher uses the same selection options:
 .. code-block:: cypher
 
    CALL graphistry.pagerank.write({backend: 'scipy', engine: 'polars'})
+
+Optional cuDF imports
+---------------------
+
+Importing Graphistry and running pandas GFQL do not require cuDF or a visible
+GPU. You may import cuDF before or after Graphistry. Construct cuDF frames
+and select ``engine='cudf'`` for GPU execution. Installing RAPIDS alone does
+not make a GPU available to a container. Check device access separately.

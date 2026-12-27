@@ -1,28 +1,41 @@
 import logging
+from types import ModuleType
 import numpy as np
 import pandas as pd
-from typing import Optional, Union, Callable, List, TYPE_CHECKING, Any, Tuple, cast
+from typing import Optional, Union, Callable, List, Protocol, TYPE_CHECKING, Any, Tuple, Type, TypeVar, cast
+from typing_extensions import TypeGuard
 
+from graphistry.compute.dataframe_utils import loaded_cudf
 from graphistry.plugins_types.embed_types import XSymbolic, ProtoSymbolic, TT
 from graphistry.utils.lazy_import import lazy_embed_import
 from .PlotterBase import Plottable
 from .compute.ComputeMixin import ComputeMixin
 
+_ObjT = TypeVar("_ObjT")
 
-def check_cudf():
+
+def check_cudf() -> Tuple[bool, Union[ModuleType, Type[object]]]:  # hygiene-ok: object-annotation -- legacy fallback returns object class
     try:
         import cudf
         return True, cudf
-    except:
+    except Exception:
         return False, object
-        
+
+
+class _SupportsToPandas(Protocol):
+    def to_pandas(self) -> pd.DataFrame:
+        ...
+
+
+def _is_cudf_df(obj: _ObjT) -> TypeGuard[_SupportsToPandas]:
+    cudf_mod = loaded_cudf()
+    return cudf_mod is not None and isinstance(obj, cudf_mod.DataFrame)
+
 
 if TYPE_CHECKING:
     MIXIN_BASE = ComputeMixin
 else:
     MIXIN_BASE = object
-
-has_cudf, cudf = check_cudf()
 
 
 
@@ -302,12 +315,12 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         """
         # this is temporary, will be fixed in future releases
         try:
-            if isinstance(self._nodes, cudf.DataFrame):
+            if _is_cudf_df(self._nodes):
                 self._nodes = self._nodes.to_pandas()
         except:
             pass
         try:
-            if isinstance(self._edges, cudf.DataFrame):
+            if _is_cudf_df(self._edges):
                 self._edges = self._edges.to_pandas()
         except:
             pass
@@ -437,7 +450,7 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         else:
             # this is temporary, will be removed after gpu feature utils
             try:
-                if isinstance(source, cudf.DataFrame):
+                if _is_cudf_df(source):
                     source = source.to_pandas()
             except:
                 pass
@@ -449,7 +462,7 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         else:
             # this is temporary, will be removed after gpu feature utils
             try:
-                if isinstance(relation, cudf.DataFrame):
+                if _is_cudf_df(relation):
                     relation = relation.to_pandas()
             except:
                 pass
@@ -461,7 +474,7 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         else:
             # this is temporary, will be removed after gpu feature utils
             try:
-                if isinstance(destination, cudf.DataFrame):
+                if _is_cudf_df(destination):
                     destination = destination.to_pandas()
             except:
                 pass
