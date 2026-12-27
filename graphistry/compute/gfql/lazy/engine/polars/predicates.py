@@ -351,18 +351,16 @@ def _temporal_str_cmp_expr(
     parsed = _parse_temporal_filter_scalar(val, dtype)
     if parsed is None:
         _raise_temporal_str_mismatch(col, dtype, val)
-    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and op is operator.eq:
+    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns":
         import datetime as _dt
 
         if not isinstance(parsed, _dt.datetime):
-            return pl.lit(False)
+            return pl.lit(False) if op is operator.eq else op(col_expr, pl.lit(parsed))
         ticks = _temporal_ns_tick_count(parsed)
         if ticks is None:
-            return pl.lit(False)
-        literal = pl.lit(ticks).cast(pl.Int64).cast(dtype)
-    else:
-        literal = pl.lit(parsed)
-    return op(col_expr, literal)
+            return pl.lit(False) if op is operator.eq else op(col_expr, pl.lit(parsed))
+        return op(col_expr.cast(pl.Int64), pl.lit(ticks, dtype=pl.Int64))
+    return op(col_expr, pl.lit(parsed))
 
 
 def _raise_numeric_temporal_mismatch(
@@ -429,12 +427,15 @@ def _cmp_expr(
             count = _utc_timestamp_count(ts, dtype.time_unit)
             if count is None:
                 return None
-            bound = pl.lit(count).cast(pl.Int64).cast(pl.Datetime(dtype.time_unit))
             if dtype.time_zone is None:
                 col_utc = col_expr.dt.replace_time_zone("UTC")
             else:
                 col_utc = col_expr.dt.convert_time_zone("UTC")
-            return op(col_utc.dt.replace_time_zone(None), bound)
+            col_naive_utc = col_utc.dt.replace_time_zone(None)
+            if dtype.time_unit == "ns":
+                return op(col_naive_utc.cast(pl.Int64), pl.lit(count, dtype=pl.Int64))
+            bound = pl.lit(count).cast(pl.Int64).cast(pl.Datetime(dtype.time_unit))
+            return op(col_naive_utc, bound)
         # Date/Time/Duration columns cannot compare a datetime instant -> decline
         return None
 
