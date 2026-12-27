@@ -553,3 +553,32 @@ def test_unbounded_binding_rows_share_lazy_edge_positions(first_unbounded):
         rows = rows.collect()
     assert rows["d"].to_list() == [2]
     assert scans == 1
+
+
+@polars_only
+@pytest.mark.parametrize("markers, expected", [
+    ({"edge_id": [5, 6]}, []),
+    ({"s": [0, 1], "d": [1, 2]}, []),
+    ({"src": [0, 1], "dst": [1, 2]}, []),
+    ({}, [2]),
+])
+def test_unbounded_snapshot_keeps_label_resolution(markers, expected):
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+    from graphistry.compute.gfql.strictness import strictness_scope
+
+    edges = pl.DataFrame({"u": [0, 1], "v": [1, 2], "type": ["X", "X"], **markers})
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2]}), "id").edges(edges.lazy(), "u", "v")
+    ops = [
+        graphistry.n({"id": 0}, name="a"),
+        graphistry.e_forward({"label__X": True}),
+        graphistry.n(name="b"),
+        graphistry.e_forward({"type": "X"}, to_fixed_point=True),
+        graphistry.n(name="d"),
+    ]
+    with strictness_scope("quiet"):
+        result = binding_rows_polars(graph, [op.to_json() for op in ops])
+        assert result is not None
+        rows = result._nodes
+        if isinstance(rows, pl.LazyFrame):
+            rows = rows.collect()
+        assert rows["d"].to_list() == expected

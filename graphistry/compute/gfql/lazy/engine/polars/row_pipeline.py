@@ -3491,15 +3491,12 @@ def _binding_rows_polars_outcome(
             for left, right in zip(edge_steps, edge_steps[1:])
         ):
             if all(step._name is None for step in edge_steps):
-                from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
-
                 required = {src, dst, _ident_col}
                 for step in edge_steps:
-                    for key, value in (step.edge_match or {}).items():
-                        resolved = resolve_filter_column_or_absent(edges_lf, key, value)
-                        if resolved is not None:
-                            required.add(resolved[0])
-                edges_lf = edges_lf.select(sorted(required))
+                    required.update(step.edge_match or {})
+                # Missing keys may resolve through label aliases that depend on the full schema.
+                if required.issubset(edges_lf.collect_schema().names()):
+                    edges_lf = edges_lf.select(sorted(required))
             edges_lf = _lazy_collect(edges_lf, site=CpuCollectSite.VARIABLE_LENGTH).lazy()
         trail_cols_pl: List[str] = []
         previous_relationship_scope = 0
