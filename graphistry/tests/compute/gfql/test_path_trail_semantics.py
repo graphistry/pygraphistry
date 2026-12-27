@@ -512,13 +512,17 @@ def test_varlen_scope_aware_alias_and_unbounded_distinct_controls(
             res = res.collect()
         return res[col].to_list() if hasattr(res[col], "to_list") else res[col].tolist()
 
-    # 1. Relationship alias matching a property name (`id` vs `y.id`) or quoted literal (`'r'`)
+    # 1. Relationship alias matching a property name (`id` vs `y.id`), quoted literal (`'r'`), or keys(y)
     assert _run_col(
         "MATCH (x {id:0})-[id*1..2]->(y) RETURN y.id AS y ORDER BY y"
     ) == [1, 1, 1, 1, 2, 2]
     assert _run_col(
         "MATCH (x {id:0})-[r*1..2]->(y) RETURN y.id AS y, 'r' AS tag ORDER BY y"
     ) == [1, 1, 1, 1, 2, 2]
+    if engine_mode == "pandas":
+        assert _run_col(
+            "MATCH (x {id:0})-[r*1..2]->(y) RETURN y.id AS y, keys(y) AS k ORDER BY y"
+        ) == [1, 1, 1, 1, 2, 2]
 
     # 2. Unbounded DISTINCT preserves reachable node set [0, 1, 2]
     assert _run_col(

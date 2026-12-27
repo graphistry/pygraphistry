@@ -139,6 +139,7 @@ def _expr_referenced_aliases(
     from graphistry.compute.gfql.cypher import lowering as _lowering
     from graphistry.compute.gfql.expr_parser import (
         ExprNode,
+        FunctionCall,
         GFQLExprParseError,
         Identifier,
         ListComprehension,
@@ -194,6 +195,15 @@ def _expr_referenced_aliases(
                 _visit(current.predicate, inner_shadowed)
             if current.projection is not None:
                 _visit(current.projection, inner_shadowed)
+            return
+        if isinstance(current, FunctionCall):
+            args = (
+                current.args[:1]
+                if current.name in {"__node_keys__", "__edge_keys__"}
+                else current.args
+            )
+            for arg in args:
+                _visit(arg, local_shadowed)
             return
         for child in iter_expr_children(current):
             _visit(child, local_shadowed)

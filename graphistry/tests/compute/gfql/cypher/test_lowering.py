@@ -12213,9 +12213,18 @@ def test_multihop_quoted_dotted_alias_preserved_in_residual_where() -> None:
     compiled = cypher_to_gfql(
         "MATCH (x {id:0})-[`r.1`*1..2]->(y) WHERE `r.1` IS NOT NULL RETURN y.id AS y"
     )
-    edge_ops = [op for op in compiled.chain if isinstance(op, ASTEdge)]
-    assert len(edge_ops) == 1
-    assert edge_ops[0]._name == "r.1"
+    rows_ops = [op for op in compiled.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert len(rows_ops) == 1
+    assert rows_ops[0].params["binding_ops"][1].get("name") == "r.1"
+    assert "r.1" in (rows_ops[0].params.get("attach_prop_columns") or {})
+
+    compiled_unused = cypher_to_gfql(
+        "MATCH (x {id:0})-[`r.1`*1..2]->(y) RETURN y.id AS y"
+    )
+    rows_ops_unused = [op for op in compiled_unused.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert len(rows_ops_unused) == 1
+    assert rows_ops_unused[0].params["binding_ops"][1].get("name") is None
+    assert "r.1" not in (rows_ops_unused[0].params.get("attach_prop_columns") or {})
 
 
 def test_string_cypher_executes_unbounded_cycle_trail_termination() -> None:
