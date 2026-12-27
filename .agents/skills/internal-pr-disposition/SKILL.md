@@ -24,6 +24,30 @@ PRs**. For external (fork) contributor PRs, use
 3. **Reproduce claims before reporting.** Do not report unverified worker/subagent claims
    as passing gates.
 
+## Which decisions belong in the report
+
+Apply this filter at every queue size, including a single PR. Check current owner
+instructions, standing grants, holds, and the latest head before drafting.
+
+- Lead with decisions only the owner can make now. State what the answer unlocks,
+  the options, your recommendation, and exact reply or clearance text. Rank by
+  current owner priorities, then impact and urgency, including time-sensitive
+  customer deliverables and contributors waiting for a decision.
+- A standing grant counts as approval within its scope. Push the maintainer's
+  own commits to their own PR branches after verifying ownership, destination,
+  checks and a safe fast-forward. Preserve draft state. This grants no merge,
+  force-push, publication of private material, or changes to a contributor's fork.
+- Exclude routine work, already authorized actions, unchanged holds and unfinished
+  engineering checks from decision requests. Reopen a decision only when the
+  owner can resolve a specific blocker or new evidence changes the choice.
+- If nothing qualifies, say so. Keep requested status separate. Record the
+  responsible person or lane, next check and evidence of completion. Verify the
+  resulting head, CI run or comment before marking work done. A dispatch alone
+  does not establish completion.
+
+For external CI, follow the screening and automatic approval procedure in
+[external-pr-disposition](../external-pr-disposition/SKILL.md).
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables or
@@ -31,11 +55,6 @@ PRs**. For external (fork) contributor PRs, use
 - **Bare actionable URL on its own line, unwrapped.** Put
   `https://github.com/graphistry/pygraphistry/pull/<N>` on its own line with no markdown
   link wrapper, no angle brackets, and no trailing prose.
-- **Strict priority order when `>15` PRs.** Order top-down:
-  1. Ready to merge (CI green, converged, perf verified, commercial-sensitive first)
-  2. Blocked on priority benchmarks / GPU verification / upstream stack PR
-  3. Active review / Wave 2-3 repairs in progress
-  4. Parked / superseded / ready to close
 - **Plain-English engineering context (no checkbox soup).** Explain the user-visible change,
   how the code works (files, design, choke-point/single-pass check), red-before-green
   verification, sister-engine / lazy-Parquet gaps, and real risks/limits.
