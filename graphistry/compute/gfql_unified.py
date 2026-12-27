@@ -39,6 +39,7 @@ from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.cypher.ast import CypherParams
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
+from graphistry.compute.gfql.identifiers import identifier_tokens
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
@@ -60,6 +61,7 @@ from graphistry.compute.gfql.cypher.reentry.execution import (
     REENTRY_DUPLICATE_CARRIED_ROWS_REASON as _REENTRY_DUPLICATE_CARRIED_ROWS_REASON,
     REENTRY_WHOLE_ROW_SUGGESTION as _REENTRY_WHOLE_ROW_SUGGESTION,
     apply_optional_reentry_null_fill as _apply_optional_reentry_null_fill,
+    _bind_reentry_graph,
     compiled_query_freeform_reentry_state as _compiled_query_freeform_reentry_state,
     compiled_query_reentry_state as _compiled_query_reentry_state,
     compiled_query_scalar_reentry_state as _compiled_query_scalar_reentry_state,
@@ -1760,7 +1762,7 @@ def _execute_compiled_query_via_physical_plan(
 
         _FastPathName = Literal[
             "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
-            "seeded_lazy_converging", "seeded_three_hop",
+            "seeded_lazy_converging", "seeded_three_hop", "lazy_hop_rows",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 
@@ -1866,6 +1868,33 @@ def _execute_compiled_query_via_physical_plan(
                 engine=engine, policy=policy, context=context, start_nodes=start_nodes))
         if fast_lookup is not None:
             return _read_returned_nan_as_null(fast_lookup)
+        if (
+            policy is None
+            and start_nodes is None
+            and compiled_query.empty_result_row is None
+            and "cypher-fast" not in {
+                route.strip()
+                for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
+                if route.strip()
+            }
+            and resolve_engine(
+                EngineAbstract(engine) if isinstance(engine, str) else engine,
+                base_graph,
+            ) == Engine.POLARS
+        ):
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.lazy_hop_rows import (
+                try_execute_lazy_hop_rows,
+            )
+
+            fast_hop_rows = _try_fast(
+                "lazy_hop_rows",
+                lambda: try_execute_lazy_hop_rows(
+                    base_graph, compiled_query, physical_plan,
+                    engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                ),
+            )
+            if fast_hop_rows is not None:
+                return fast_hop_rows
         from graphistry.compute.gfql.index.or_bindings import prepare_indexed_or_bindings
         indexed_dispatch = None
         if policy is None and start_nodes is None and compiled_query.empty_result_row is None:
@@ -2094,6 +2123,20 @@ def _per_row_reduction(suffix: Sequence[ASTObject]) -> List[ASTCall]:
     return kept
 
 
+_CallParam = Union[None, bool, int, float, str, Mapping[str, Any], Sequence[Any]]
+
+
+def _identifiers_read(value: "_CallParam") -> Set[str]:
+    """Identifiers named by any expression text inside call parameters."""
+    if isinstance(value, str):
+        return identifier_tokens(value)
+    if isinstance(value, dict):
+        return _identifiers_read(list(value.values()))
+    if isinstance(value, (list, tuple)):
+        return set().union(*map(_identifiers_read, value)) if value else set()
+    return set()
+
+
 def _distinct_ignoring_hidden_carries(
     ops: Sequence[ASTObject], rows: Plottable, compiled_query: CompiledCypherQuery,
 ) -> List[ASTObject]:
@@ -2102,8 +2145,9 @@ def _distinct_ignoring_hidden_carries(
     if table is None or not out or not isinstance(out[0], ASTCall) or out[0].function != "distinct" or out[0].params:
         return out
     projection = compiled_query.result_projection
-    read = str([op.params for op in out[1:] if isinstance(op, ASTCall)])
-    read += str([column.source_name for column in projection.columns] if projection is not None else [])
+    read = _identifiers_read([op.params for op in out[1:] if isinstance(op, ASTCall)])
+    if projection is not None:
+        read |= _identifiers_read([column.source_name for column in projection.columns])
     visible = [
         name for name in map(str, table.columns)
         if not name.startswith(REENTRY_HIDDEN_COLUMN_PREFIX) or name in read
@@ -2127,6 +2171,44 @@ def _split_reentry_cross_row_suffix(
             reduction: List[ASTObject] = list(_per_row_reduction(combined))
             return list(chain_ops[:index]) + reduction, combined
     return None
+
+
+_ROW_SET_CALLS = ("distinct", "order_by", "skip", "limit")
+
+
+def _table_height(table: Optional[DataFrameT]) -> int:
+    """Rows of a result table. A LazyFrame has no len(): it is counted by a one-row collect, not materialised."""
+    if table is None:
+        return 0
+    if _is_polars_frame(table):
+        import polars as pl
+        if isinstance(table, pl.LazyFrame):
+            from graphistry.compute.gfql.lazy import collect_cpu
+            return int(collect_cpu(table.select(pl.len())).item())
+    return len(table)
+
+
+def _split_optional_reentry_tail(
+    compiled_query: CompiledCypherQuery,
+) -> Tuple[CompiledCypherQuery, List[ASTObject], bool]:
+    """``(query, deferred_calls, blocked)``: DISTINCT / ORDER BY / SKIP / LIMIT must see the null-extended rows.
+
+    ``blocked`` says they cannot be moved after the fill, so the answer is only right when no row is filled in.
+    """
+    ops = list(compiled_query.chain.chain)
+    start = next(
+        (i for i, op in enumerate(ops) if isinstance(op, ASTCall) and op.function in _ROW_SET_CALLS), None,
+    )
+    if start is None:
+        return compiled_query, [], False
+    tail = ops[start:]
+    movable = compiled_query.result_projection is None and all(
+        isinstance(op, ASTCall) and op.function in _ROW_SET_CALLS for op in tail
+    )
+    if not movable:
+        blocked = any(not (isinstance(op, ASTCall) and op.function == "distinct") for op in tail)
+        return compiled_query, [], blocked
+    return replace(compiled_query, chain=Chain(ops[:start], where=compiled_query.chain.where)), tail, False
 
 
 def _execute_compiled_query_with_reentry_impl(
@@ -2403,14 +2485,19 @@ def _execute_compiled_query_with_reentry_impl(
                 context=context,
             )
         return empty_result
+    fills_rows = compiled_query.optional_reentry and compiled_query.start_nodes_query is not None
+    run_query, deferred_tail, tail_blocked = (
+        _split_optional_reentry_tail(compiled_query) if fills_rows else (compiled_query, [], False)
+    )
     result = _execute_compiled_query(
         compiled_base_graph,
-        compiled_query=compiled_query,
+        compiled_query=run_query,
         engine=engine,
         policy=policy,
         context=context,
         start_nodes=start_nodes,
     )
+    matched_rows = _table_height(result._nodes) if tail_blocked else 0
 
     # Optional reentry null-fill: if the reentry MATCH is OPTIONAL, prefix
     # rows that didn't match need null-filled entries in the result.
@@ -2424,6 +2511,19 @@ def _execute_compiled_query_with_reentry_impl(
             aggregate_fill_values=_optional_reentry_aggregate_fill_values(compiled_query),
             carried_outputs=_carried_output_sources(compiled_query),
         )
+        if tail_blocked and _table_height(result._nodes) > matched_rows:
+            raise _reentry_validation_error(
+                "Cypher OPTIONAL MATCH after WITH cannot yet apply ORDER BY, SKIP or LIMIT to rows it fills in for "
+                "unmatched carried rows",
+                value="optional_reentry",
+                suggestion="RETURN plain properties with aliases and order by the aliases, or use MATCH.",
+                field="optional_reentry",
+            )
+        if deferred_tail:
+            # the filled table carries no source / destination bindings when an edge id is bound: borrow the base graph's
+            filled = _bind_reentry_graph(base_graph, result._nodes)
+            filled._edges = result._edges
+            result = _chain_dispatch(filled, Chain(deferred_tail), engine, policy, context)
 
     return result
 
@@ -3339,6 +3439,52 @@ def _gfql_with_strictness(
 
 
 
+_FLOAT64_EXACT_INT = 2 ** 53
+
+
+def _same_path_polars_to_pandas(g: Plottable, chain_obj: Chain) -> Plottable:
+    """Convert Polars input as AUTO does, declining compared integers float64 cannot hold exactly."""
+    import polars as pl
+    from graphistry.compute.ComputeMixin import _coerce_input_formats
+
+    frame_of_alias: Dict[str, str] = {}
+    for op in chain_obj.chain:
+        if isinstance(op, (ASTNode, ASTEdge)) and op._name:
+            frame_of_alias[op._name] = "nodes" if isinstance(op, ASTNode) else "edges"
+    compared: Dict[str, Set[str]] = {"nodes": set(), "edges": set()}
+    for clause in chain_obj.where:
+        for ref in (clause.left, clause.right):
+            if ref.alias in frame_of_alias:
+                compared[frame_of_alias[ref.alias]].add(ref.column)
+    # Collect lazy input once: the bounds check and the conversion then see the same rows.
+    if isinstance(g._nodes, pl.LazyFrame):
+        g = g.nodes(g._nodes.collect(), g._node)
+    if isinstance(g._edges, pl.LazyFrame):
+        g = g.edges(g._edges.collect(), g._source, g._destination)
+    # These integer types never exceed 2**53, so they need no bounds scan.
+    narrow = {pl.Int8, pl.Int16, pl.Int32, pl.UInt8, pl.UInt16, pl.UInt32}
+    for kind, columns in compared.items():
+        frame = g._nodes if kind == "nodes" else g._edges
+        if not columns or not isinstance(frame, pl.DataFrame):
+            continue
+        ints = sorted(c for c in columns if c in frame.schema and frame.schema[c].is_integer() and frame.schema[c] not in narrow)
+        if not ints:
+            continue
+        bounds = frame.select(
+            [pl.col(c).min().alias(f"{c}__min") for c in ints]
+            + [pl.col(c).max().alias(f"{c}__max") for c in ints]
+        ).row(0, named=True)
+        for c in ints:
+            lo, hi = bounds[f"{c}__min"], bounds[f"{c}__max"]
+            if (lo is not None and lo < -_FLOAT64_EXACT_INT) or (hi is not None and hi > _FLOAT64_EXACT_INT):
+                raise NotImplementedError(
+                    f"same-path WHERE compares {kind} column {c!r} with integers beyond +/-2**53; "
+                    "engine='pandas' cannot yet compare these exactly on Polars input and could "
+                    "drop valid matches (no silent fallback; parity-or-error by design)"
+                )
+    return _coerce_input_formats(g, Engine.PANDAS)
+
+
 def _chain_dispatch(
     g: Plottable,
     chain_obj: Chain,
@@ -3380,6 +3526,8 @@ def _chain_dispatch(
         abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
         is_cudf = resolve_engine(abstract_engine, g) == Engine.CUDF
         engine_enum = Engine.CUDF if is_cudf else Engine.PANDAS
+        if engine_enum == Engine.PANDAS and (is_polars_df(g._nodes) or is_polars_df(g._edges)):
+            g = _same_path_polars_to_pandas(g, chain_obj)
         if first_row_pipeline_idx is not None:
             same_path_prefix = chain_obj.chain[:first_row_pipeline_idx]
             row_suffix = chain_obj.chain[first_row_pipeline_idx:]

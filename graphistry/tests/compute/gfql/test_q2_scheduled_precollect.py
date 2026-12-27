@@ -600,3 +600,41 @@ def test_a_hint_on_a_rows_call_without_binding_ops_is_ignored():
     plain = g.gfql([call("rows", {"table": "edges"})], engine="polars")._nodes
     hinted = g.gfql([call("rows", {"table": "edges", "pre_collect_predicates": hint})], engine="polars")._nodes
     assert plain.height == 1 and hinted.rows() == plain.rows()
+
+
+def _hinted_query(where):
+    from graphistry.compute.ast import call, e_forward, n
+    from graphistry.compute.chain import serialize_binding_ops
+
+    ops = [n(name="s"), e_forward(name="a"), n(name="m"), e_forward(name="b"), n(name="t")]
+    hint = [{"kind": "expr", "text": "a.x + 1 <= b.x", "left_column": "a.x", "right_column": "b.x"}]
+    return [call("rows", {"binding_ops": serialize_binding_ops(ops), "pre_collect_predicates": hint}),
+            call("where_rows", {"expr": where})]
+
+
+def _one_path_graph():
+    nodes = pl.DataFrame({"id": [1, 2, 3]})
+    edges = pl.DataFrame({"s": [1, 2], "d": [2, 3], "f": [1, 0], "g": [0, 0], "x": [10, 0]})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+_NOT_REQUIRED = [
+    "a.f = 1 OR a.g = 2 AND a.x + 1 <= b.x",
+    "a.x + 1 <= b.x AND a.g = 2 OR a.f = 1",
+    "CASE WHEN a.g = 2 AND a.x + 1 <= b.x AND a.g = 3 THEN false ELSE true END",
+]
+
+
+@pytest.mark.parametrize("where", _NOT_REQUIRED, ids=["or-before", "or-after", "case"])
+def test_a_hand_written_hint_the_where_does_not_require_drops_no_row(where):
+    out = _one_path_graph().gfql(_hinted_query(where), engine="polars")._nodes
+    assert out.height == 1
+
+
+@pytest.mark.route_engaged("q2-scheduled-precollect")
+@pytest.mark.parametrize("where,served", [("a.f = 1 AND a.x + 1 <= b.x", True)] + [(w, False) for w in _NOT_REQUIRED],
+                         ids=["required", "or-before", "or-after", "case"])
+def test_only_a_hint_the_where_requires_is_applied(where, served):
+    from graphistry.tests.compute.gfql.engagement import assert_fast_path
+
+    assert_fast_path(_one_path_graph(), _hinted_query(where), "q2_scheduled_precollect", served=served, engine="polars")
