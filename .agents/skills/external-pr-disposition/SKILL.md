@@ -144,6 +144,24 @@ before approval and verify the run state afterward. A changed head requires a
 fresh screen. Respect explicit holds and stop on an incomplete or failed screen.
 CI approval grants no code review approval, public reply or merge.
 
+## When to merge
+
+Separate blockers to merging today from blockers to conditional approval.
+When behavior and repair scope are bounded and the remaining checks have
+objective pass criteria, propose one conditional grant. State the target,
+permitted edits, merge method and any separate authority needed for fork
+writes, replies, admin override or closure. Never infer one from another.
+
+Name the owner and the evidence needed for each outstanding gate. If approval
+must wait, explain the specific unresolved choice or risk and the trigger to
+revisit. Pending tests alone do not explain why the owner must wait.
+
+Before acting, recheck the actual head, base, scope, holds, review findings,
+linked issues and required CI. Re-screen changed outside content. Respect
+SHA restrictions. Stop on failed gates or out-of-scope changes. Once all
+authorized conditions hold, execute without re-asking and record the verified
+merge commit and issue state.
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
@@ -172,6 +190,8 @@ CI approval grants no code review approval, public reply or merge.
 https://github.com/graphistry/pygraphistry/pull/<number>
 
 - **ACTION:** `<MERGE | PREAUTHORIZE MERGE | MAINTAINER FINISH | REQUEST CHANGES | ASK AUTHOR TO MARK READY | HOLD / PERF-GATED | HOLD / PRIVATE | CLOSE>` — <1-line decision>
+- **Owner decision now** — <exact grant, existing authority or specific obstacle to preauthorization>
+- **Merge when** — <owners, observable pass criteria and stop conditions>
 - **Author / Head / Base / State:** `@<login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
 - **Closes linked issue:** <#number — VERIFIED | PARTIAL (remaining cases) | NOT CHECKED (reason), evidence per issue, or N/A if none>
 - **Why it did not land last time:** <concrete blocker>
