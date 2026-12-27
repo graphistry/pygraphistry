@@ -1025,10 +1025,7 @@ def _connected_join_two_star_fast_grouped_count(
         output_group_keys.append(key)
         group_prop_refs.append((key, prop_ref[1]))
 
-    # The join below is on `shared_alias`, so an output column carrying that same name
-    # (`RETURN count(p) AS n, c.city AS p`) would leave two columns called `p` and the merge
-    # fails with "The column label 'p' is not unique" (#3150). Decline the shape and let the
-    # general lowering answer it.
+    # A group key named like the shared alias leaves two columns called `p` and the merge fails.
     if shared_alias in output_group_keys or agg_alias == shared_alias:
         return None
 

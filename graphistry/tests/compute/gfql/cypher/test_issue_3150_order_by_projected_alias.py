@@ -10,12 +10,11 @@ not unique").
 openCypher null placement is pinned too: ASC puts nulls last, DESC puts them first.
 """
 
-import os
-
 import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 
 try:
     import polars
@@ -27,17 +26,11 @@ ENGINES = [
     pytest.param("polars", marks=pytest.mark.skipif(polars is None, reason="polars not installed")),
     pytest.param(
         "polars-gpu",
-        marks=[
-            pytest.mark.skipif(polars is None, reason="polars not installed"),
-            pytest.mark.skipif(
-                os.environ.get("TEST_POLARS_GPU") != "1",
-                reason="requires actual polars-gpu",
-            ),
-        ],
+        marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu"),
     ),
     pytest.param(
         "cudf",
-        marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"),
+        marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"),
     ),
 ]
 

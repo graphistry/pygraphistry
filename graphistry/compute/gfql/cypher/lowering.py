@@ -1421,9 +1421,7 @@ def _rewrite_connected_join_order_by_clause(
 ) -> Optional[OrderByClause]:
     if clause is None:
         return None
-    # ORDER BY resolves a name against the projected columns first, so an output may be named
-    # like a MATCH alias (`RETURN count(p) AS n, c.city AS p ... ORDER BY p`). Rewriting that
-    # item as the alias identity (`p.__gfql_node_id__`) made a projected scalar unorderable.
+    # ORDER BY reads projected columns first: an output named like a MATCH alias is not its identity.
     return replace(
         clause,
         items=tuple(
