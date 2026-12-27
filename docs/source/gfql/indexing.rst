@@ -542,15 +542,15 @@ collects, request a trace on a local graph:
    import polars as pl
    from graphistry import n, e_forward
 
-   edges = pl.DataFrame({"s": [1, 2], "d": [2, 3]}).lazy()
-   nodes = pl.DataFrame({"id": [1, 2, 3], "kind": ["a", "b", "b"]}).lazy()
-   g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
-   report = g.gfql_explain(
+   plan_edges = pl.DataFrame({"s": [1, 2], "d": [2, 3]}).lazy()
+   plan_nodes = pl.DataFrame({"id": [1, 2, 3], "kind": ["a", "b", "b"]}).lazy()
+   plan_graph = graphistry.edges(plan_edges, "s", "d").nodes(plan_nodes, "id")
+   plan_report = plan_graph.gfql_explain(
        [n({"kind": "a"}), e_forward(), n()],
        engine="polars", include_engine_plans=True,
    )
-   print(report["error"], report["total_ms"], report["collect_ms"])
-   for step in report["engine_plans"]:
+   print(plan_report["error"], plan_report["total_ms"], plan_report["collect_ms"])
+   for step in plan_report["engine_plans"]:
        print(step["op"], step["engine"], step["output_shape"], step["elapsed_ms"])
        print(step["plan"])
 
