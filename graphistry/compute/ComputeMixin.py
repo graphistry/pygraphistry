@@ -9,6 +9,7 @@ from graphistry.compute.device_order import (
     ordered_vertex_ids,
 )
 from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
+from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -156,6 +157,21 @@ def _degree_agg(edges: Any, key_col: str, out_name: str, node_id: str) -> Any:
         .reset_index(name=out_name)
         .rename(columns={key_col: node_id})
     )
+
+
+def _match_nodes_by_dict(
+    nodes_df: DataFrameT, values: Dict[str, Union[List[object], np.ndarray, SeriesT]]
+) -> SeriesT:
+    """Mask of rows where every column in ``values`` holds one of its listed values."""
+    values = {
+        k: v if isinstance(v, np.ndarray) or isinstance(v, list) else v.to_numpy()
+        for k, v in values.items()
+    }
+    hits = nodes_df[list(values.keys())].isin(values)
+    hits_s = hits[hits.columns[0]]
+    for c in hits.columns[1:]:
+        hits_s = hits_s & hits[c]
+    return hits_s
 
 
 class ComputeMixin(Plottable):
@@ -415,12 +431,20 @@ class ComputeMixin(Plottable):
     def drop_nodes(self, nodes):
         """
         return g with any nodes/edges involving the node id series removed
+
+        Nodes can also be a dictionary, as in keep_nodes()
+        When a dictionary, each key corresponds to a node column, and nodes will be dropped when all match
         """
 
         g = self
 
         if len(nodes) == 0:
             return g
+
+        if isinstance(nodes, dict):
+            # isin() on a dictionary compares with its keys, which are column names
+            g_nodes = g.materialize_nodes()
+            nodes = g_nodes._nodes[_match_nodes_by_dict(g_nodes._nodes, nodes)][g_nodes._node]
 
         g2 = g
 
@@ -465,16 +489,8 @@ class ComputeMixin(Plottable):
             if not is_cudf_values:
                 raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
             nodes = {g._node: nodes.to_numpy()}
-        nodes = {
-            k: v if isinstance(v, np.ndarray) or isinstance(v, list) else v.to_numpy()
-            for k, v in nodes.items()
-        }
 
-        hits = g._nodes[list(nodes.keys())].isin(nodes)
-        hits_s = hits[hits.columns[0]]
-        for c in hits.columns[1:]:
-            hits_s = hits_s & hits[c]
-        new_nodes = g._nodes[hits_s]
+        new_nodes = g._nodes[_match_nodes_by_dict(g._nodes, nodes)]
         new_node_ids = new_nodes[g._node].to_numpy()
         new_edges_hits_df = (
             g._edges[[g._source, g._destination]]
