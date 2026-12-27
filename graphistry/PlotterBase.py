@@ -2946,8 +2946,8 @@ class PlotterBase(Plottable):
 
     compute_networkx = compute_networkx
 
-    from_cugraph = from_cugraph
-    to_cugraph = to_cugraph
+    from_cugraph = bridge_polars_graph(Engine.CUDF)(from_cugraph)
+    to_cugraph = bridge_polars_graph(Engine.CUDF)(to_cugraph)
     compute_cugraph = bridge_polars_graph(Engine.CUDF)(compute_cugraph)
     layout_cugraph = bridge_polars_graph(Engine.CUDF)(layout_cugraph)
 
