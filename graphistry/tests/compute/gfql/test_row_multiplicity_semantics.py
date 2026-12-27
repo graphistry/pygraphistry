@@ -477,3 +477,33 @@ def test_relationship_binding_bags(engine: str, query: str, expected: List[int])
     if engine != "pandas" and isinstance(result, pl.LazyFrame):
         result = result.collect()
     assert result["v"].to_list() == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("alias", ["t", "a"])
+def test_undirected_projection_order_alias(engine: str, alias: str) -> None:
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 2], "eid": [4, 3, 5]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    query = f"MATCH (a)-[t]-(b) RETURN t.eid AS {alias} ORDER BY {alias}"
+    assert graph.gfql(query, engine=engine)._nodes[alias].to_list() == [3, 3, 4, 4, 5]
+
+
+@pytest.mark.parametrize("pattern", ["[p*1..2]->(x)-[*1..2]", "[*1..2]->(x)-[p*1..2]", "[*1..4]"])
+def test_distinct_range_prefix_keeps_endpoint_route(pattern: str) -> None:
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.cypher.lowering import CompiledCypherQuery, compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+
+    query = f"MATCH (s {{id: 0}})-{pattern}->(m) WITH DISTINCT m MATCH (m)-[t]->(d) RETURN t.eid AS v"
+    compiled = compile_cypher_query(parse_cypher(query))
+    assert isinstance(compiled, CompiledCypherQuery)
+    prefix = compiled.start_nodes_query
+    assert prefix is not None
+    steps = [op for op in prefix.chain.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert [step.params for step in steps] == [{"table": "nodes", "source": "m"}]
+    nodes = pd.DataFrame({"id": range(6)})
+    edges = pd.DataFrame({"s": [0, 0, 1, 1, 2, 3, 4], "d": [1, 1, 2, 2, 3, 4, 5], "eid": range(7)})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    expected = [2, 3, 4, 5, 6] if pattern == "[*1..4]" else [4, 5, 6]
+    assert sorted(graph.gfql(query, engine="pandas")._nodes["v"].to_list()) == expected

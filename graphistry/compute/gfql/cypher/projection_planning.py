@@ -828,8 +828,11 @@ def _whole_node_projection_routing(
             not query.return_is_reentry_carry
             or plan.all_source_aliases is not None
             or any(
-                isinstance(rel, RelationshipPattern) and rel.variable is None
-                and rel.max_hops is not None and not rel.to_fixed_point
+                relationship_count == 1
+                and isinstance(rel, RelationshipPattern)
+                and rel.variable is None
+                and rel.min_hops == 0
+                and rel.max_hops == 1
                 for clause in query.matches
                 for rel in _match_pattern_elements(clause)
             )

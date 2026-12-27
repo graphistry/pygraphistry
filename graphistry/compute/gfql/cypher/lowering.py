@@ -2597,7 +2597,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         allow_edge_properties=single_undirected or (fixed_reentry and not query.reentry_seed_only_distinct),
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
-        allow_shadowed_order_by_aliases=bounded_unnamed or fixed_reentry,
+        allow_shadowed_order_by_aliases=bounded_unnamed or fixed_reentry or single_undirected,
     )
 
 
