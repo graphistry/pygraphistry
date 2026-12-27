@@ -858,7 +858,7 @@ def _carried(before: Plottable, after: Plottable, written: Iterable[str]) -> Plo
 
 _TRAVERSAL_SOURCE_PARAMS: Dict[str, str] = {
     'bfs': 'start',
-    'bfs_edges': 'start',
+    'bfs_edges': 'source',
     'sssp': 'source',
     'shortest_path': 'source',
     'shortest_path_length': 'source',

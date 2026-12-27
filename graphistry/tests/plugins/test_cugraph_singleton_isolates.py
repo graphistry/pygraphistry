@@ -194,9 +194,12 @@ def _fake_cugraph(cudf: types.ModuleType, calls: List[str]) -> types.ModuleType:
             "vertex": pd.Series(verts, dtype=object if isinstance(verts[0], str) else np.int64),
         })
 
+    def bfs_edges(graph: Graph, source: Any) -> Any:
+        return bfs(graph, start=source)
+
     module.Graph = Graph  # type: ignore[attr-defined]
     module.bfs = bfs  # type: ignore[attr-defined]
-    module.bfs_edges = bfs  # type: ignore[attr-defined]
+    module.bfs_edges = bfs_edges  # type: ignore[attr-defined]
     module.sssp = sssp  # type: ignore[attr-defined]
     module.shortest_path = sssp  # type: ignore[attr-defined]
     module.shortest_path_length = sssp  # type: ignore[attr-defined]
@@ -313,7 +316,7 @@ def test_components_isolated_string_ids_and_singleton(fake_rapids, alg, directed
 
 
 @pytest.mark.parametrize("alg,param_key,expected_dist", [
-    ("bfs_edges", "start", 0),
+    ("bfs_edges", "source", 0),
     ("shortest_path", "source", 0.0),
     ("shortest_path_length", "source", 0.0),
 ])
@@ -419,3 +422,13 @@ def test_dask_cudf_edges_not_evaluated_with_len(fake_rapids, monkeypatch):
     res_bfs = g.compute_cugraph("bfs", out_col="answer", directed=True, params={"start": "a"})
     bfs_map = dict(zip(res_bfs._nodes["id"].tolist(), res_bfs._nodes["answer"].tolist()))
     assert bfs_map == {"a": 0, "b": 1}
+
+
+def test_bfs_edges_source_with_connected_and_isolated_vertices(fake_rapids):
+    graph = _graph(["a", "b", "c"], [("a", "b", 2.0)], id_dtype="str")
+    for source in ("a", "c"):
+        result = graph.compute_cugraph("bfs_edges", out_col="answer", params={"source": source})
+        distances = result._nodes.to_pandas().set_index("id")["answer"]
+        assert distances[source] == 0
+        if source == "a":
+            assert distances["b"] == 1
