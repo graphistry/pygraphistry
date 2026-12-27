@@ -1526,7 +1526,10 @@ def test_auto_engine_gfql_serves_polars_index_1767_cliff():
     for s in served:
         assert s.get("path") == "index", steps
         assert s.get("engine") == "polars", steps
-    assert out._nodes["destination"].to_list() == [101, 102]
+    # Two A edges lead to 101. Only DISTINCT collapses parallel matches.
+    assert out._nodes["destination"].to_list() == [101, 101, 102]
+    distinct = gi.gfql(q.replace("RETURN ", "RETURN DISTINCT "))
+    assert distinct._nodes["destination"].to_list() == [101, 102]
 
 
 @pytest.mark.route_engaged("index-hop")
@@ -1790,7 +1793,10 @@ class TestIndexAutoPreservesPolarsFrames:
         for s in served:
             assert s.get("path") == "index", steps
             assert s.get("engine") == "polars", steps
-        assert out._nodes["destination"].to_list() == [101, 102]
+        # Two A edges lead to 101. Only DISTINCT collapses parallel matches.
+        assert out._nodes["destination"].to_list() == [101, 101, 102]
+        distinct = gi.gfql(q.replace("RETURN ", "RETURN DISTINCT "))
+        assert distinct._nodes["destination"].to_list() == [101, 102]
         # value parity vs BOTH explicit-engine spellings of the same query
         gi_pl = g.gfql_index_all(engine="polars")
         out_pl = gi_pl.gfql(q, engine="polars")
