@@ -107,6 +107,35 @@ def test_single_endpoint_distinct_still_dedupes(engine):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-->(b) RETURN b.id + 1 AS x",
+    "MATCH (a)-->(b) WITH b.id + 1 AS x RETURN x",
+], ids=["return", "with"])
+def test_projection_expression_over_node_property_keeps_multiplicity(query, engine):
+    """A scalar expression over a node property keeps one row per match (#2948):
+    b.id is [2, 3, 3, 4], so b.id + 1 is [3, 4, 4, 5], not one row per node."""
+    assert _bag(_run(query, engine), "x") == [3, 4, 4, 5]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_projection_expression_order_by_keeps_multiplicity(engine):
+    df = _run("MATCH (a)-->(b) RETURN b.id + 1 AS x ORDER BY x DESC", engine)
+    assert [_scalar(v) for v in df["x"]] == [5, 4, 4, 3]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_projection_is_null_keeps_multiplicity(engine):
+    df = _run("MATCH (a)-->(b) RETURN b.age IS NULL AS x", engine)
+    assert _bag(df, "x") == [False, False, False, True]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_projection_arithmetic_order_by_keeps_multiplicity(engine):
+    df = _run("MATCH (a)-->(b) RETURN a.id AS x ORDER BY a.id * -1", engine)
+    assert [_scalar(v) for v in df["x"]] == [3, 2, 1, 1]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_single_endpoint_order_by_keeps_multiplicity(engine):
     """ORDER BY over the multiplicity bag: ordered compare."""
     df = _run("MATCH (a)-->(b) RETURN a.id AS id ORDER BY id", engine)
