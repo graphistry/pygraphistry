@@ -796,7 +796,8 @@ class ComputeMixin(Plottable):
 
         - Only cudf-polars 26.10.02 and 26.12.00: it wraps a private cudf-polars method. Others raise ValueError.
         - The returned graph holds its own host copy of both tables.
-        - Uploading a held column switches RMM's current device resource, which is process-wide, while it runs.
+        - Cache uploads are serialized across sessions. Other code using RMM concurrently can still observe
+          the temporary process-wide resource during a held upload.
         - ``gfql(..., gpu_keep="off")`` runs one query without the kept tables. ``gpu_keep=GpuKeep(max_bytes=...)``
           keeps a graph's tables for one query only, with no host copy (``GpuKeep`` is in ``...lazy.device_cache``).
 

@@ -199,6 +199,11 @@ class Backend(NamedTuple):
     assemble: Assemble
 
 
+# Every cache shares RMM's current resource. A per-cache lock cannot protect a
+# second session from observing a temporary resource or restoring it out of order.
+_RESOURCE_LOCK = threading.RLock()
+
+
 def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
     """The cudf-polars calls. Held columns are allocated from ``memory_resource``, else from the RMM resource that
     is current now (so a cap set on it applies); any other upload uses the query's own resource."""
@@ -208,22 +213,25 @@ def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
     DataFrame = importlib.import_module("cudf_polars.containers").DataFrame
     DataFrameScan = importlib.import_module("cudf_polars.dsl.ir").DataFrameScan
 
-    resource = memory_resource if memory_resource is not None else rmm.mr.get_current_device_resource()
+    with _RESOURCE_LOCK:
+        resource = memory_resource if memory_resource is not None else rmm.mr.get_current_device_resource()
 
     def upload(series: "pl.Series", stream: CudaStream, hold: bool) -> DeviceFrame:
-        if not hold:
-            return DataFrame.from_polars(pl.DataFrame([series]), stream=stream)
-        previous = rmm.mr.get_current_device_resource()
-        rmm.mr.set_current_device_resource(resource)  # RMM's current resource is process-wide
-        try:
-            device = DataFrame.from_polars(pl.DataFrame([series]), stream=stream)
-            device.stream.synchronize()  # later queries read it on other streams
-            return device
-        finally:
-            rmm.mr.set_current_device_resource(previous)
+        with _RESOURCE_LOCK:
+            if not hold:
+                return DataFrame.from_polars(pl.DataFrame([series]), stream=stream)
+            previous = rmm.mr.get_current_device_resource()
+            rmm.mr.set_current_device_resource(resource)
+            try:
+                device = DataFrame.from_polars(pl.DataFrame([series]), stream=stream)
+                device.stream.synchronize()  # later queries read it on other streams
+                return device
+            finally:
+                rmm.mr.set_current_device_resource(previous)
 
     def assemble(parts: List[Tuple[str, DeviceFrame]], stream: CudaStream) -> DeviceFrame:
-        return DataFrame([one.columns[0].copy().rename(name) for name, one in parts], stream=stream)
+        with _RESOURCE_LOCK:
+            return DataFrame([one.columns[0].copy().rename(name) for name, one in parts], stream=stream)
 
     return Backend(DataFrameScan, str(cudf_polars.__version__), upload, assemble)
 

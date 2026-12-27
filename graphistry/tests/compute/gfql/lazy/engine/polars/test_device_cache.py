@@ -204,6 +204,57 @@ def _module(**names):
     return types.SimpleNamespace(**names)
 
 
+def _fake_rmm(monkeypatch, frame, current):
+    rmm = _module(mr=_module(get_current_device_resource=lambda: current[0],
+                             set_current_device_resource=lambda resource: current.__setitem__(0, resource)))
+    for name, module in {
+        "rmm": rmm, "cudf_polars": _module(__version__="26.12.00"),
+        "cudf_polars.containers": _module(DataFrame=frame), "cudf_polars.dsl": _module(),
+        "cudf_polars.dsl.ir": _module(DataFrameScan=_scan_class()),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+def test_overlapping_sessions_restore_the_original_resource(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    current, seen = ["query"], []
+    first, attempting, second, restored = (threading.Event() for _ in range(4))
+
+    class Frame:
+        stream = _module(synchronize=lambda: None)
+
+        @classmethod
+        def from_polars(cls, df, stream):
+            if df.columns == ["a"]:
+                first.set()
+                assert attempting.wait(5)
+                # Give an unprotected second upload a chance to change the resource.
+                second.wait(0.2)
+            else:
+                second.set()
+                assert restored.wait(5)
+            seen.append(current[0])
+            return cls()
+
+    _fake_rmm(monkeypatch, Frame, current)
+    a, b = dc.cudf_backend("a"), dc.cudf_backend("b")
+
+    def upload_b():
+        assert first.wait(5)
+        attempting.set()
+        b.upload(pl.Series("b", [2]), None, True)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        other = executor.submit(upload_b)
+        try:
+            a.upload(pl.Series("a", [1]), None, True)
+        finally:
+            restored.set()
+        other.result(timeout=5)
+    assert (seen, current) == (["a", "b"], ["query"])
+
+
 def test_the_real_backend_switches_the_rmm_resource_only_to_hold(monkeypatch):
     current, seen, fail = ["query-pool"], [], []
 
@@ -217,15 +268,7 @@ def test_the_real_backend_switches_the_rmm_resource_only_to_hold(monkeypatch):
                 raise MemoryError("no room")
             return cls()
 
-    rmm = _module(mr=_module(get_current_device_resource=lambda: current[0],
-                             set_current_device_resource=lambda resource: current.__setitem__(0, resource)))
-    for name, module in {
-        "rmm": rmm, "cudf_polars": _module(__version__="26.12.00"),
-        "cudf_polars.containers": _module(DataFrame=Frame), "cudf_polars.dsl": _module(),
-        "cudf_polars.dsl.ir": _module(DataFrameScan=_scan_class()),
-    }.items():
-        monkeypatch.setitem(sys.modules, name, module)
-
+    _fake_rmm(monkeypatch, Frame, current)
     backend = dc.cudf_backend("keep-resource")
     series = pl.Series("x", [1, 2])
     backend.upload(series, None, True)
