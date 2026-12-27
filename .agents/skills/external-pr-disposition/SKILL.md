@@ -74,6 +74,10 @@ each disposition. Base it on the actual diff and reproducer.
   implementation more effectively. Explain why. Consolidate all known issues,
   repros, expected behavior, controls, documentation and stacking guidance
   into one reply. Keep our own validation responsibilities explicit.
+- Read the contributor's validation notes. State which results they observed
+  and which maintainers reproduced. Assign unavailable GPU, version and private
+  workload checks to maintainers. Offer public reproductions or optional hosted
+  hardware only when useful. Keep private data and internal paths out of replies.
 - For either path, compare base, submitted head and repair. Include a failing
   case, nearby unaffected queries and independent expected results. For hot
   paths, measure representative workloads across relevant engines and datasets,

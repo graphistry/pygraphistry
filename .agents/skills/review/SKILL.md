@@ -258,6 +258,13 @@ python -m pytest -q [targeted_test]
 ./bin/typecheck.sh [changed_path_or_pkg]
 ```
 
+- Check the contributor's reported environment before assigning more testing.
+  Record who will run unavailable engines and private workloads. Run the
+  submitted assertions as well as independent probes. For backend differences,
+  verify row identities, shape and domain invariants before isolating the
+  specific divergence. Keep unexpected exceptions and wrong values visible.
+  Separate adapter repairs from a test-only change and retest expected failures
+  when a related fix lands.
 - For GPU-affecting PRs, require GPU-path validation evidence:
   - Local GPU path: `cd docker && ./test-gpu-local.sh [targeted_test_or_path]`
   - No local GPU available: run equivalent GPU validation on `dgx-spark` and record exact command + output artifact path in wave evidence.
