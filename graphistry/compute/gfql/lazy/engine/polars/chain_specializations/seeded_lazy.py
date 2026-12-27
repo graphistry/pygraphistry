@@ -457,10 +457,10 @@ def try_execute_seeded_lazy_two_hop(
         return None
     nodes, edges = base_graph._nodes, base_graph._edges
     if isinstance(nodes, pl.DataFrame) and isinstance(edges, pl.DataFrame):
-        from graphistry.compute.gfql.index.api import get_registry
+        from graphistry.compute.gfql.index.api import index_policy_may_serve
 
-        if not get_registry(base_graph).is_empty():
-            return None  # a resident index serves the seeded hop on its own route
+        if index_policy_may_serve(base_graph):
+            return None  # an index policy or resident index serves the seeded hop on its own route
         # eager frames take the same frontier-pushdown route through zero-copy lazy views
         lazy_view = base_graph.bind()
         lazy_view._nodes, lazy_view._edges = nodes.lazy(), edges.lazy()
