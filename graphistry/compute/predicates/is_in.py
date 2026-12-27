@@ -102,7 +102,7 @@ class IsIn(ASTPredicate):
         # - Temporals as native/pandas types (for .isin() method)
         # - Everything else passes through
         if is_basic_scalar(val):
-            return val
+            return val.item() if isinstance(val, np.number) and val.dtype.kind in "iuf" else val
         elif is_any_temporal(val):
             return to_native(val)
         else:
