@@ -396,9 +396,13 @@ def estimate_inner_join_rows(
         assert is_polars_df(left) and is_polars_df(right)
         left_counts = left.lazy().group_by(left_on).len().rename({"len": left_n})
         right_counts = right.lazy().group_by(right_on).len().rename({"len": right_n})
+        # Group lengths are UInt32. Widen before multiplying so both products
+        # and their sum can represent the cardinality of a many-to-many join.
+        lhs = pl.col(left_n).cast(pl.UInt64)  # hygiene-ok: explicit-cast -- Polars count conversion
+        rhs = pl.col(right_n).cast(pl.UInt64)  # hygiene-ok: explicit-cast -- Polars count conversion
         value = collect(
             left_counts.join(right_counts, left_on=left_on, right_on=right_on, how="inner")
-            .select((pl.col(left_n) * pl.col(right_n)).sum())
+            .select((lhs * rhs).sum())
         ).item()
         return 0 if value is None else int(value)
 

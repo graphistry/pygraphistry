@@ -34,3 +34,22 @@ def test_polars_join_helpers_collect_once_and_keep_path_bag(monkeypatch, empty):
     assert result.columns == ["seed", "current", "tail"]
     assert result.schema == {"seed": pl.Int64, "current": pl.Int64, "tail": pl.Int64}
     assert result.rows() == ([] if empty else [(20, 7, 7), (20, 8, 8), (10, 9, 9), (21, 7, 7), (21, 8, 8)])
+
+
+@pytest.mark.parametrize(
+    "groups, degree, expected",
+    [(1, 65_535, 4_294_836_225), (1, 65_536, 4_294_967_296), (2, 50_000, 5_000_000_000)],
+)
+def test_polars_expansion_plan_counts_large_products_and_sums(groups, degree, expected):
+    from graphistry.compute.dataframe.join import plan_path_ordered_expand_join
+
+    # Null keys force the frame fallback and must not match. Each remaining key
+    # contributes degree squared pairs. Only cost the plan, never expand it.
+    keys = pl.concat([pl.repeat(i, degree, eager=True) for i in range(groups)]).extend_constant(None, 1)
+    state = pl.DataFrame({"current": keys})
+    step = pl.DataFrame({"from": keys, "to": keys})
+    plan = plan_path_ordered_expand_join(
+        state, step, current_col="current", from_col="from", to_col="to",
+        path_order_col="path_order", tiebreak_cols=[], alias=None, engine=Engine.POLARS,
+    )
+    assert plan.rows == expected
