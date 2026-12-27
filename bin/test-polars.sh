@@ -29,6 +29,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/dispatch/test_dispatch.py
     graphistry/tests/plugins/dispatch/test_dispatch_edge_matrix.py
     graphistry/tests/plugins/dispatch/test_dispatch_polars_shape_amplification.py
+    graphistry/tests/plugins/dispatch/test_dispatch_option_forwarding.py
     graphistry/tests/compute/test_device_order.py
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
     graphistry/tests/compute/gfql/cypher/test_where_bool_conformance.py

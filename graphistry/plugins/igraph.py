@@ -530,6 +530,12 @@ def _call_igraph_method(
     graph: "igraph.Graph", method_name: str, params: Mapping[str, object]
 ) -> Union[List[object], "igraph.Graph", "igraph.clustering.VertexClustering", "igraph.clustering.VertexDendrogram"]:
     from operator import methodcaller
+    import numpy as np
+
+    weights = params.get("weights")
+    if isinstance(weights, (np.ndarray, pd.Series)):
+        # igraph reads an array as an edge-attribute name
+        params = {**params, "weights": weights.tolist()}
 
     return methodcaller(method_name, **params)(graph)
 
