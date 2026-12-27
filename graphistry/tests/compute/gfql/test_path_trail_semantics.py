@@ -495,3 +495,28 @@ def test_unbounded_segment_excludes_previously_used_edges(engine, fixture, start
     else:
         result = _run(fixture, query, engine)
     assert result["target"].to_list() == expected
+
+
+@polars_only
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_unbounded_binding_rows_pass_edge_identity_to_next_segment(lazy, count):
+    """Check binding rows directly because Cypher prunes nonterminal ranges before this step."""
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+
+    nodes = pl.DataFrame({"id": [0, 1]})
+    edges = pl.DataFrame({"s": [0] * count, "t": [1] * count})
+    graph = graphistry.nodes(nodes.lazy() if lazy else nodes, "id").edges(edges.lazy() if lazy else edges, "s", "t")
+    ops = [
+        graphistry.n({"id": 0}, name="a"),
+        graphistry.e_forward(to_fixed_point=True),
+        graphistry.n(name="b"),
+        graphistry.e_reverse(),
+        graphistry.n(name="d"),
+    ]
+    result = binding_rows_polars(graph, [op.to_json() for op in ops])
+    assert result is not None
+    rows = result._nodes
+    if isinstance(rows, pl.LazyFrame):
+        rows = rows.collect()
+    assert rows["d"].to_list() == [0] * (count * (count - 1))
