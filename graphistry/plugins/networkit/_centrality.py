@@ -19,6 +19,16 @@ class NativeGraph(Protocol):
     def numberOfNodes(self) -> int: ...
     def numberOfEdges(self) -> int: ...
     def degree(self, node: int) -> int: ...
+    def numberOfSelfLoops(self) -> int: ...
+
+
+class Components(Protocol):
+    def numberOfComponents(self) -> int: ...
+    def getComponentSizes(self) -> Mapping[int, int]: ...
+
+def _components(nk: types.ModuleType, graph: NativeGraph) -> Components:
+    return nk.components.ConnectedComponents(graph).run()
+
 
 def run_networkit_centrality(
     alg: str,
@@ -142,6 +152,12 @@ def run_networkit_centrality(
         ).run().scores()
         return values
     elif alg == "approx_electrical_closeness":
+        # NetworKit segfaults on an isolated node and returns NaN across components
+        if graph.numberOfNodes() < 2 or _components(nk, graph).numberOfComponents() != 1:
+            raise ValueError(
+                "NetworKit approx_electrical_closeness needs a connected graph of at least two nodes; "
+                "select one component first, for example with compute_networkit('connected_components', directed=False)."
+            )
         options = params or {}
         values = nk.centrality.ApproxElectricalCloseness(
             graph,
@@ -162,6 +178,10 @@ def run_networkit_centrality(
         options = params or {}
         if graph.numberOfNodes() <= 3 or graph.numberOfEdges() == 0:
             return nk.centrality.Betweenness(graph, normalized=True).run().scores()
+        sizes = _components(nk, graph).getComponentSizes().values()
+        if graph.numberOfEdges() - graph.numberOfSelfLoops() == sum(size * (size - 1) // 2 for size in sizes):
+            # every component is a clique, so every betweenness is 0; NetworKit's sampler never stops on such a graph
+            return [0.0] * graph.numberOfNodes()
         values = nk.centrality.KadabraBetweenness(
             graph,
             err=_option_float(options, "err", 0.01),
