@@ -807,6 +807,7 @@ def test_1896_orderby_property_decline_hints_output_alias():
         _run_1896(q, "pandas")
     assert "output alias" in str(exc.value) or "AS sort_key" in str(exc.value)
 
+
 # ---------------------------------------------------------------- #3181
 # type(r) inside an OPTIONAL MATCH WHERE. a1's edges: ->2 R, ->3 S, ->4 Q, ->5 null type; a2: ->3 R.
 @pytest.mark.parametrize("engine", ENGINES)
@@ -825,9 +826,9 @@ def test_1896_orderby_property_decline_hints_output_alias():
 )
 def test_3181_optional_where_type_function(where, expected, engine):
     nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5]})
-    edges = pd.DataFrame(
-        {"s": [1, 1, 1, 1, 2], "d": [2, 3, 4, 5, 3], "type": ["R", "S", "Q", None, "R"]},
-    )
+    edges = pd.DataFrame({
+        "s": [1, 1, 1, 1, 2], "d": [2, 3, 4, 5, 3], "type": ["R", "S", "Q", None, "R"],
+    })
     if engine == "polars":
         nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")

@@ -154,6 +154,8 @@ def flatten_pure_carry_optional_reentry(query: CypherQuery) -> Optional[CypherQu
     return replace(
         query,
         matches=(prefix_match, *trailing_matches),
+        # As the parser does for the WITH-less form: the last clause's WHERE is the query's.
+        where=next((m.where for m in reversed(trailing_matches) if m.where is not None), query.where),
         with_stages=(),
         reentry_matches=(),
         reentry_wheres=(),

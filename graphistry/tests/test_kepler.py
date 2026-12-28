@@ -632,3 +632,12 @@ class TestPlotterKeplerIntegration(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_kepler_classes_are_exported_from_graphistry():
+    """The docs import the Kepler classes straight from `graphistry`."""
+    import graphistry
+    from graphistry import kepler
+
+    for name in ("KeplerConfig", "KeplerDataset", "KeplerEncoding", "KeplerLayer", "KeplerOptions"):
+        assert getattr(graphistry, name) is getattr(kepler, name)

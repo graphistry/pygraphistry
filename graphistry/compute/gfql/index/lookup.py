@@ -27,6 +27,25 @@ def _align_query(
     """
     if values.dtype == keys.dtype:
         return values, keys, None
+    if values.dtype.kind == "f" and keys.dtype.kind in "iu":
+        # Promoting to float64 merges integer ids above 2**53; mask inexact floats.
+        bits = 8 * keys.dtype.itemsize
+        low = float(-(1 << (bits - 1))) if keys.dtype.kind == "i" else 0.0
+        high = float(1 << (bits - 1)) if keys.dtype.kind == "i" else float(1 << bits)
+        bounded = ~(values < low) & (values < high)
+        safe = xp.where(bounded, values, values.dtype.type(0)).astype(keys.dtype)
+        in_range = bounded & (safe.astype(values.dtype) == values)
+        return safe, keys, in_range
+    if values.dtype.kind in "iu" and keys.dtype.kind == "f":
+        # Mask integers not exactly representable in the float key dtype.
+        as_float = values.astype(keys.dtype)
+        bits = 8 * values.dtype.itemsize
+        low = float(-(1 << (bits - 1))) if values.dtype.kind == "i" else 0.0
+        high = float(1 << (bits - 1)) if values.dtype.kind == "i" else float(1 << bits)
+        bounded = ~(as_float < low) & (as_float < high)
+        back = xp.where(bounded, as_float, keys.dtype.type(0)).astype(values.dtype)
+        in_range = bounded & (back == values)
+        return xp.where(in_range, as_float, keys.dtype.type(0)), keys, in_range
     common = xp.promote_types(values.dtype, keys.dtype)
     if common.kind != "f" or values.dtype.kind not in "iu" or keys.dtype.kind not in "iu":
         return values.astype(common), keys.astype(common), None

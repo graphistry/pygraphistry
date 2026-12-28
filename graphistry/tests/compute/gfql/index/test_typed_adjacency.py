@@ -596,3 +596,78 @@ def test_typed_csr_keeps_original_rows_on_skewed_input(engine: str, shuffle: boo
 
     pd.testing.assert_frame_equal(_pandas(edges), before)
     pd.testing.assert_frame_equal(source, _skewed_edges(shuffle))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu", "auto"])
+@pytest.mark.parametrize("initial", ["forward", "reverse", "both"])
+def test_typed_addition_reuses_each_valid_direction(monkeypatch, engine, initial):
+    from graphistry.compute.gfql.index import api
+
+    graph = _graph(engine)
+    resolved = api.resolve_index_engine(engine, graph)
+    assert resolved == (Engine.PANDAS if engine == "auto" else Engine(engine))
+    calls = []
+    build = api.build_adjacency_index
+
+    def record(edges, kind, *args, **kwargs):
+        calls.append(kind)
+        return build(edges, kind, *args, **kwargs)
+
+    monkeypatch.setattr(api, "build_adjacency_index", record)
+    first = graph.gfql_index_edges(initial, engine)
+    before = get_registry(first)
+    kinds = (EDGE_OUT_ADJ, EDGE_IN_ADJ)
+    assert calls == [kind for kind in kinds if before.get(kind) is not None]
+    calls.clear()
+    second = first.gfql_index_edges("both", engine, type_column="type", type_values=["K", "missing"])
+    after = get_registry(second)
+    assert calls == [kind for kind in kinds if before.get(kind) is None]
+    assert get_registry(first) is before
+    assert not before.typed_adjacencies
+    for kind in kinds:
+        if before.get(kind) is not None:
+            assert after.get(kind) is before.get(kind)
+        typed = after.typed_adjacencies[("type", "K", kind)]
+        assert typed.other_values is after.get(kind).other_values
+        assert sorted(typed.row_positions.tolist()) == [0, 1, 6]
+        assert after.typed_adjacencies[("type", "missing", kind)].row_positions.size == 0
+    calls.clear()
+    third = second.gfql_index_edges("both", engine, type_column="type", type_values=["T"])
+    assert calls == []
+    for kind in kinds:
+        key = ("type", "K", kind)
+        assert get_registry(third).typed_adjacencies[key] is after.typed_adjacencies[key]
+    calls.clear()
+    third.gfql_index_edges("both", engine)
+    assert calls == list(kinds)
+
+
+@pytest.mark.parametrize("change", [
+    {"backend": "cupy"}, {"source_ref": None}, {"edge_id_col": "old_id"},
+    {"key_col": "dst"}, {"kind": EDGE_IN_ADJ}, {"engine": Engine.POLARS},
+])
+def test_typed_addition_rebuilds_only_incompatible_direction(change):
+    from dataclasses import replace
+    from graphistry.compute.gfql.index.api import set_registry
+
+    prepared = _graph("pandas").gfql_index_edges("both", "pandas")
+    before = get_registry(prepared)
+    invalid = replace(before.get(EDGE_OUT_ADJ), **change)
+    graph = set_registry(prepared, before.with_index(EDGE_OUT_ADJ, invalid))
+    result = graph.gfql_index_edges("both", "pandas", type_column="type", type_values=["K"])
+    after = get_registry(result)
+    assert after.get(EDGE_OUT_ADJ) is not invalid
+    assert after.get(EDGE_IN_ADJ) is before.get(EDGE_IN_ADJ)
+    assert get_registry(graph).get(EDGE_OUT_ADJ) is invalid
+    assert sorted(after.typed_adjacencies[("type", "K", EDGE_OUT_ADJ)].row_positions.tolist()) == [0, 1, 6]
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_typed_addition_rejects_lazy_edges_before_schema_resolution(engine):
+    from graphistry.compute.gfql.index import GfqlIndexNotImplementedError
+
+    graph = _graph("polars")
+    for edges in (graph._edges.lazy(), graph._edges.lazy().select("missing")):
+        lazy = graph.edges(edges, "src", "dst")
+        with pytest.raises(GfqlIndexNotImplementedError, match="LazyFrame.*collect"):
+            lazy.gfql_index_edges("forward", engine, type_column="type", type_values=["K"])

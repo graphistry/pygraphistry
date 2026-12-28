@@ -92,8 +92,7 @@ def _rewrite_reentry_expr_to_hidden_properties(
     # bare-identifier substitution runs. This way `x.id` lowers to a property
     # access on the reentry-alias's row table where the prefix rewrite has
     # planted the hidden column.
-    if has_non_source:
-        assert non_source_carried_props is not None
+    if non_source_carried_props:
 
         def _rewrite_property_access(child: ExprNode) -> ExprNode:
             if (

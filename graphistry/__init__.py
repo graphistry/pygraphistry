@@ -77,6 +77,8 @@ from graphistry.pygraphistry import (  # noqa: E402, F401
     from_cugraph
 )
 
+from graphistry.plugins.cugraph_reuse import cugraph_reuse
+
 from graphistry.collections import (
     collection_set,
     collection_intersection,
@@ -156,3 +158,11 @@ from ._version import get_versions
 
 __version__ = get_versions()["version"]
 del get_versions
+
+from graphistry.kepler import (  # noqa: E402,F401
+    KeplerConfig,
+    KeplerDataset,
+    KeplerEncoding,
+    KeplerLayer,
+    KeplerOptions,
+)
