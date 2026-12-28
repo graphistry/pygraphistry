@@ -32,8 +32,9 @@ GFQL is an in-process graph query language for the compute tier. With it you can
 - **Move work to a remote GPU** when the data or the hardware lives elsewhere.
 
 On CPU alone, GFQL's Polars engine is faster than Kuzu, Memgraph, and Neo4j on most of
-the nine graph-benchmark analytics queries at both graph sizes. GFQL also outperforms
-all three on SNB Interactive at both SF 0.1 and SF 1, with one tie. See :doc:`performance` for the full tables. The :doc:`speedup case study
+the nine graph-benchmark analytics queries at both graph sizes. GFQL is also the
+fastest on every SNB Interactive row at SF 0.1 and SF 1 except one: recent replies
+at SF 0.1, where Neo4j is faster. See :doc:`performance` for the full tables. The :doc:`speedup case study
 <benchmark_filter_pagerank>` compares a full filter, PageRank, filter pipeline
 against Neo4j + GDS on CPU and GPU.
 
