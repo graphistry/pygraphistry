@@ -4,7 +4,8 @@ lanes in ``gfql_fast_paths.py``. This module imports only leaf modules (no back-
 ``chain.py`` or the specialization packages)."""
 # ruff: noqa: E501
 
-from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, TYPE_CHECKING, Union, cast
+from numbers import Integral
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple, TYPE_CHECKING, Union, cast
 
 import pandas as pd
 
@@ -218,7 +219,12 @@ def _seed_list_as_array(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: 
         return arr
     # Inference turns a list spanning int64 and uint64 into float64 or object, which merges ids.
     exact = _in_range_integer_keys(vals, keys, xp)
-    return arr if exact is None else exact
+    if exact is not None:
+        return exact
+    # A bool or a NumPy float in the list: the float array inference built has already merged large ids.
+    if arr.dtype.kind == "f" and any(isinstance(val, Integral) and abs(int(val)) > 2**53 for val in vals):
+        raise ValueError("seed list is not convertible to the index key dtype")
+    return arr
 
 
 def _in_range_integer_keys(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: ArrayNamespace) -> Optional[ArrayLike]:
@@ -226,9 +232,15 @@ def _in_range_integer_keys(vals: Sequence[ScalarFilterValue], keys: ArrayLike, x
 
     if keys.dtype.kind not in "iu":
         return None
-    ints = [val for val in vals if type(val) is int]
-    if len(ints) != len(vals):
-        return None
+    ints: List[int] = []
+    for val in vals:
+        if isinstance(val, Integral) and not isinstance(val, bool):
+            ints.append(int(val))
+        elif isinstance(val, float):
+            if val.is_integer():  # a fraction, inf or nan equals no integer key
+                ints.append(int(val))
+        else:
+            return None
     bounds = np.iinfo(keys.dtype)
     return xp.asarray([val for val in ints if bounds.min <= val <= bounds.max], dtype=keys.dtype)
 
