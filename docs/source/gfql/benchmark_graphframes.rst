@@ -30,18 +30,22 @@ GFQL wins some tasks and loses others. Both sides are shown here:
 - **PageRank without a GPU: GraphFrames wins** on both graphs.
 
 .. image:: _static/graphframes/livejournal_tasks.svg
+   :width: 720px
    :alt: LiveJournal task times: GFQL and GraphFrames for filter, 1-hop, 2-hop, and PageRank, with the PageRank solver time shaded inside the GFQL bar
 
 .. image:: _static/graphframes/orkut_tasks.svg
+   :width: 720px
    :alt: Orkut task times: GFQL and GraphFrames for filter, 1-hop, 2-hop, and PageRank, with the PageRank solver time shaded inside the GFQL bar
 
 .. image:: _static/graphframes/friendster_tasks.svg
+   :width: 720px
    :alt: Friendster task times: GFQL CPU streaming filter, 1-hop, and 2-hop; PageRank and GraphFrames not measured
 
 LiveJournal
 -----------
 
 .. list-table::
+   :class: gfql-bench-board
    :header-rows: 1
    :widths: 24 19 19 19 19
 
@@ -75,6 +79,7 @@ Orkut
 -----
 
 .. list-table::
+   :class: gfql-bench-board
    :header-rows: 1
    :widths: 24 19 19 19 19
 
@@ -111,6 +116,7 @@ On the Polars CPU streaming path; the GPU path stopped at the 1-hop and no other
 ran (see :ref:`graphframes-friendster`).
 
 .. list-table::
+   :class: gfql-bench-board
    :header-rows: 1
    :widths: 30 25 45
 
@@ -133,6 +139,7 @@ ran (see :ref:`graphframes-friendster`).
 Result sizes agree across the systems that ran each task, as recorded in the run records:
 
 .. list-table::
+   :class: gfql-bench-board
    :header-rows: 1
    :widths: 20 20 20 20 20
 
@@ -260,31 +267,23 @@ Method and limits
   resident across iterations. Load is not timed.
 - **Materialization**: Spark is lazy, so every task ends in ``.count()`` or
   ``.vertices.count()``. GFQL materializes with ``len(_nodes)``.
-- **Comparability**: a task is comparable only when every system reports the same
-  result size; a cell that disagrees is published as a direct time with a disclosure.
-  Cells marked diagnostic are never quoted as GFQL's number.
 - **PageRank convergence**: GraphFrames runs a fixed ``maxIter=20``; cuGraph runs to
   its default tolerance. Times compare wall-clock to a usable ranking.
-- **Run records**: one run at a time under a host lock, after two clean checks five
-  minutes apart; a load monitor samples the host every second and a classifier
-  invalidates the run if a process outside the benchmark ran during it. Invalidated
-  attempts stay in the package under ``stale-attempts/``; one Orkut GraphFrames run is
-  valid by reclassification after the classifier learned that Spark's own shutdown
-  cleanup is the benchmark's process (``RECLASSIFIED.txt`` in that run's directory).
 - **Harness**: the GFQL streaming harness and every run record live in pyg-bench; the
   GraphFrames baseline is ``benchmarks/gfql/bench_graphframes.py --systems graphframes``
   in this repository, run from a host Spark with the GraphFrames assembly jar.
 
-Provenance
-----------
+.. raw:: html
 
-Every figure on this page is printed from ``docs/source/_data/gfql_benchmarks.json``,
-which pyg-bench publishes. The documentation build and ``docs/test_bench_numbers.py``
-reject missing, stale, or unpublished values.
+   <details><summary>Benchmark details</summary>
 
 .. bench-provenance:: graphframes-ladder-ship-62df29a8a-20260920 graphframes-ladder-059-hops-20260904
    :fields: measured_at,host
    :disclosures:
+
+.. raw:: html
+
+   </details>
 
 See also
 --------
