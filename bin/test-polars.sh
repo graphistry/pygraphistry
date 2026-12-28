@@ -339,6 +339,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_explain_property_coverage.py
     graphistry/tests/compute/gfql/index/test_intermediate_graph_indexes.py
     graphistry/tests/compute/gfql/index/test_cross_alias_or_index.py
+    graphistry/tests/compute/gfql/index/test_cross_alias_or_default_policy.py
     graphistry/tests/compute/gfql/test_unseeded_binding_limit.py
     graphistry/tests/compute/gfql/test_rows_bindings_skip_traversal.py
     graphistry/tests/compute/gfql/test_polars_point_rows_scan.py
@@ -389,6 +390,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
+    graphistry/tests/compute/gfql/test_call_filter_predicates_json.py
     graphistry/tests/compute/gfql/cypher/test_whole_node_group_keeps_columns.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_return_order_2968.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_named_like_property_2984.py
