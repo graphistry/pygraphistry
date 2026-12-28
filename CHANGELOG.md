@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **`collapse()` with a `~` in a node id** (#3241): a node id such as `a~b` now collapses with its matching neighbours, and `unwrap=True` keeps its literal `~` (`a~b c`). Collapsed keys percent-escape `%` and `~` inside each `~id~` token. For example, `g.collapse(node="a~b", attribute="k", column="kind", unwrap=True)` now groups `a~b` with `c`.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues
