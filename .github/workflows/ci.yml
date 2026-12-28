@@ -686,7 +686,7 @@ jobs:
     needs: [changes, test-minimal-python, generate-lockfiles]
     if: ${{ (needs.changes.outputs.gfql == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
     - name: Checkout repo
@@ -748,6 +748,8 @@ jobs:
         echo "Using tck-gfql sha: ${tck_sha}"
 
     - name: Run tck-gfql
+      env:
+        TEST_POLARS: '1'  # every scenario pandas runs is also checked on native Polars
       run: |
         source pygraphistry/bin/activate
         git init tck-gfql
