@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL Cypher empty required `MATCH` followed by `OPTIONAL MATCH`** (#2978): `MATCH (a {id: 99}) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.id AS a, b.id AS b` now returns an empty frame with columns `a` and `b` in written order, rather than an empty frame with no columns.
 
+### Docs
+
+- Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues
