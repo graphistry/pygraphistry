@@ -8,6 +8,7 @@ from graphistry.compute.device_order import (
     device_ordered_output,
     ordered_vertex_ids,
 )
+from graphistry.compute.dataframe_utils import decategorize_pandas_columns
 from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
@@ -383,8 +384,9 @@ class ComputeMixin(Plottable):
             except (AttributeError, ImportError, NotImplementedError, TypeError, ValueError):
                 pass
 
-        in_df = _degree_agg(g._edges, g._destination, degree_in, node_id)
-        out_df = _degree_agg(g._edges, g._source, degree_out, node_id)
+        plain_edges = decategorize_pandas_columns(g._edges, [g._source, g._destination])
+        in_df = _degree_agg(plain_edges, g._destination, degree_in, node_id)
+        out_df = _degree_agg(plain_edges, g._source, degree_out, node_id)
         deg = safe_merge(in_df, out_df, on=node_id, how="outer")
         deg = deg.assign(**{
             degree_in: deg[degree_in].fillna(0).astype("int32"),
@@ -519,7 +521,8 @@ class ComputeMixin(Plottable):
 
         g2 = g2.edges(g2._edges.drop_duplicates([g2._source, g2._destination]))
         if remove_self_loops:
-            non_self_loops = g2._edges[g2._source] != g2._edges[g2._destination]
+            plain = decategorize_pandas_columns(g2._edges, [g2._source, g2._destination])
+            non_self_loops = plain[g2._source] != plain[g2._destination]
             g2 = g2.edges(g2._edges[non_self_loops])
 
         nodes_with_levels: List[Any] = []
@@ -641,7 +644,8 @@ class ComputeMixin(Plottable):
             import polars as pl
             return self.edges(edges.filter(
                 (pl.col(self._source) != pl.col(self._destination)).fill_null(True)))  # #1913 finding-4
-        return self.edges(edges[ edges[self._source] != edges[self._destination] ])
+        plain = decategorize_pandas_columns(edges, [self._source, self._destination])
+        return self.edges(edges[ plain[self._source] != plain[self._destination] ])
 
     def collapse(
         self,

@@ -138,3 +138,19 @@ def domain_to_frame(template_df: DataFrameT, domain: Optional[DomainT], col: str
     if domain is None:
         return df_cons(template_df, {col: []})
     return df_cons(template_df, {col: domain})
+
+
+def decategorize_pandas_columns(df: Any, cols: Sequence[str]) -> Any:
+    """Return ``df`` with pandas categorical ``cols`` cast to their plain values.
+
+    Two categorical columns with different categories cannot be compared or merged in pandas.
+    Non-pandas frames and non-categorical columns are returned untouched; the input is not mutated.
+    """
+    if not isinstance(df, pd.DataFrame):
+        return df
+    casts = {
+        c: df[c].astype(df[c].cat.categories.dtype)
+        for c in dict.fromkeys(cols)
+        if isinstance(df[c].dtype, pd.CategoricalDtype)
+    }
+    return df.assign(**casts) if casts else df
