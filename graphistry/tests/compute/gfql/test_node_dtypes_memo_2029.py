@@ -1082,6 +1082,7 @@ def test_lazy_seeded_two_hop_execution_declines_schema_and_frontiers(tmp_path):
     ) is None
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_try_execute_two_hop_admission_boundaries(tmp_path):
     from types import SimpleNamespace
     pl = pytest.importorskip("polars")
@@ -1278,6 +1279,7 @@ def test_two_hop_direct_execution_empty_and_scratch_boundaries(tmp_path):
     assert result is not None and result[0]["target_id"].to_list() == [2]
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_try_execute_two_hop_decline_matrix(tmp_path):
     from dataclasses import replace
     from types import SimpleNamespace
