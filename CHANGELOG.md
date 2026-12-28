@@ -8,6 +8,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
 - **GFQL Cypher named variable-length relationships** (#3140): queries such as `MATCH (x {id:0})-[r*1..2 {w:1}]->(y) RETURN y.id AS y ORDER BY y` (and with non-shadowing output aliases) now preserve one row per qualifying trail across parallel edges and cycles on pandas, Polars eager, and Polars `LazyFrame` instead of collapsing paths or raising an unsupported variable-length alias error.
 
 ## [0.63.0] - 2026-12-28
