@@ -74,6 +74,7 @@ def test_every_open_hop_is_served(case):
     assert len(served) == (3 if case == "three_hop_bag" else 2)
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_the_distinct_two_hop_is_served_by_the_seeded_route():
     query, expected = CASES["distinct"]
     with index_trace() as steps:

@@ -1539,4 +1539,5 @@ def test_unnamed_seeded_two_hop_distinct_matches_the_general_path(frames):
             out = out.collect()
         assert out["key"].to_list() == expected
         hit = any(dict(step).get("seam") == "seeded_lazy_two_hop" and dict(step).get("served") for step in trace)
-        assert hit is served
+        if "cypher-fast" not in os.environ.get("GFQL_ROUTES_OFF", ""):
+            assert hit is served
