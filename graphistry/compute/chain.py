@@ -1570,14 +1570,7 @@ def _chain_impl(
             GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', g._edges, prefix='__gfql_', suffix='__')
 
             added_edge_index = True
-            # Attach the synthetic per-edge id WITHOUT copying edge data (#1670):
-            # the previous reset_index(drop=False) + rename deep-copied AND
-            # block-consolidated the whole edge frame (~70ms @2M edges) on every
-            # chain call — even node-only queries. A shallow copy + assigning a
-            # row-unique id yields unique row identity with no O(E) data copy,
-            # keeping any user-bound `edge` column as plain data even when its
-            # values repeat. The column is internal-only — dropped on every exit
-            # path (see added_edge_index consumers below).
+            # Shallow copy keeps any user-bound edge column as plain data; dropped on every exit path.
             pre_index_edges_df = g._edges
             indexed_edges_df = g._edges.copy(deep=False)
             if indexed_edges_df.index.is_unique:
@@ -1793,6 +1786,14 @@ def _chain_impl(
             )
             if added_edge_index:
                 final_edges_df = final_edges_df.drop(columns=[g._edge])
+                if (
+                    original_edge is not None
+                    and original_edge in final_edges_df.columns
+                    and final_edges_df.columns[0] != original_edge
+                ):
+                    final_edges_df = final_edges_df[
+                        [original_edge, *[c for c in final_edges_df.columns if c != original_edge]]
+                    ]
                 # `self` restores the original edge binding, but carry the materialized
                 # `g._node` explicitly: an edges-only `self._node is None` would drop the
                 # node binding, making the reconciliation concat synthesize a corrupt
