@@ -83,8 +83,16 @@ def test_hand_rows_and_general_path(monkeypatch, name, lazy):
 def test_separate_match_clauses_may_reuse_the_loop(monkeypatch, lazy):
     query = "MATCH (a {id: 0})-[]->(b) MATCH (b)-[]->(d) RETURN d.id AS key ORDER BY key LIMIT 1000"
     out, served = run(graph(LOOP, lazy), query)
-    assert out["key"].to_list() == [0, 1, 1, 2] + ALL, (served, out)
+    assert served and out["key"].to_list() == [0, 1, 1, 2] + ALL, (served, out)
     same(out, general(monkeypatch, graph(LOOP, lazy), query))
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_reversed_direction_counts_paths_into_the_seed(monkeypatch, lazy):
+    query = "MATCH (a {id: 3})<-[]-()<-[]-(d) RETURN d.id AS key ORDER BY key LIMIT 3"
+    out, _ = run(graph([], lazy), query)
+    assert out["key"].to_list() == [0, 0, 0], out
+    same(out, general(monkeypatch, graph([], lazy), query))
 
 
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
