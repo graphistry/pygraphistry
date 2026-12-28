@@ -210,6 +210,18 @@ git show origin/<base>:<file>
 - Prefer behavioral tests over implementation-detail assertions.
 - Never approve removal or suppression of a published benchmark number without explicit maintainer approval; require staleness to be labeled and linked to a re-measure issue instead.
 - Treat broad exception catches (`except Exception`, bare `except`) as a bad dynamic/over-defensive typing pattern by default. Require narrowed, documented exception types at local helpers; allow broad catches only at explicit isolation boundaries where the PR explains why programmer errors must be contained.
+- **Numeric and dtype precision errors (check and explicitly report):** audit every changed indexing, join, filter, aggregate, or engine-conversion path for silent precision loss or type-coercion bugs, including:
+  - 64-bit integer rounding through `float64` (values outside `[-2**53, 2**53]`, e.g. Arrow/Polars nullable `Int64`/`UInt64` converted to pandas float or numpy `float64`);
+  - mixed signed/unsigned 64-bit integer comparisons, indexing, or promotion (`int64` vs `uint64` near `2**63 - 1` or negative values);
+  - floating-point `NaN` vs `null` divergence (e.g. `NaN` passing filters, matching in joins, or forming a separate group from `null`), signed zero (`-0.0` vs `0.0`), and non-finite values (`inf`/`-inf`);
+  - timestamp/duration unit or timezone truncation across engines.
+  Report any precision finding as `BLOCKER` when it alters query/algorithm answers silently, and state explicitly in the review summary which precision boundaries were checked (or not applicable).
+- **Recurring GFQL & engine-surface hazards (last ~100 PRs checklist):** explicitly audit every GFQL / compute / plotting / layout PR for these repeatedly recurring defects:
+  - **Null & `NaN` across all lanes:** null node/edge IDs, null/NaN filter predicates (Polars LazyFrame `NaN` must not pass `WHERE` comparisons; use `_pl_nan_to_null` where needed), null/NaN group keys and `count(x)` vs `count(*)`, and empty-result float-ID casts.
+  - **Polars `LazyFrame` as a first-class input datatype:** `g._nodes` and `g._edges` may be `pl.LazyFrame`. Never call `len(df)`, `.shape`, or eager indexing on them without checking `is_lazy(df)` / using lazy-safe helpers, and never eagerly `.collect()` a full `LazyFrame` on a fast path or metadata check (e.g. node-only queries must not read the edge scan).
+  - **Nullable endpoint membership:** never use raw `s.isin(rhs)` for node/edge ID membership in pandas/cuDF fast paths; use `endpoint_isin(...)` / `endpoint_membership_domain(...)` so nullable dtypes and `NaN` match safely.
+  - **Cache & mutation safety on `Plottable`:** never `setattr` ad-hoc caches onto the caller's `Plottable` across `gfql()` calls (leaks stale results after in-place frame mutation); use `get_registry(g)` (`ColStatsFact`, index registry) which validates frame identity and mutation.
+  - **Cross-version Polars & Python compatibility:** keep Polars code working across `1.21+` / `1.29+` / `2.x` (no unconditional `engine='streaming'` or Polars-2-only kwargs; respect `CpuCollectSite` policy) and test `routes_off` parity so fast paths cannot silently diverge from the general pipeline.
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.

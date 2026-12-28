@@ -20,6 +20,7 @@ from graphistry.compute.gfql.cypher.ast import (
 from graphistry.compute.ast import ASTCall, ASTNode, ASTObject
 from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
 from graphistry.compute.gfql.expr_parser import GFQLExprParseError, collect_identifiers, parse_expr
+from graphistry.compute.gfql.strictness import placeholder_row_scope
 
 if TYPE_CHECKING:
     from graphistry.compute.chain import Chain
@@ -177,10 +178,11 @@ def shortest_path_empty_result_row_for_row_steps(
         and "binding_ops" in row_steps[0].params
     ):
         start_idx = 1
-    for step in row_steps[start_idx:]:
-        if not isinstance(step, ASTCall):
-            return None
-        graph = execute_row_pipeline_call(graph, step.function, step.params)
+    with placeholder_row_scope():
+        for step in row_steps[start_idx:]:
+            if not isinstance(step, ASTCall):
+                return None
+            graph = execute_row_pipeline_call(graph, step.function, step.params)
     if graph._nodes is None or len(graph._nodes) == 0:
         return None
     return graph._nodes.iloc[0].to_dict()
