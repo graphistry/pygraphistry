@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **Support for `GRAPHISTRY_LOG_LEVEL` environment variable**: Added new `GRAPHISTRY_LOG_LEVEL` environment variable for configuring log level in `pygraphistry[ai]`. Precedence order: explicit `verbose` argument > `GRAPHISTRY_LOG_LEVEL` > `LOG_LEVEL` > default. This maintains backward compatibility with `LOG_LEVEL`. See GitHub issue #366.
+
 ### Fixed
 
 - **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.

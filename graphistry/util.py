@@ -31,25 +31,37 @@ def get_handler(short=False):
 def setup_logger(name='', verbose=VERBOSE, fullpath=TRACE):
     logger = logging.getLogger(name)
 
+    env_level_used = None
     if verbose is not None:
+        # Explicit 'verbose' argument takes precedence over environment variables
         if verbose:
             logger.setLevel(logging.DEBUG)
         else:
             logger.setLevel(logging.ERROR)
-    elif os.environ.get('LOG_LEVEL', None) is not None:
-        # logging.Logger.setLevel() only accepts uppercase level names (INFO, DEBUG, ...)
-        # or ints; normalize the env value so a common lowercase LOG_LEVEL=info does not
-        # raise "ValueError: Unknown level: 'info'" at import time.
-        level = os.environ['LOG_LEVEL'].upper()
-        if level == 'TRACE':
-            logger.setLevel(logging.DEBUG)
-        else:
-            logger.setLevel(level)
+        env_level_used = None
+    else:
+        # Precedence: GRAPHISTRY_LOG_LEVEL > LOG_LEVEL
+        # Treat empty strings as unset (not set)
+        env_level = os.environ.get('GRAPHISTRY_LOG_LEVEL', None)
+        if not env_level:
+            env_level = os.environ.get('LOG_LEVEL', None)
+        if not env_level:
+            env_level = None
+        env_level_used = env_level
+        if env_level is not None:
+            # logging.Logger.setLevel() only accepts uppercase level names (INFO, DEBUG, ...)
+            # or ints; normalize the env value so a common lowercase log level does not
+            # raise "ValueError: Unknown level: 'info'" at import time.
+            level = env_level.upper()
+            if level == 'TRACE':
+                logger.setLevel(logging.DEBUG)
+            else:
+                logger.setLevel(level)
 
     if (
         not bool(logging.getLogger().handlers)
         and not logger.handlers  # don't double-attach
-        and (verbose is not None or os.environ.get('LOG_LEVEL'))
+        and (verbose is not None or env_level_used)
     ):
         logger.addHandler(get_handler(short=False))
 
