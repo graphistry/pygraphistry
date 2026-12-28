@@ -193,6 +193,57 @@ def test_every_fast_path_runs_the_chain_hooks_and_a_denial_stops_it(path, engine
     assert denied[:2] == ("prechain", "no prechain")
 
 
+STARS = "MATCH (p {kind: 'P'})-[{t: 'F'}]->(i {kind: 'I'}), (p)-[{t: 'L'}]->(c {kind: 'C'}) "
+TWO_STAR = {"count": STARS + "RETURN count(p) AS n", "grouped": STARS + "RETURN c.id AS key, count(p) AS n ORDER BY key"}
+
+
+def _two_star_graph(engine):
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5, 6], "kind": ["P", "P", "I", "I", "C", "C"]})
+    edges = pd.DataFrame({"src": [1, 1, 2, 2, 1], "dst": [3, 5, 4, 6, 6], "t": ["F", "L", "F", "L", "L"]})
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def _two_star_shortcut_answers(monkeypatch, engine, query, policy=None):
+    import graphistry.compute.gfql_unified as unified
+
+    answered = []
+    grouped_count = unified._connected_join_two_star_fast_grouped_count
+
+    def spy(*args, **kwargs):
+        out = grouped_count(*args, **kwargs)
+        answered.append(out is not None)
+        return out
+
+    monkeypatch.setattr(unified, "_connected_join_two_star_fast_grouped_count", spy)
+    _two_star_graph(engine).gfql(query, engine=engine, policy=policy)
+    return any(answered)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("shape", sorted(TWO_STAR))
+def test_a_two_star_count_takes_its_shortcut_only_without_a_policy(monkeypatch, shape, engine):
+    assert _two_star_shortcut_answers(monkeypatch, engine, TWO_STAR[shape])
+    assert not _two_star_shortcut_answers(monkeypatch, engine, TWO_STAR[shape], policy={"prechain": lambda context: None})
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("shape", sorted(TWO_STAR))
+def test_a_two_star_count_runs_the_chain_hooks_and_a_denial_stops_it(shape, engine):
+    graph = _two_star_graph(engine)
+    outcome, events = _run(engine, TWO_STAR[shape], {}, graph=graph)
+    assert outcome == ("answered",) and "prechain" in [event[0] for event in events]
+    assert _run(engine, TWO_STAR[shape], {}, deny=("prechain",), graph=graph)[0][:2] == ("prechain", "no prechain")
+    plain = graph.gfql(TWO_STAR[shape], engine=engine)._nodes
+    hooked = graph.gfql(TWO_STAR[shape], engine=engine, policy={"prechain": lambda context: None})._nodes
+    assert _records(plain) == _records(hooked) and len(_records(plain)) > 0
+
+
+def _records(frame):
+    return frame.to_dicts() if isinstance(frame, pl.DataFrame) else frame.to_dict("records")
+
+
 def _serialized(value):
     if isinstance(value, list):
         return [_serialized(item) for item in value]

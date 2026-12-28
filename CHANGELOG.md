@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GFQL policy hooks on count shortcuts**: `MATCH (a)-[]->(b)-[]->(c) RETURN count(*)`, the seeded `count(DISTINCT c.prop)` form, and a one-hop grouped count over an unnamed relationship (`MATCH (a)-[]->(b) RETURN b.k AS k, count(*)`) were answered by shortcuts that never ran the chain policy hooks, so a `prechain` denial did not stop them (pandas and Polars; the distinct count on Polars only). With a policy these queries now take the full path, and the hooks fire and can deny as for any other chain.
+- **GFQL policy hooks on count shortcuts**: `MATCH (a)-[]->(b)-[]->(c) RETURN count(*)`, the seeded `count(DISTINCT c.prop)` form, a one-hop grouped count over an unnamed relationship (`MATCH (a)-[]->(b) RETURN b.k AS k, count(*)`), and a count over two patterns that share a node (`MATCH (p)-[]->(i), (p)-[]->(c) RETURN count(p)`) were answered by shortcuts that never ran the chain policy hooks, so a `prechain` denial did not stop them (pandas and Polars; the distinct count on Polars only). With a policy these queries now take the full path, and the hooks fire and can deny as for any other chain.
 - **GFQL two-hop path counts** (#3083): Polars now widens degree counters before multiplication and summation for queries such as `MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) RETURN count(*) AS paths`, preventing silent UInt32 overflow on high-degree sparse graphs.
 
 - **GFQL Cypher `OR` across two aliases with a built index** keeps integer ids beyond 2**53 that share a list with a float. `MATCH (a)-[]->(b) WHERE a.id IN [9007199254740993, 1.0] OR b.id = 102 RETURN a.id, b.id` could silently drop the row of 9007199254740993.
