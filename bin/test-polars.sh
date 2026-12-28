@@ -337,6 +337,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_explain_property_coverage.py
     graphistry/tests/compute/gfql/index/test_intermediate_graph_indexes.py
     graphistry/tests/compute/gfql/index/test_cross_alias_or_index.py
+    graphistry/tests/compute/gfql/test_optional_match_exact_values.py
     graphistry/tests/compute/gfql/test_optional_match_edges_only.py
     graphistry/tests/compute/gfql/test_binding_rows_edges_only.py
     graphistry/tests/compute/gfql/index/test_cross_alias_or_default_policy.py

@@ -6,6 +6,7 @@ from dataclasses import replace
 import os
 import re
 import threading
+import numpy as np
 import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
@@ -481,6 +482,39 @@ def _bind_endpoint_node_table(g: Plottable) -> Plottable:
     return g.materialize_nodes()
 
 
+def _left_merge_keeping_large_ints(left: DataFrameT, right: DataFrameT, on: List[str]) -> DataFrameT:
+    """A left merge turns an unmatched integer column into float64, which rounds beyond 2**53: mask those columns instead."""
+    masked: Dict[str, str] = {}
+    for column in right.columns:
+        values = right[column]
+        if (column not in on and isinstance(values.dtype, np.dtype) and values.dtype.kind in "iu" and len(values)
+                and (values.max() > 2**53 or values.min() < -(2**53))):
+            masked[column] = "Int64" if values.dtype.kind == "i" else "UInt64"
+    if not masked:
+        return left.merge(right, on=on, how="left")
+    out = left.merge(right.astype(masked), on=on, how="left")
+    matched = {column: right[column].dtype for column in masked if not out[column].isna().any()}
+    return out.astype(matched) if matched else out
+
+
+def _restore_masked_int_columns(result: Plottable, base_graph: Plottable) -> Plottable:
+    """Give columns without a null their NumPy integer dtype back, when only the exact left merge can have masked them."""
+    nullable = (pd.Int64Dtype, pd.UInt64Dtype)
+    for frame in (base_graph._nodes, base_graph._edges):
+        if isinstance(frame, pd.DataFrame) and any(isinstance(dtype, nullable) for dtype in frame.dtypes):
+            return result
+    rows = result._nodes
+    if not isinstance(rows, pd.DataFrame):
+        return result
+    full = {column: "int64" if isinstance(dtype, pd.Int64Dtype) else "uint64"
+            for column, dtype in rows.dtypes.items() if isinstance(dtype, nullable) and not rows[column].isna().any()}
+    if not full:
+        return result
+    out = result.bind()
+    out._nodes = rows.astype(full)
+    return out
+
+
 def _null_extend_full_arm_binding_schema(
     joined: DataFrameT,
     opt_rows_df: Optional[DataFrameT],
@@ -802,7 +836,7 @@ def _apply_connected_optional_match(
                     joined, opt_rows_df, opt_only_cols, join_cols
                 )
             else:
-                joined = joined.merge(opt_rows_df[opt_only_cols], on=join_cols, how="left")
+                joined = _left_merge_keeping_large_ints(joined, opt_rows_df[opt_only_cols], join_cols)
         else:
             joined = _null_extend_full_arm_binding_schema(joined, opt_rows_df, arm.opt_only_aliases)
 
@@ -824,7 +858,8 @@ def _apply_connected_optional_match(
         if isinstance(op, ASTEdge) and isinstance(op._name, str)
     }
 
-    return clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
+    result = clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
+    return _restore_masked_int_columns(result, base_graph)
 
 
 
