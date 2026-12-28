@@ -295,6 +295,7 @@ class State:
         self.provenance: typing.Dict[str, typing.List[str]] = {}
         self.disclosed: typing.List[str] = []
         self.stale_keys: typing.Set[str] = set()
+        self.stale_runs_logged: typing.Set[str] = set()
 
         policy = _obj(payload.get('policy'), 'policy')
         max_age = policy.get('max_age_days')
@@ -409,8 +410,7 @@ def check_reference(state: State, key: str, docname: str, lineno: int,
             if reasons and not state.remeasure_issue:
                 state.fail(
                     '{}:{}: {!r} is stale but policy.remeasure_issue is missing; stale '
-                    'numbers stay published only with their measured date, staleness label, '
-                    'and linked re-measure issue'.format(docname, lineno, key))
+                    'numbers stay published only while a re-measure issue tracks them'.format(docname, lineno, key))
             elif reasons:
                 state.stale_keys.add(key)
 
@@ -424,6 +424,27 @@ def check_reference(state: State, key: str, docname: str, lineno: int,
             'may only appear through :bench-diag:, which labels it diagnostic-only'.format(
                 docname, lineno, key, cell['status'], cell['comparison_allowed']))
     return cell
+
+
+def gplus_elapsed_time(state: State, contract: JSONObject, docname: str, lineno: int) -> str:
+    """Temporary timing annotation for the run tracked in #2022. Never a board cell."""
+    pin = _obj(contract.get('gplus_elapsed_time'), 'gplus_elapsed_time')
+    times: typing.List[float] = []
+    for device in ('cpu', 'gpu'):
+        key = 'pagerank.gplus.gfql_' + device
+        cell = check_reference(state, key, docname, lineno, diagnostic=device == 'gpu')
+        seconds = pin.get(device + '_seconds')
+        if (cell is None or cell['status'] != 'ok' or cell['unit'] != 's'
+                or not isinstance(seconds, float) or not 0 < seconds < float('inf')
+                or cell['value'] != round(seconds, 2)
+                or cell['comparison_allowed'] is not (device == 'cpu')
+                or cell['board_quotable'] is not (device == 'cpu')
+                or (device == 'gpu' and not cell['disclosures'])
+                or any(not pin.get(k) or cell.get(k) != pin[k]
+                       for k in ('run', 'measurement_profile', 'measurement_contract'))):
+            raise BenchDataError(f'{key} no longer matches the GPlus timing record. See #2022.')
+        times.append(seconds)
+    return f'{times[0] / times[1]:.1f}×'
 
 
 def audit_pages(state: State) -> None:

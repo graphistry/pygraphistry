@@ -71,6 +71,7 @@ from graphistry.compute.gfql.cypher.parser import _mask_quoted_backticked_and_co
 from graphistry.compute.gfql.cypher.aggregate_bindings import (
     aggregate_runtime_spec as _aggregate_runtime_spec,
     distinct_aggregate_expr_text as _distinct_aggregate_expr_text,
+    is_anonymous_endpoint_count as _is_anonymous_endpoint_count,
     is_multiplicity_sensitive_aggregate as _is_multiplicity_sensitive_aggregate,
     per_path_aggregate_bindings_apply as _per_path_aggregate_bindings_apply,
     requires_aggregate_bindings as _requires_aggregate_bindings,
@@ -79,7 +80,7 @@ from graphistry.compute.gfql.cypher.aggregate_identity import (
     aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
-from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
+from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities, _relationship_type_calls_to_properties
 from graphistry.compute.gfql.cypher.return_order import return_columns_as_written, written_return_order
 from graphistry.compute.gfql.expr_parser import (
     BinaryOp,
@@ -459,6 +460,7 @@ class ResultProjectionPlan:
     table: Literal["nodes", "edges"]
     columns: Tuple[ResultProjectionColumn, ...]
     exclude_columns: Tuple[str, ...] = ()
+    dotted_columns: Tuple[Tuple[str, str, bool], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1381,7 +1383,7 @@ def _connected_join_alias_identity_expr(
             return PropertyAccessExpr(Identifier(node_in.name), prop)
         return _rebuild_expr_node(node_in, rewrite=_rewrite, error_context="connected join identity rewrite")
 
-    return _render_expr_node(_rewrite(node))
+    return _render_expr_node(_rewrite(_relationship_type_calls_to_properties(node, alias_targets=alias_targets)))
 
 
 def _rewrite_connected_join_return_clause(
@@ -7306,10 +7308,13 @@ def _lower_general_row_projection(
         params=params,
     )
     seed_rows = query.match is None
-
-    if active_match_alias is None:
+    count_match_rows = _is_anonymous_endpoint_count(query, aggregate_specs)
+    if count_match_rows and aggregate_specs[0].expr_text is not None:
+        aggregate_specs[0] = replace(aggregate_specs[0], expr_text=None)
+    bindings_row_path = bool(binding_row_aliases) or count_match_rows
+    if active_match_alias is None and not count_match_rows:
         row_steps: List[ASTObject] = [rows(table="nodes")]
-    elif binding_row_aliases:
+    elif bindings_row_path or active_match_alias is None:
         row_steps = [
             rows(
                 binding_ops=serialize_binding_ops(lowered.query),
@@ -7336,14 +7341,14 @@ def _lower_general_row_projection(
         lowered=lowered,
         alias_targets=alias_targets,
         active_alias=active_match_alias,
-        allowed_match_aliases=binding_row_aliases or None,
+        allowed_match_aliases=binding_row_aliases if bindings_row_path else None,
         params=params,
     )
     _append_shortest_path_plain_match_filter(
         row_steps,
         query=query,
         params=params,
-        binding_rows_active=bool(binding_row_aliases),
+        binding_rows_active=bindings_row_path,
     )
 
     unwind_aliases: Set[str] = set()
@@ -7509,9 +7514,7 @@ def _lower_general_row_projection(
                 field=query.return_.kind,
             )
             runtime_func, runtime_expr = _aggregate_runtime_spec(
-                agg_spec,
-                alias_targets=alias_targets,
-                binding_rows=bool(binding_row_aliases),
+                agg_spec, alias_targets=alias_targets, binding_rows=bindings_row_path,
             )
             if runtime_expr is None:
                 aggregations.append((agg_spec.output_name, runtime_func))
@@ -7545,14 +7548,13 @@ def _lower_general_row_projection(
                 alias_name=None,
             )
 
-        if not binding_row_aliases:
+        if not bindings_row_path:
             _reject_unsound_relationship_multiplicity_aggregates(
                 query,
                 aggregate_specs=aggregate_specs,
                 alias_targets=alias_targets,
                 active_match_alias=active_match_alias,
             )
-        bindings_row_path = bool(binding_row_aliases)
         alias_key_prefixes = [f"{alias_name}." for alias_name in whole_row_group_aliases] if whole_row_group_aliases else None
         if key_names:
             if len(pre_items) > 0:
@@ -7789,9 +7791,9 @@ def _lower_general_row_projection(
         skip_value=_query_page_value(query.skip, params=params, field="skip"),
         limit_value=_query_page_value(query.limit, params=params, field="limit"),
     )
-    exec_steps = row_steps if binding_row_aliases else lowered.query + row_steps
+    exec_steps = row_steps if bindings_row_path else lowered.query + row_steps
     return CompiledCypherQuery(
-        Chain(exec_steps, where=[] if binding_row_aliases else lowered.where),
+        Chain(exec_steps, where=[] if bindings_row_path else lowered.where),
         seed_rows=seed_rows,
         post_processing=_normalize_post_processing(
             CompiledCypherPostProcessing(
@@ -9234,6 +9236,7 @@ def _compile_connected_optional_match(
             final_stage=True,
             semantic_entity_kinds=semantic_entity_kinds,
         )
+        result_projection: Optional[ResultProjectionPlan] = None
     else:
         plan = _projection._build_projection_plan(
             query.return_,
@@ -9250,21 +9253,8 @@ def _compile_connected_optional_match(
         if served_by_general_optional_null_fill:
             return None
 
-        post_join_ops = []
-        if not plan.whole_row_output_names:
-            post_join_ops.append(return_(plan.projection_items))
-        if query.return_.distinct:
-            post_join_ops.append(distinct())
-        if query.order_by is not None:
-            post_join_ops.append(
-                _lower_order_by_clause(
-                    query.order_by,
-                    plan=plan,
-                    alias_targets=combined_alias_targets,
-                    params=params,
-                )
-            )
-        _append_page_ops(post_join_ops, query=query, params=params)
+        post_join_ops, result_projection = _projection._joined_rows_return(
+            query, plan=plan, alias_targets=combined_alias_targets, params=params)
     if post_join_row_filter is not None:
         post_join_ops = [
             where_rows(
@@ -9293,6 +9283,7 @@ def _compile_connected_optional_match(
     return CompiledCypherQuery(
         chain=base_chain,
         seed_rows=False,
+        post_processing=_normalize_post_processing(CompiledCypherPostProcessing(result_projection=result_projection)),
         execution_extras=_normalize_execution_extras(
             CompiledCypherExecutionExtras(
                 connected_optional_match=ConnectedOptionalMatchPlan(

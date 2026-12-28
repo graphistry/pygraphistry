@@ -220,6 +220,32 @@ def test_cypher_count_agrees_with_closed_edge_count(engine):
 
 
 @pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("query, expected", [
+    ("MATCH ()-[]->() RETURN count(*) AS c", 5),
+    ("MATCH ()-[:R]->() RETURN count(*) AS c", 3),
+    ("MATCH ()-[r:R]->() RETURN count(r) AS c", 3),
+    ("MATCH ()-[r:R]->() RETURN count(r.weight) AS c", 2),
+    ("MATCH ()-[r:R]->() WHERE r.weight IS NOT NULL RETURN count(r) AS c", 2),
+    ("MATCH ()<-[:R]-({id: 1}) RETURN count(*) AS c", 2),
+    ("MATCH ()-[:R]-() RETURN count(*) AS c", 5),
+    ("MATCH ()-[:Z]->() RETURN count(*) AS c", 0),
+    ("MATCH ()-[r:Z]->() RETURN count(r) AS c", 0),
+])
+def test_anonymous_endpoint_counts_preserve_match_rows(engine: str, query: str, expected: int) -> None:
+    """Parallel edges each match, a loop has one orientation and a missing endpoint never matches."""
+    _require_engine(engine)
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pd.DataFrame({
+        "s": [1, 1, 2, 3, 1, 4],
+        "d": [2, 2, 2, 1, 3, 9],
+        "type": ["R", "R", "R", "S", "Q", "R"],
+        "weight": [1, None, 3, 4, 5, 6],
+    })
+    result = _bind(engine, nodes, edges).gfql(query, engine=engine)
+    assert _rows(result).to_dict("records") == [{"c": expected}]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
 def test_index_backed_seeded_hop_serves_the_closed_answer(engine):
     """#1658 index-backed route: the CSR gather is built from the RAW edge frame, so it must
     decline (and let the scan answer) rather than emit an edge whose endpoint has no node row."""
