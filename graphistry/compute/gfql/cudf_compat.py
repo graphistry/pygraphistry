@@ -4,14 +4,25 @@ from typing import Any, Tuple
 
 from graphistry.compute.gfql.cache_registry import register_process_singleton
 from graphistry.compute.typing import DataFrameT
+from graphistry.utils.lazy_import import lazy_cudf_import
 
 
 @lru_cache(maxsize=1)
 def cudf_version() -> Tuple[int, int]:
     """Return the installed cuDF major/minor version, parsed once on first GPU use."""
-    import cudf
-
-    parts = cudf.__version__.split(".")
+    found, _, cudf = lazy_cudf_import()
+    if found:
+        version = cudf.__version__
+    else:  # ``polars-gpu`` asks only for cuDF-Polars (the dispatch guard in chain.py), which carries the same RAPIDS version
+        try:
+            import cudf_polars
+        except Exception as error:
+            raise NotImplementedError(
+                "GFQL needs the RAPIDS version here, and neither cudf nor cudf_polars can be imported "
+                f"({type(error).__name__}). Install the cuDF/GPU stack, or use engine='polars'."
+            ) from error
+        version = cudf_polars.__version__
+    parts = version.split(".")
     return int(parts[0]), int(parts[1])
 
 
