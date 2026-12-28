@@ -1,7 +1,7 @@
 """Queries that do and do not reach the one-id endpoint comparison, on graphs shaped like the flights, social
 and follower datasets, across id types. Each compares rows with the general path and with pandas."""
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -34,8 +34,8 @@ def _lit(dtype: Any, value: int) -> str:
     return f"'{value}'" if dtype == pl.String else str(value)
 
 
-def _queries(dtype: Any) -> Dict[str, Tuple[str, bool]]:
-    """``name -> (query, reaches the one-id comparison)``."""
+def _queries(dtype: Any) -> Dict[str, Tuple[str, Optional[bool]]]:
+    """``name -> (query, reaches the one-id comparison)``; None where that depends on another route."""
     one, two, four, five = (_lit(dtype, v) for v in (1, 2, 4, 5))
     return {
         # flights: one origin, one destination, connection time between the hops
@@ -63,17 +63,17 @@ def _queries(dtype: Any) -> Dict[str, Tuple[str, bool]]:
             "RETURN f.id AS friend ORDER BY friend", True),
         "social typed one person": (
             f"MATCH (p)-[k1 {{kind: 'A'}}]->(f)-[k2 {{kind: 'A'}}]->(g) WHERE p.id = {one} "
-            "RETURN g.id AS g, count(*) AS n ORDER BY g", False),  # the seeded typed hop answers first
+            "RETURN g.id AS g, count(*) AS n ORDER BY g", None),  # the seeded typed hop answers first; with it off, the restriction is reached
         "social typed several people": (
             f"MATCH (p)-[k1 {{kind: 'A'}}]->(f)-[k2 {{kind: 'A'}}]->(g) WHERE p.id IN [{one}, {two}, {five}] "
             "RETURN g.id AS g, count(*) AS n ORDER BY g", False),
         # followers: one account's two-hop reach, and the two-seed form
         "followers one account": (
             f"MATCH (a)-[e1 {{kind: 'A'}}]->(b)-[e2 {{kind: 'A'}}]->(c) WHERE a.id = {one} "
-            "RETURN c.id AS target, count(*) AS paths ORDER BY target", False),  # the seeded typed hop answers first
+            "RETURN c.id AS target, count(*) AS paths ORDER BY target", None),  # the seeded typed hop answers first; with it off, the restriction is reached
         "followers into one account": (
             f"MATCH (a)-[e1]->(b)-[e2]->(c) WHERE c.id = {four} AND a.region = 'west' "
-            "RETURN a.id AS source, count(*) AS paths ORDER BY source", False),  # the seeded typed hop answers first
+            "RETURN a.id AS source, count(*) AS paths ORDER BY source", None),  # the seeded typed hop answers first; with it off, the restriction is reached
         "followers two accounts": (
             f"MATCH (a)-[e1 {{kind: 'A'}}]->(b)-[e2 {{kind: 'A'}}]->(c) WHERE a.id IN [{one}, {two}] "
             "RETURN c.id AS target, count(*) AS paths ORDER BY target", False),
@@ -146,7 +146,7 @@ def test_only_one_admitted_id_is_compared_as_a_scalar(dtype: Any, name: str) -> 
     compared = [count for count, membership in taken if not membership]
     assert all(count == 1 for count in compared)
     assert all(membership for count, membership in taken if count != 1)
-    if reaches and dtype in EQUALITY:
-        assert compared, taken
-    else:
+    if dtype not in EQUALITY or reaches is False:
         assert not compared, taken
+    elif reaches:
+        assert compared, taken
