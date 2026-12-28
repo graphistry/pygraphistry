@@ -81,6 +81,7 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
 
 OPEN_ENDPOINT_MIN_EDGES_PER_MATCH = 16
 OPEN_ENDPOINT_SAMPLE_ROWS = 16_384
+OPEN_ENDPOINT_MIN_NODE_ROWS = 65_536
 
 
 def _sample_is_crowded(keys: "pl.Series", ids: "pl.Series") -> bool:
@@ -162,6 +163,7 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     from_frame: Optional[DataFrameT] = None
     to_frame: Optional[DataFrameT] = None
     crowded = False
+    small_match = False
     open_enabled = _open_endpoint_column(None, gf._nodes, gf._nodes, scol, dcol) is not None
 
     if open_enabled and not from_has and not to_has and e1.edge_match and edges.height * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH <= raw_edge_rows:
@@ -212,19 +214,23 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                 e1.source_node_match if from_has else e1.destination_node_match,
             )
             bound_ids = _node_ids(bound_frame)
+            # A match can be dense among the remaining edges but small relative to the node table.
+            node_budget = nodes_df.height if nodes_df.height >= OPEN_ENDPOINT_MIN_NODE_ROWS else 0
             if not open_enabled:
                 edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
-            elif _sample_is_crowded(edges.get_column(bound_col), bound_ids):
+            elif edges.height >= node_budget and _sample_is_crowded(edges.get_column(bound_col), bound_ids):
                 edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
                 crowded = True
             else:
                 matched = edges.select(is_in_ids(pl.col(bound_col), bound_ids).alias("matched")).to_series()
-                if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
+                scaled_matches = int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH
+                if scaled_matches > max(edges.height, node_budget):
                     edges = edges.filter(pl.lit(matched) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
                     crowded = True
                 else:
+                    small_match = scaled_matches > edges.height
                     edges = edges.filter(matched)
-                    open_reason = "one unfiltered endpoint"
+                    open_reason = "small matched endpoint set" if small_match else "one unfiltered endpoint"
                     check_cols = (open_col,)
         elif from_has and to_has:
             # Try filtering edges on a selective side first so broad destination/source labels run only on matched nodes.
@@ -280,6 +286,9 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
             raw_nodes = raw_nodes.filter(is_in_ids(pl.col(ncol), endpoints))
     elif check_cols:
         node_id_col = raw_nodes.get_column(ncol)
+        # Duplicate rows can inflate the lookup. Keep payload selection after dangling-edge repair.
+        if small_match and len(node_id_col) > len(endpoints):
+            node_id_col = node_id_col.unique()
         keep_expr = is_in_ids(pl.col(check_cols[0]), node_id_col)
         for c in check_cols[1:]:
             keep_expr = keep_expr & is_in_ids(pl.col(c), node_id_col)

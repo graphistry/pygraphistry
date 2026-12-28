@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- **GFQL Polars directed one-hop chains** can validate destinations while gathering result nodes when few edges match relative to the node table. For example, `g.gfql([n({"id": 0}), e_forward({"kind": "rare"}), n()], engine="polars")` still drops edges to missing nodes.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
