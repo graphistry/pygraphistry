@@ -7187,7 +7187,7 @@ class RowPipelineMixin:
         typed_restore = {}
         if engine == Engine.PANDAS:
             for col in key_cols:
-                if col not in table_df.columns or getattr(table_df[col].dtype, "kind", None) != "O":
+                if col not in table_df.columns or str(table_df[col].dtype) != "object":
                     continue
                 originals = table_df[col]
                 typed = originals.map(row_frame_ops._cypher_distinct_key)
@@ -7373,7 +7373,7 @@ class RowPipelineMixin:
                     if (
                         func == "count_distinct"
                         and engine == Engine.PANDAS
-                        and getattr(table_df[expr_col].dtype, "kind", None) == "O"
+                        and str(table_df[expr_col].dtype) == "object"
                     ):
                         typed_expr = "__gfql_count_distinct_typed__"
                         while typed_expr in table_df.columns:
@@ -7386,7 +7386,7 @@ class RowPipelineMixin:
                         agg_df = grouped_typed[typed_expr].nunique(dropna=True).reset_index(name=alias)
                     else:
                         agg_series = grouped[expr_col]
-                        agg_df = getattr(agg_series, method_name)().reset_index(name=alias)
+                        agg_df = agg_series.agg(method_name).reset_index(name=alias)
                     if func == "sum" and pandas_object_series_is_bool_like(table_df[expr_col]):
                         # The object-dtype kernel returns a lone-row group as the raw bool.
                         agg_df = agg_df.assign(**{alias: pd.to_numeric(agg_df[alias])})  # bool sums as int (#1821)

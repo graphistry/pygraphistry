@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Dict, Hashable, Iterable, List, Optional, Sequence, cast
 
+import numpy as np
 import pandas as pd
 
 from graphistry.compute.dataframe_utils import df_cons as template_df_cons
@@ -457,13 +458,13 @@ def limit(ctx: RowPipelineCtx, value: Any) -> "Plottable":
     return row_table(ctx, table_df.iloc[:limit_count])
 
 
-def _cypher_distinct_key(value: Any) -> Any:
+def _cypher_distinct_key(value: Hashable) -> Hashable:
     """Hashable openCypher identity key. True == 1 in Python, but not in Cypher."""
     if value is None:
         return ("null",)
     if isinstance(value, float) and value != value:
         return ("null",)
-    if isinstance(value, bool) or type(value).__name__ in {"bool_", "bool8"}:
+    if isinstance(value, (bool, np.bool_)):
         return ("bool", bool(value))
     try:
         if value is pd.NA or (not isinstance(value, (list, tuple, dict)) and pd.isna(value)):
@@ -477,7 +478,7 @@ def _cypher_distinct_key(value: Any) -> Any:
     try:
         hash(value)
     except TypeError:
-        return ("repr", type(value).__name__, repr(value))
+        return ("repr", repr(value))
     return ("value", value)
 
 
@@ -489,7 +490,7 @@ def distinct(ctx: RowPipelineCtx, subset: Optional[List[str]] = None) -> "Plotta
     cols = list(table_df.columns) if subset is None else list(subset)
     object_cols = [
         col for col in cols
-        if col in table_df.columns and getattr(table_df[col].dtype, "kind", None) == "O"
+        if col in table_df.columns and str(table_df[col].dtype) == "object"
     ]
     if object_cols:
         key_frame = table_df[cols].copy()
