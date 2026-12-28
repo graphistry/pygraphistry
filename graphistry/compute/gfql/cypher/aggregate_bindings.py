@@ -84,6 +84,13 @@ def requires_aggregate_bindings(
         relationship_count=relationship_count,
     ):
         return True
+    # A multi-hop pattern can reach a node by reusing one relationship for two hops,
+    # which the per-alias node table does not exclude; only per-path binding rows
+    # enforce relationship uniqueness, so count(DISTINCT ...) must run on them too.
+    if relationship_count >= 2 and any(
+        spec.func == "count" and spec.distinct for spec in aggregate_specs
+    ):
+        return True
     if relationship_count <= 0 or not aggregate_specs or len(alias_targets) < 2:
         return False
     return _clause_spans_multiple_match_aliases(
