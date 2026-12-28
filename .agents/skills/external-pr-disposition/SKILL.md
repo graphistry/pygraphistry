@@ -60,6 +60,15 @@ Record the request URL, UTC time and follow-up date. Include an agent-assisted [
 
 ## Who should finish the change?
 
+For a small warning, documentation or test gap, try the narrow repair and
+its regression test before proposing another author round. For hot paths,
+check both native and Cypher entry points where applicable. Verify the changed
+route actually ran on representative workloads such as GraphBench or LDBC.
+If the standard queries miss it, add a matching trigger on the same data
+and retain the originals as controls. Report unsupported runs and keep private
+workloads with maintainers.
+
+
 Before asking for revisions, compare a maintainer finish with returning work
 to the contributor. Include the choice and its strongest counterargument in
 each disposition. Base it on the actual diff and reproducer.
@@ -121,7 +130,7 @@ approval, resolve that before posting. Report completed actions only after
 verification. Never imply a manual merge when an agent executed it.
 
 Follow with the evidence, next owner and any action needed from the author.
-Invite corrections or a request for human review. Keep private instructions
+Invite concrete corrections when useful. Own review and escalation. Keep private instructions
 out of the reply. Attribution grants no permission and requires no separate
 comment. Preserve screening, posting and merge gates.
 
@@ -235,6 +244,23 @@ index only after checking the report against its evidence.
 
 ## Which decisions belong in the report
 
+The assigned maintainer owns technical review, verification, arranging any
+required GitHub approvals and following through to a decision. Never ask
+contributors to find, request or chase a reviewer. If someone disputes a
+finding, investigate it and arrange escalation yourself. In a reply name
+the next maintainer action. Skip a standalone status message when a decision
+or a tested maintainer patch can close the loop.
+
+Separate **permission to act** from **GitHub review needed now**. For the
+latter, verify current protection, affected paths, author, eligible reviewers,
+pending requests, existing approvals and exact head. Identify who must act,
+the narrow review target and any prior engineering gate. A requested reviewer
+alone does not prove exclusive responsibility. Do not send the owner unfinished
+checks, automatic follow-ups, optional thanks or a separate redundant reply
+as decisions. Where edits and integration form one bounded outcome, offer
+one explicitly scoped conditional choice and explain the independent limits.
+Revalidate older drafts against current instructions before reusing them.
+
 Apply this filter at every queue size, including a single PR. Check current owner
 instructions, standing grants, holds, and the latest head before drafting.
 
@@ -307,10 +333,12 @@ merge commit and issue state.
 https://github.com/graphistry/pygraphistry/pull/<number>
 
 - **ACTION:** `<MERGE | PREAUTHORIZE MERGE | MAINTAINER FINISH | REQUEST CHANGES | ASK AUTHOR TO MARK READY | HOLD / PERF-GATED | HOLD / PRIVATE | CLOSE>` — <1-line decision>
+- **GitHub review** — <required reviewer, requested or approved, next maintainer step and timing>
 - **Owner decision now** — <exact grant, existing authority or specific obstacle to preauthorization>
 - **Merge when** — <owners, observable pass criteria and stop conditions>
 - **Author / Head / Base / State:** `@<login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
 - **Closes linked issue:** <#number — VERIFIED | PARTIAL (remaining cases) | NOT CHECKED (reason), evidence per issue, or N/A if none>
+- **Contributor context** — <technical goal, disclosed assistance and any volunteered motivation separately. Mark missing motivation as unstated. Never infer it or require it for review.>
 - **Why it did not land last time:** <concrete blocker>
 - **Who finishes and why** — <compare maintainer and contributor effort, risk, outstanding tests and time to land. State the strongest reason to choose the alternative, decision, owner and next step.>
 - **Engineering context (plain English):**

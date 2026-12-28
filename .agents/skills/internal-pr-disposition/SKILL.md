@@ -54,6 +54,23 @@ index only after checking the report against its evidence.
 
 ## Which decisions belong in the report
 
+The assigned maintainer owns technical review, verification, arranging any
+required GitHub approvals and following through to a decision. Never ask
+contributors to find, request or chase a reviewer. If someone disputes a
+finding, investigate it and arrange escalation yourself. In a reply name
+the next maintainer action. Skip a standalone status message when a decision
+or a tested maintainer patch can close the loop.
+
+Separate **permission to act** from **GitHub review needed now**. For the
+latter, verify current protection, affected paths, author, eligible reviewers,
+pending requests, existing approvals and exact head. Identify who must act,
+the narrow review target and any prior engineering gate. A requested reviewer
+alone does not prove exclusive responsibility. Do not send the owner unfinished
+checks, automatic follow-ups, optional thanks or a separate redundant reply
+as decisions. Where edits and integration form one bounded outcome, offer
+one explicitly scoped conditional choice and explain the independent limits.
+Revalidate older drafts against current instructions before reusing them.
+
 Apply this filter at every queue size, including a single PR. Check current owner
 instructions, standing grants, holds, and the latest head before drafting.
 
@@ -121,6 +138,7 @@ For any public response, follow the [maintainer reply attribution](../external-p
 https://github.com/graphistry/pygraphistry/pull/<number>
 
 - **ACTION:** `<MERGE | PREAUTHORIZE MERGE | SELF-MERGE (preauthorized) | HOLD / PERF-GATED | FINISH WAVE <N> | CLOSE>` — <1-line decision>
+- **GitHub review** — <required reviewer, requested or approved, next maintainer step and timing>
 - **Owner decision now** — <exact grant, existing authority or specific obstacle to preauthorization>
 - **Merge when** — <owners, observable pass criteria and stop conditions>
 - **Owner / Head / Base / State:** `<lane/@login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
