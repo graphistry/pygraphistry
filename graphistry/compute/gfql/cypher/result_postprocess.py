@@ -7,7 +7,7 @@ import pandas as pd
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.typing import DataFrameT, SeriesT
-from graphistry.Engine import df_to_engine, is_polars_df, is_polars_series, resolve_engine
+from graphistry.Engine import df_to_engine, drop_columns, is_polars_df, is_polars_series, resolve_engine
 from graphistry.compute.gfql.cypher.projection_columns import alias_field_sources
 from graphistry.compute.gfql.identifiers import shadow_restore_column
 from graphistry.compute.gfql.series_str_compat import is_non_textual_scalar_dtype
@@ -393,6 +393,8 @@ def apply_result_projection(
         )
     if out is result:
         out = out.bind()
+    if projection.dotted_columns and out._nodes is not None:
+        out._nodes = _place_dotted_columns(out._nodes, projection)
     # Whole-entity provenance remains valid when an identity column is unavailable.
     kinds = {
         column.output_name: projection.table
@@ -418,11 +420,11 @@ def apply_result_projection(
                 if entity_id_column is not None and alias_sources is not None
                 else None
             )
-            if entity_id_column is not None and str(entity_id_column) in rows_df.columns:
-                marker_source = str(entity_id_column)
-                marker_frame = rows_df[[marker_source]]
-            elif identity_source is not None and identity_source in rows_df.columns:
+            if identity_source is not None and identity_source in rows_df.columns:
                 marker_source = identity_source
+                marker_frame = rows_df[[marker_source]]
+            elif entity_id_column is not None and str(entity_id_column) in rows_df.columns:
+                marker_source = str(entity_id_column)
                 marker_frame = rows_df[[marker_source]]
             else:
                 if source_alias in rows_df.columns:
@@ -442,6 +444,28 @@ def apply_result_projection(
                 presence[column.output_name] = marker_frame.clone() if is_polars_df(marker_frame) else marker_frame.copy()
     out._cypher_entity_projection_presence = presence
     return out
+
+
+def _place_dotted_columns(frame: DataFrameT, projection: ResultProjectionPlan) -> DataFrameT:
+    """Give a column written like a field of a returned node, ``a.x``, its name, now that the node's fields are known."""
+    from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+
+    for temporary_name, name, is_that_field in projection.dotted_columns:
+        if name not in frame.columns:
+            new_name = {temporary_name: name}
+            frame = frame.rename(new_name) if is_polars_df(frame) else frame.rename(columns=new_name)
+        elif is_that_field:
+            frame = drop_columns(frame, [temporary_name])
+        else:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher RETURN names another column {name!r}, which the returned node already has",
+                field="return",
+                value=name,
+                suggestion="Give the column another name with AS.",
+                language="cypher",
+            )
+    return frame
 
 
 def _apply_result_projection_pandas(

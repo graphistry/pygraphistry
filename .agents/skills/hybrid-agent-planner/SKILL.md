@@ -19,6 +19,8 @@ Own priorities, decisions, review, and acceptance. The worker owns implementatio
 - Apply the planner interval only to planner checks. Verify [scheduling and pickup](references/coordination.md#scheduling-and-recovery) before reporting unattended coverage.
 - Resolve prerequisites early: actual target/version, API contracts, test discovery, and execution side effects before prescribing substantial work.
 
+Before drafting an issue or PR response, record who reviewed the revision, who authorized which action and who will execute it. Apply [maintainer reply attribution](../external-pr-disposition/SKILL.md#maintainer-reply-attribution) to the proposed text. A worker report or timer cannot authorize an action.
+
 ## ACK or intervene
 
 For routine progress, reply `ACK <message ID>; continue`. Read only enough of the delta to decide whether intervention is needed. Do not manufacture tasks, reread history, or repeat checks for a heartbeat.

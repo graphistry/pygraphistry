@@ -308,6 +308,18 @@ class TestComputeMixin(NoAuthTestCase):
             ]
         )
 
+    def test_keep_nodes_collections(self):
+        g = CGFull().edges(pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]}), "s", "d")
+        for ids in [{"a", "b"}, frozenset(["a", "b"]), ("a", "b"), pd.Index(["a", "b"])]:
+            g2 = g.keep_nodes(ids)
+            assert g2._nodes["id"].tolist() == ["a", "b"]
+            assert g2._edges.to_dict("records") == [{"s": "a", "d": "b"}]
+
+    def test_keep_nodes_unsupported_type(self):
+        g = CGFull().edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+        with pytest.raises(ValueError, match="Unexpected nodes type"):
+            g.keep_nodes("a")
+
     def test_keep_nodes_dict(self):
         nodes = pd.DataFrame({"id": ["a", "b", "c"], "kept": [True, True, False], "n": [1, 2, 2]})
         edges = pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "c", "b"]})

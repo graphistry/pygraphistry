@@ -758,6 +758,38 @@ def build_category_index(
     )
 
 
+# A table over [first key, last key] holds 4 bytes a slot; past this many slots per key it is not worth it.
+_DENSE_KEY_SPAN_FACTOR = 4
+
+
+def _key_offsets(values: ArrayLike, first: int, xp: ArrayNamespace) -> ArrayLike:
+    """``values - first`` for values already known to lie in the key range. uint64 arithmetic is
+    modular, so the difference is exact for signed, unsigned and mixed widths."""
+    offsets = values.astype(xp.uint64)  # the one temporary: subtract in place, then reinterpret
+    offsets -= xp.uint64(first % (1 << 64))
+    return offsets.view(xp.int64)
+
+
+def _dense_row_table(
+    keys: ArrayLike, row_positions: ArrayLike, n_rows: int, xp: ArrayNamespace,
+) -> Optional[Tuple[int, int, bool, ArrayLike]]:
+    """``(first, last, has_gaps, table)`` with ``table[id - first]`` the node row, -1 in a gap.
+    None when the sorted unique ``keys`` are not integers or are too sparse."""
+    if str(keys.dtype.kind) not in ("i", "u"):
+        return None
+    n_keys = int(keys.shape[0])
+    first, last = int(keys[:1].min()), int(keys[-1:].max())  # sorted: read the ends only
+    span = last - first + 1
+    if span > _DENSE_KEY_SPAN_FACTOR * n_keys:
+        return None
+    row_dtype = xp.int32 if n_rows <= 2 ** 31 else xp.int64
+    if span == n_keys:
+        return first, last, False, row_positions.astype(row_dtype)
+    table = xp.full(span, -1, dtype=row_dtype)
+    table[_key_offsets(keys, first, xp)] = row_positions
+    return first, last, True, table
+
+
 def build_endpoint_rows_fact(
     edges: DataFrameT,
     nodes: DataFrameT,
@@ -781,6 +813,7 @@ def build_endpoint_rows_fact(
     total_keys = int(keys.shape[0])
     if total_keys == 0:
         return None
+    dense = _dense_row_table(keys, node_index.row_positions, int(nodes.shape[0]), xp)
     resolved = []
     for column in (src_col, dst_col):
         try:
@@ -789,15 +822,23 @@ def build_endpoint_rows_fact(
             return None
         if str(values.dtype.kind) not in ("i", "u"):  # numpy/cupy arrays always carry dtype.kind
             return None
-        probe = values
-        probe_keys = keys
-        if probe.dtype != probe_keys.dtype:
-            common = xp.promote_types(probe.dtype, probe_keys.dtype)  # promote, never narrow
-            probe = probe.astype(common)
-            probe_keys = probe_keys.astype(common)
-        position = xp.searchsorted(probe_keys, probe)
+        if int(values.shape[0]) == 0:
+            resolved.append(node_index.row_positions[:0] if dense is None else dense[3][:0])
+            continue
+        if int(values.min()) < int(keys[:1].min()) or int(values.max()) > int(keys[-1:].max()):
+            return None
+        if dense is not None:
+            first, _, has_gaps, table = dense
+            rows = table[_key_offsets(values, first, xp)]
+            if has_gaps and bool((rows < 0).any()):
+                return None
+            resolved.append(rows)
+            continue
+        # In key range, so the cast is exact; int64 against uint64 would promote to float.
+        probe = values if values.dtype == keys.dtype else values.astype(keys.dtype)
+        position = xp.searchsorted(keys, probe)
         clipped = xp.minimum(position, total_keys - 1)
-        if int(xp.count_nonzero(probe_keys[clipped] == probe)) != int(probe.shape[0]):
+        if int(xp.count_nonzero(keys[clipped] == probe)) != int(probe.shape[0]):
             return None  # an endpoint with no node row: decline rather than point at one
         resolved.append(node_index.row_positions[clipped])
     return EndpointRowsFact(
