@@ -148,7 +148,7 @@ def test_string_ids(engine):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("id_col", ["id", "s", "d", "index"])
+@pytest.mark.parametrize("id_col", ["id", "s", "d", "index", "__src__", "__dst__", "__rank__", "__seed_root__"])
 @pytest.mark.parametrize("edges,seeds,ends", [
     ([(0, 1), (1, 2)], [0], [1, 2]),
     ([(0, 1), (1, 2)], [0, 2], [0, 1, 2]),

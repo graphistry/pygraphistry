@@ -29,6 +29,7 @@ pyg-bench, not asserted here.
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.dataframe_utils import concat_frames, df_cons
 from graphistry.compute.typing import DataFrameT
+from graphistry.compute.util.generate_safe_column_name import generate_safe_column_name_from
 
 LABEL = "__seed_label__"
 ROOT = "__seed_root__"
@@ -77,9 +78,7 @@ def _union_roots(seeds: DataFrameT, id_col: str, pairs: DataFrameT) -> DataFrame
     """Root of every seed under the unions ``pairs`` (ROOT, LABEL): hook the larger root
     under the smaller, pointer-jump, until nothing moves. Ranks stand in for ids so the
     ordering is over integers whatever the id dtype."""
-    # reset_index() only names its column "index" while no other column has that name.
-    rank = seeds[[id_col]].rename(columns={id_col: "__id__"}).reset_index(drop=True).reset_index()
-    rank = rank.rename(columns={"index": RANK, "__id__": id_col})
+    rank = seeds[[id_col]].reset_index(drop=True).reset_index().rename(columns={"index": RANK})
     parent = rank.assign(**{ROOT: rank[RANK]})[[id_col, RANK, ROOT]]
     a_side = pairs.merge(rank, left_on=ROOT, right_on=id_col)[[LABEL, RANK]].rename(columns={RANK: "__a__"})
     ab = a_side.merge(rank, left_on=LABEL, right_on=id_col)[["__a__", RANK]].rename(columns={RANK: "__b__"})
@@ -130,14 +129,16 @@ def rediscovered_seed_ids(edges: DataFrameT, src: str, dst: str, seeds: DataFram
                           ) -> DataFrameT:
     """The seeds (one column ``id_col``) an undirected wavefront over ``edges`` re-encounters."""
     seed_ids = _ids(seeds, id_col, id_col)
-    # The node id can share its name with an endpoint column, which a merge would then suffix.
     edges = edges[[src, dst]].dropna().rename(columns={src: "__src__", dst: "__dst__"})
     src, dst = "__src__", "__dst__"
     if len(seed_ids) == 0 or len(edges) == 0:
         return seed_ids.iloc[:0]
-    shared = _seeds_sharing_a_component(edges, src, dst, seed_ids, id_col)
-    on_cycle = _cycle_node_ids(edges, src, dst, id_col)
+    # Keep the user binding out of joins with endpoint, index and component columns.
+    key = generate_safe_column_name_from("seed_id", [src, dst, id_col])
+    seeds_for_join = seed_ids.rename(columns={id_col: key})
+    shared = _seeds_sharing_a_component(edges, src, dst, seeds_for_join, key)
+    on_cycle = _cycle_node_ids(edges, src, dst, key)
     kept = concat_frames([shared, on_cycle])
     if kept is None:
         return seed_ids.iloc[:0]
-    return seed_ids[seed_ids[id_col].isin(kept[id_col])]
+    return seed_ids[seed_ids[id_col].isin(kept[key])]
