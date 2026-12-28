@@ -224,15 +224,12 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
     } if non_adj_value_ops_raw else (set(EQ_NEQ_WHERE_OPS) if auto_mode else {"=="})
     value_mode_ops = {op for op in value_mode_ops if op in SUPPORTED_WHERE_OPS} or {"=="}
     endpoint_clauses: Dict[Tuple[int, int], List[Tuple["WhereComparison", int, int, str, str]]] = defaultdict(list)
-    endpoint_eq_clauses: Dict[Tuple[int, int], List[Tuple["WhereComparison", str, str]]] = defaultdict(list)
     for clause in executor.inputs.where:
         if not (left_binding := executor.inputs.alias_bindings.get(clause.left.alias)) or not (right_binding := executor.inputs.alias_bindings.get(clause.right.alias)) or left_binding.kind != "node" or right_binding.kind != "node" or executor.meta.are_steps_adjacent_nodes(left_binding.step_index, right_binding.step_index):
             continue
         start_idx, end_idx, start_col, end_col = (left_binding.step_index, right_binding.step_index, clause.left.column, clause.right.column) if left_binding.step_index <= right_binding.step_index else (right_binding.step_index, left_binding.step_index, clause.right.column, clause.left.column)
         key = (start_idx, end_idx)
         endpoint_clauses[key].append((clause, start_idx, end_idx, start_col, end_col))
-        if clause.op == "==":
-            endpoint_eq_clauses[key].append((clause, start_col, end_col))
     if not endpoint_clauses:
         return state
     local_allowed_nodes: Dict[int, DomainT] = dict(state.allowed_nodes)
@@ -326,10 +323,10 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
         )
 
     if composite_value_enabled:
-        for key, eq_entries in endpoint_eq_clauses.items():
-            if len(eq_entries) < 2:
+        for key, clause_entries in endpoint_clauses.items():
+            if len(clause_entries) < 2:
                 continue
-            group_clause_ids = {id(clause) for clause, _, _ in eq_entries}
+            group_clause_ids = {id(clause) for clause, _, _, _, _ in clause_entries}
             if processed_clause_ids.intersection(group_clause_ids):
                 continue
             start_node_idx, end_node_idx = key
@@ -340,25 +337,58 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
             if start_nodes is None or end_nodes is None:
                 continue
             relevant_edge_indices = edge_idxs_by_span.get((start_node_idx, end_node_idx), [])
-            start_cols = [start_col for _, start_col, _ in eq_entries]
-            end_cols = [end_col for _, end_col, _ in eq_entries]
-            label_cols = [f"__label{idx}__" for idx in range(len(start_cols))]
-            start_df = _attr_frame(start_nodes, start_cols, "__start__", label_cols)
-            end_df = _attr_frame(end_nodes, end_cols, WALK_CURRENT_COL, label_cols)
+            start_cols = [start_col for _, _, _, start_col, _ in clause_entries]
+            end_cols = [end_col for _, _, _, _, end_col in clause_entries]
+            start_unique = list(dict.fromkeys(start_cols))
+            end_unique = list(dict.fromkeys(end_cols))
+            start_label_cols = [f"__start_label{idx}__" for idx in range(len(start_unique))]
+            end_label_cols = [f"__end_label{idx}__" for idx in range(len(end_unique))]
+            start_label_by_col = dict(zip(start_unique, start_label_cols))
+            end_label_by_col = dict(zip(end_unique, end_label_cols))
+            start_df = _attr_frame(start_nodes, start_unique, "__start__", start_label_cols)
+            end_df = _attr_frame(end_nodes, end_unique, WALK_CURRENT_COL, end_label_cols)
             if start_df is None or end_df is None:
                 continue
             if _empty_pair(start_df, end_df, start_node_idx, end_node_idx):
                 continue
-            label_cardinality = max(len(start_df[label_cols].drop_duplicates()), len(end_df[label_cols].drop_duplicates()))
+            label_cardinality = max(
+                len(start_df[start_label_cols].drop_duplicates()),
+                len(end_df[end_label_cols].drop_duplicates()),
+            )
             if value_card_max is None or label_cardinality <= value_card_max:
                 processed_clause_ids.update(group_clause_ids)
-                state_df = start_df[["__start__"] + label_cols].rename(columns={"__start__": WALK_CURRENT_COL}).drop_duplicates()
+                state_df = start_df[["__start__"] + start_label_cols].rename(columns={"__start__": WALK_CURRENT_COL}).drop_duplicates()
                 state_df = state_df.assign(__walk_start__=state_df[WALK_CURRENT_COL])
-                state_df = walk_edge_state(executor, relevant_edge_indices, state_df, ["__walk_start__"] + label_cols, local_allowed_edges, edge_id_col, src_col, dst_col)
+                state_df = walk_edge_state(
+                    executor,
+                    relevant_edge_indices,
+                    state_df,
+                    ["__walk_start__"] + start_label_cols,
+                    local_allowed_edges,
+                    edge_id_col,
+                    src_col,
+                    dst_col,
+                )
                 state_df = state_df[state_df[WALK_CURRENT_COL].isin(end_nodes)]
                 if _empty_pair(state_df, state_df, start_node_idx, end_node_idx):
                     continue
-                valid_pairs = state_df.merge(end_df, on=[WALK_CURRENT_COL] + label_cols, how="inner")
+                pairs_df = state_df.merge(end_df, on=WALK_CURRENT_COL, how="inner")
+                if len(pairs_df) == 0:
+                    _set_empty_nodes(start_node_idx, end_node_idx)
+                    continue
+                masks = [
+                    evaluate_clause(
+                        pairs_df[start_label_by_col[start_col]],
+                        clause.op,
+                        pairs_df[end_label_by_col[end_col]],
+                        null_safe=True,
+                    )
+                    for clause, _, _, start_col, end_col in clause_entries
+                ]
+                mask = masks[0]
+                for extra_mask in masks[1:]:
+                    mask = mask & extra_mask
+                valid_pairs = pairs_df[mask]
                 if len(valid_pairs) == 0:
                     _set_empty_nodes(start_node_idx, end_node_idx)
                     continue

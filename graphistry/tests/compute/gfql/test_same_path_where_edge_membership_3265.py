@@ -112,7 +112,9 @@ def _native_result(g, clauses, engine: str, eid_col=None):
     return out_nodes, out_role_r, out_role_t
 
 
-def _assert_matches_oracle(engine, nodes, edges, clauses, expected, *, eid_col=None):
+def _assert_matches_oracle(
+    engine, nodes, edges, clauses, expected, *, eid_col=None, use_index=False
+):
     _require_engine(engine)
     oracle = _walk_oracle(nodes, edges, clauses, eid_col=eid_col)
     assert oracle == expected
@@ -121,6 +123,8 @@ def _assert_matches_oracle(engine, nodes, edges, clauses, expected, *, eid_col=N
         g = g.edges(_frame(edges, engine), "s", "d")
     else:
         g = g.edges(_frame(edges, engine), "s", "d", eid_col)
+    if use_index:
+        g = g.gfql_index_all()
     assert _native_result(g, clauses, engine, eid_col=eid_col) == expected
 
 
@@ -258,6 +262,65 @@ def test_cross_edges_between_allowed_nodes_are_dropped(engine, two_clauses):
         {(1, 10), (21, 30)},
     )
     _assert_matches_oracle(engine, nodes, edges, clauses, expected)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("use_index", [False, True])
+@pytest.mark.parametrize(
+    "j4, expected",
+    [
+        (8, (set(), set(), set())),
+        (7, ({1, 2, 4}, {(1, 2)}, {(2, 4)})),
+    ],
+)
+def test_two_predicates_must_hold_on_the_same_path(engine, use_index, j4, expected):
+    nodes = pd.DataFrame(
+        {
+            "id": [0, 1, 2, 3, 4],
+            "k": [1, 2, 0, 1, 2],
+            "j": [7, 8, 0, 7, j4],
+        }
+    )
+    edges = pd.DataFrame({"s": [0, 1, 2, 2], "d": [2, 2, 3, 4]})
+    clauses = [
+        compare(col("a", "k"), "==", col("c", "k")),
+        compare(col("a", "j"), "!=", col("c", "j")),
+    ]
+    _assert_matches_oracle(engine, nodes, edges, clauses, expected, use_index=use_index)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "j4, expected",
+    [
+        (8, []),
+        (7, [(1, 2, 4)]),
+    ],
+)
+def test_two_predicate_cypher_control(engine, j4, expected):
+    _require_engine(engine)
+    nodes = pd.DataFrame(
+        {
+            "id": [0, 1, 2, 3, 4],
+            "k": [1, 2, 0, 1, 2],
+            "j": [7, 8, 0, 7, j4],
+        }
+    )
+    edges = pd.DataFrame({"s": [0, 1, 2, 2], "d": [2, 2, 3, 4]})
+    g = graphistry.nodes(_frame(nodes, engine), "id").edges(_frame(edges, engine), "s", "d")
+    query = (
+        "MATCH (a)-->(b)-->(c) "
+        "WHERE a.k = c.k AND a.j <> c.j "
+        "RETURN a.id AS aa, b.id AS bb, c.id AS cc "
+        "ORDER BY aa, bb, cc"
+    )
+    out = g.gfql(query, engine=engine)
+    frame = _to_pandas(out._nodes)
+    rows = [
+        (int(row["aa"]), int(row["bb"]), int(row["cc"]))
+        for row in frame.to_dict("records")
+    ]
+    assert rows == expected
 
 
 @pytest.mark.parametrize("engine", ENGINES)
