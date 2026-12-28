@@ -24,7 +24,7 @@ to :bench:`pagerank.twitter.gfql_gpu` on GPU.
      - Neo4j + GDS
      - GFQL Cypher (CPU)
      - GFQL Cypher (GPU)
-     - GFQL GPU vs CPU
+     - GFQL CPU time / GPU time
    * - **Twitter** (81,306 nodes / 2.4M edges)
      - :bench:`pagerank.twitter.neo4j_gds`
      - :bench:`pagerank.twitter.gfql_cpu`
@@ -34,7 +34,7 @@ to :bench:`pagerank.twitter.gfql_gpu` on GPU.
      - :bench:`pagerank.gplus.neo4j_gds`
      - :bench:`pagerank.gplus.gfql_cpu`
      - :bench-diag:`pagerank.gplus.gfql_gpu`
-     - ``13.8×``
+     - :bench-elapsed:`gplus`
 
 .. image:: _static/filter_pagerank/twitter_pipeline.svg
    :alt: Twitter warm pipeline time: Neo4j + GDS 11.72 s, GFQL Cypher CPU 2.62 s, GFQL Cypher GPU 0.23 s
@@ -135,7 +135,6 @@ Method and limits
 
 - **Workload**: one pipeline (filter, PageRank, filter) on two SNAP graphs.
 - **GFQL timing**: median of five runs after two warm-ups.
-- **GPU speedup**: GFQL CPU time divided by GFQL GPU time.
 - **Setup**: GFQL reuses in-memory data. Neo4j includes server round trips,
   marker writes and the GDS graph projection.
 - **Scope**: for the four-engine CPU/GPU comparison and engine choice, see

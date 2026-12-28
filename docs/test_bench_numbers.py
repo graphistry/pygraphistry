@@ -383,15 +383,28 @@ def test_operand_disclosures_travel_to_the_derived_cell(
     assert 'operand disclosure did not travel' in str(excinfo.value)
 
 
-def test_gplus_gpu_speedup_matches_pipeline_times(payload):
-    cells = payload['cells']
-    cpu = cells['pagerank.gplus.gfql_cpu']
-    gpu = cells['pagerank.gplus.gfql_gpu']
-    assert cpu['unit'] == gpu['unit'] == 's'
-    assert cpu['run'] == gpu['run']
-    speedup = cpu['value'] / gpu['value']
+def test_gplus_pipeline_time_is_an_annotation_only(payload, contract):
+    state = bench.State(payload, datetime.date.today())
+    assert bench.gplus_elapsed_time(state, contract, 'doc', 1) == '13.8×'
+    assert state.problems == []
+    assert state.refs['doc'] == ['pagerank.gplus.gfql_cpu', 'pagerank.gplus.gfql_gpu']
+    assert 'pagerank.gplus.gfql_gpu_vs_gfql_cpu' not in state.cells
+    assert _use('pagerank.gplus.gfql_gpu')
     with open(os.path.join(SOURCE_DIR, 'gfql', 'benchmark_filter_pagerank.rst'), encoding='utf-8') as page:
-        assert f':bench-diag:`pagerank.gplus.gfql_gpu`\n     - ``{speedup:.1f}×``' in page.read()
+        assert ':bench-diag:`pagerank.gplus.gfql_gpu`\n     - :bench-elapsed:`gplus`' in page.read()
+
+
+@pytest.mark.parametrize('field,value', [
+    ('run', 'other'), ('measurement_profile', 'other'), ('measurement_contract', {}),
+    ('unit', 'ms'), ('status', 'failed'), ('value', 0), ('value', 2.5),
+    ('comparison_allowed', True), ('board_quotable', True), ('disclosures', []),
+])
+def test_gplus_annotation_rejects_other_measurements(payload, contract, field, value):
+    changed = json.loads(json.dumps(payload))
+    changed['cells']['pagerank.gplus.gfql_gpu'][field] = value
+    state = bench.State(changed, datetime.date.today())
+    with pytest.raises(bench.BenchDataError):
+        bench.gplus_elapsed_time(state, contract, 'doc', 1)
 
 
 def test_cross_profile_ratios_stay_unpublished(payload: bench.JSONObject) -> None:
