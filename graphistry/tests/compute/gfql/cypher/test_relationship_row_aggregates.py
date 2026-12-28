@@ -462,10 +462,42 @@ def test_requires_aggregate_bindings_pins_max_clause_relationships() -> None:
         params=None,
         max_clause_relationships=2,
     ) is True
+    assert requires_aggregate_bindings(
+        aggregate_specs=specs,
+        relationship_count=1,
+        clause=query.return_,
+        alias_targets={"a": targets["a"]},
+        params=None,
+        max_clause_relationships=1,
+    ) is False
     nodes = pd.DataFrame({"id": ["a", "b", "c", "d"]})
     edges = pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "d"]})
     out = _run(nodes, edges, "MATCH (a)-[r*1..2]->(b) MATCH (b)-[]->(c) RETURN count(DISTINCT c.id) AS cnt", "pandas")
     assert _rows(out) == [(2,)]
+
+
+def test_unsound_relationship_aggregate_error_covers_all_branches() -> None:
+    from graphistry.compute.gfql.cypher.aggregate_bindings import unsound_relationship_aggregate_error
+
+    _, count_specs, _, targets = _gate_inputs("a.id", None, "count")
+    _, min_specs, _, _ = _gate_inputs("a.id", "a.id", "min")
+    assert unsound_relationship_aggregate_error(
+        aggregate_specs=count_specs, alias_targets=targets, active_match_alias="a", relationship_count=0,
+    ) is None
+    assert unsound_relationship_aggregate_error(
+        aggregate_specs=count_specs, alias_targets=targets, active_match_alias="r", relationship_count=1,
+    ) is None
+    assert unsound_relationship_aggregate_error(
+        aggregate_specs=count_specs, alias_targets=targets, active_match_alias="a", relationship_count=1,
+    ) is not None
+    assert unsound_relationship_aggregate_error(
+        aggregate_specs=min_specs, alias_targets=targets, active_match_alias="a",
+        relationship_count=1, max_clause_relationships=1,
+    ) is None
+    assert unsound_relationship_aggregate_error(
+        aggregate_specs=min_specs, alias_targets=targets, active_match_alias="a",
+        relationship_count=2, max_clause_relationships=2,
+    ) is not None
 
 
 @pytest.mark.parametrize("engine", ENGINES)

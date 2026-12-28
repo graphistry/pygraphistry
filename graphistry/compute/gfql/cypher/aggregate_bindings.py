@@ -99,8 +99,6 @@ def should_force_with_aggregate_bindings(
     max_clause_relationships: int,
 ) -> bool:
     """True when a WITH-stage aggregate should run on binding rows without whole-row collisions."""
-    if not query.with_stages:
-        return False
     carried_whole_row_aliases = {
         (item.alias or item.expression.text)
         for item in query.with_stages[0].clause.items
