@@ -649,3 +649,19 @@ def test_gexf_single_values_do_not_warn(source):
         warnings.simplefilter("error")
         g = graphistry.gexf(source)
     assert len(g._nodes) > 0
+
+
+@pytest.mark.parametrize('kind', ['node', 'edge'])
+@pytest.mark.parametrize('first,second,opacity', [
+    (' a="0.4"', '', 0.4),
+    ('', ' a="0.4"', 0.4),
+    (' a="0.4"', ' a="0.8"', 0.8),
+])
+def test_gexf_repeated_color_keeps_last_supplied_component(kind, first, second, opacity):
+    colors = f'<viz:color hex="#111111"{first}/><viz:color hex="#222222"{second}/>'
+    with pytest.warns(UserWarning, match='last supplied value per component') as record:
+        g = graphistry.gexf(_dynamic_gexf(**{f'{kind}_content': colors}))
+    assert len(record) == 1
+    frame = g._nodes if kind == 'node' else g._edges
+    assert frame.loc[0, 'viz_color'] == '#222222'
+    assert frame.loc[0, 'viz_opacity'] == opacity

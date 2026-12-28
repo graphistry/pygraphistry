@@ -87,7 +87,8 @@ After loading, you can apply Graphistry's declarative encodings (for example,
 **Dynamic graphs**
 
 Time intervals (``start`` / ``end``) are not imported. When a node or edge holds several values for one attribute or viz
-field, the loader keeps the last value in the file and emits one ``UserWarning`` that names the affected fields.
+field, the loader keeps the last supplied value per component and emits one ``UserWarning`` naming the affected fields.
+For example, a later color without an alpha value replaces the color but preserves the earlier opacity.
 
 **Validation**
 

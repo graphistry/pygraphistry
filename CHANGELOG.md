@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GEXF time-varying values** (#3259): importing a file where a node or edge holds several values for one attribute or viz field now emits a `UserWarning` that names the fields. The last value in the file is still the one kept. For example, with `phase` set to `one` for 1-2 and `two` for 3-4, `graphistry.gexf("dynamic.gexf")` keeps `two` and warns `node phase`.
+- **GEXF time-varying values** (#3259): importing a file where a node or edge holds several values for one attribute or viz field now emits a `UserWarning` that names the fields. The last supplied value per component is kept. For example, with `phase` set to `one` for 1-2 and `two` for 3-4, `graphistry.gexf("dynamic.gexf")` keeps `two` and warns `node phase`.
 
 ## [0.63.0] - 2026-12-28
 

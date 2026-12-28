@@ -165,7 +165,7 @@ def _warn_repeated_values(node_names: Set[str], edge_names: Set[str]) -> None:
     found = [f"{kind} {', '.join(sorted(names))}" for kind, names in (("node", node_names), ("edge", edge_names)) if names]
     if found:
         warnings.warn(
-            "GEXF import does not support time-varying values. Only the last value in the file was kept for: " + "; ".join(found),
+            "GEXF import does not support time-varying values. The last supplied value per component was kept for: " + "; ".join(found),
             UserWarning,
             stacklevel=4,
         )
