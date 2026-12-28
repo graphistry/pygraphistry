@@ -62,6 +62,7 @@ from graphistry.compute.gfql.agg_types import (
     numeric_agg_all_null_value,
     pandas_agg_kernel_null_fill,
     pandas_conform_agg_dtype,
+    pandas_decategorize_for_agg,
     pandas_dtype_is_numeric_for_agg,
     pandas_non_numeric_agg_dtype,
     pandas_object_series_is_bool_like,
@@ -7350,9 +7351,12 @@ class RowPipelineMixin:
 
             def _build_grouped(group_df: Any) -> Any:
                 try:
-                    grouped_local = group_df.groupby(key_cols, sort=False, dropna=False)
+                    grouped_local = group_df.groupby(key_cols, sort=False, dropna=False, observed=True)
                 except TypeError:
-                    grouped_local = group_df.groupby(key_cols, sort=False)
+                    try:
+                        grouped_local = group_df.groupby(key_cols, sort=False, dropna=False)
+                    except TypeError:
+                        grouped_local = group_df.groupby(key_cols, sort=False)
                 # Trigger factorization now so unhashable key payloads fail fast
                 # and can be normalized to string keys in the outer fallback.
                 grouped_local.size()
@@ -7410,13 +7414,11 @@ class RowPipelineMixin:
                     table_df = table_df.assign(**{tmp_col: expr_values})
                     expr_col = tmp_col
                 if "category" in str(table_df[expr_col].dtype).lower():
-                    # A categorical column is a STRING column to cypher (its categories are the
-                    # values), but the host kernels disagree per-aggregate: pandas raises on
-                    # grouped min/max/sum/mean over a categorical, and cuDF additionally raises
-                    # on collect and -- worse -- answers count(DISTINCT) with a CATEGORY LABEL
-                    # instead of a count. Decategorize once, up front, so every aggregate below
-                    # sees the string column cypher says it is.
-                    table_df = table_df.assign(**{expr_col: table_df[expr_col].astype("string")})
+                    # Host kernels disagree on categoricals per aggregate: pandas raises on
+                    # grouped min/max/sum/mean over unordered categoricals, and cuDF answers
+                    # count(DISTINCT) with a category label. Decategorize once up front while
+                    # keeping numeric categories numeric.
+                    table_df = table_df.assign(**{expr_col: pandas_decategorize_for_agg(table_df[expr_col])})
                 grouped = _make_grouped(table_df, [expr_col])
                 if func in {"collect", "collect_distinct"}:
                     # collect() ignores null entries; compute collection on
