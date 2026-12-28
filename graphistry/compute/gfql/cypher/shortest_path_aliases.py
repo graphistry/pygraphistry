@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple, cast
+from typing import Dict, Optional, Tuple
 
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher.ast import (
     CypherQuery,
     MatchClause,
     NodePattern,
-    PathPatternKind,
     PatternElement,
     RelationshipPattern,
 )
@@ -45,17 +44,11 @@ def _is_variable_length_relationship_pattern(relationship: RelationshipPattern) 
     )
 
 
-def _match_pattern_alias_kinds(clause: MatchClause) -> Tuple[PathPatternKind, ...]:
-    if clause.pattern_alias_kinds:
-        return cast(Tuple[PathPatternKind, ...], clause.pattern_alias_kinds)
-    return tuple("pattern" for _ in clause.patterns)
-
-
 def _shortest_path_alias_specs(query: CypherQuery) -> Dict[str, _ShortestPathAliasSpec]:
     out: Dict[str, _ShortestPathAliasSpec] = {}
     for clause in query.matches + query.reentry_matches:
         pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
-        pattern_kinds = _match_pattern_alias_kinds(clause)
+        pattern_kinds = clause.resolved_pattern_alias_kinds
         for alias, pattern, kind in zip(pattern_aliases, clause.patterns, pattern_kinds):
             if alias is None or kind != "shortestPath":
                 continue

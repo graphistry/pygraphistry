@@ -221,14 +221,14 @@ def test_with_match_reentry_binding_table_parity(monkeypatch):
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline as _rp
 
     seeded_calls = {"n": 0}
-    _orig = _rp.binding_rows_polars
+    _orig = _rp._binding_rows_polars_outcome  # the chain calls this; binding_rows_polars wraps it
 
     def _counting(g, binding_ops, *a, **k):
         if getattr(g, "_gfql_start_nodes", None) is not None:
             seeded_calls["n"] += 1
         return _orig(g, binding_ops, *a, **k)
 
-    monkeypatch.setattr(_rp, "binding_rows_polars", _counting)
+    monkeypatch.setattr(_rp, "_binding_rows_polars_outcome", _counting)
 
     # (friend)-[:HAS_CREATOR]-(a)-[:LINK]-(b): two fresh aliases + multi-alias RETURN -> binding table,
     # with the first alias (friend) constrained to the carried WITH ids.

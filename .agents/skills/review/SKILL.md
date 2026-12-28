@@ -9,6 +9,22 @@ description: |
 
 # PR Review (pygraphistry)
 
+## GPU evidence at intake
+
+After security screening, classify the changed behavior before spending a review wave. For cuGraph, cuDF, CUDA or Polars GPU implementations, require the author’s [real device evidence](../../../docs/contributing/gfql-gpu-colab.md) on the affected revision. Verify that the operation ran, including a connected control for short circuits and strict GPU execution for fallback-prone paths. A green CPU job cannot substitute.
+
+Stop implementation review if evidence is missing. Give one concrete route to provide it or split out CPU work. Ask the author to try the linked Colab or Kaggle workflow and share the command, device, versions and results in the PR. Invite hosted setup feedback in [#3165](https://github.com/graphistry/pygraphistry/issues/3165). Record the notice and allow about a week. Check for access problems or new evidence before recommending closure with a reproducible path to reopen. Respect repository authority for posts and closure. Preserve useful tests and credit. For an existing contribution solicited under older guidance, document a maintainer takeover only if actual hardware results and a bounded finish already exist. Keep independent maintainer validation.
+
+## Conversion and execution controls
+
+For lazy scans, verify projection, filters, row indices, partition columns and
+explicit types after the actual I/O round trip. Compare with a homogeneous
+control on the same engine. When native execution rejects a feature, verify
+the precise refusal and record it separately from successful execution.
+A passing refusal test does not demonstrate GPU support. For partition timing,
+distinguish repeated references from distinct files and pair limited and
+unlimited scans against the same baseline.
+
 ## Invocation
 
 ```text
@@ -144,6 +160,17 @@ If any likely secret is found, raise `BLOCKER` and stop until surfaced.
   network and file access, cleanup and exit status. Verify both a failure and a successful control.
   Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
 
+### Check local and remote API boundaries
+
+For a new option, trace the public wrapper through execution, request builders,
+server schemas and result types where relevant. Check graph, table, shape and
+legacy forms separately. Verify omission preserves existing behavior and that
+unsupported forms fail clearly. A local diagnostic need not change the wire
+protocol. Document that scope with a runnable example and representative output.
+Check paths, literals and other sensitive values before exposing diagnostics.
+Distinguish source inspection, mocked requests and actual endpoint tests.
+For new modules check per-file coverage inventories and downstream artifacts.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -210,6 +237,18 @@ git show origin/<base>:<file>
 - Prefer behavioral tests over implementation-detail assertions.
 - Never approve removal or suppression of a published benchmark number without explicit maintainer approval; require staleness to be labeled and linked to a re-measure issue instead.
 - Treat broad exception catches (`except Exception`, bare `except`) as a bad dynamic/over-defensive typing pattern by default. Require narrowed, documented exception types at local helpers; allow broad catches only at explicit isolation boundaries where the PR explains why programmer errors must be contained.
+- **Numeric and dtype precision errors (check and explicitly report):** audit every changed indexing, join, filter, aggregate, or engine-conversion path for silent precision loss or type-coercion bugs, including:
+  - 64-bit integer rounding through `float64` (values outside `[-2**53, 2**53]`, e.g. Arrow/Polars nullable `Int64`/`UInt64` converted to pandas float or numpy `float64`);
+  - mixed signed/unsigned 64-bit integer comparisons, indexing, or promotion (`int64` vs `uint64` near `2**63 - 1` or negative values);
+  - floating-point `NaN` vs `null` divergence (e.g. `NaN` passing filters, matching in joins, or forming a separate group from `null`), signed zero (`-0.0` vs `0.0`), and non-finite values (`inf`/`-inf`);
+  - timestamp/duration unit or timezone truncation across engines.
+  Report any precision finding as `BLOCKER` when it alters query/algorithm answers silently, and state explicitly in the review summary which precision boundaries were checked (or not applicable).
+- **Recurring GFQL & engine-surface hazards (last ~100 PRs checklist):** explicitly audit every GFQL / compute / plotting / layout PR for these repeatedly recurring defects:
+  - **Null & `NaN` across all lanes:** null node/edge IDs, null/NaN filter predicates (Polars LazyFrame `NaN` must not pass `WHERE` comparisons; use `_pl_nan_to_null` where needed), null/NaN group keys and `count(x)` vs `count(*)`, and empty-result float-ID casts.
+  - **Polars `LazyFrame` as a first-class input datatype:** `g._nodes` and `g._edges` may be `pl.LazyFrame`. Never call `len(df)`, `.shape`, or eager indexing on them without checking `is_lazy(df)` / using lazy-safe helpers, and never eagerly `.collect()` a full `LazyFrame` on a fast path or metadata check (e.g. node-only queries must not read the edge scan).
+  - **Nullable endpoint membership:** never use raw `s.isin(rhs)` for node/edge ID membership in pandas/cuDF fast paths; use `endpoint_isin(...)` / `endpoint_membership_domain(...)` so nullable dtypes and `NaN` match safely.
+  - **Cache & mutation safety on `Plottable`:** never `setattr` ad-hoc caches onto the caller's `Plottable` across `gfql()` calls (leaks stale results after in-place frame mutation); use `get_registry(g)` (`ColStatsFact`, index registry) which validates frame identity and mutation.
+  - **Cross-version Polars & Python compatibility:** keep Polars code working across `1.21+` / `1.29+` / `2.x` (no unconditional `engine='streaming'` or Polars-2-only kwargs; respect `CpuCollectSite` policy) and test `routes_off` parity so fast paths cannot silently diverge from the general pipeline.
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.
@@ -246,6 +285,13 @@ python -m pytest -q [targeted_test]
 ./bin/typecheck.sh [changed_path_or_pkg]
 ```
 
+- Check the contributor's reported environment before assigning more testing.
+  Record who will run unavailable engines and private workloads. Run the
+  submitted assertions as well as independent probes. For backend differences,
+  verify row identities, shape and domain invariants before isolating the
+  specific divergence. Keep unexpected exceptions and wrong values visible.
+  Separate adapter repairs from a test-only change and retest expected failures
+  when a related fix lands.
 - For GPU-affecting PRs, require GPU-path validation evidence:
   - Local GPU path: `cd docker && ./test-gpu-local.sh [targeted_test_or_path]`
   - No local GPU available: run equivalent GPU validation on `dgx-spark` and record exact command + output artifact path in wave evidence.
@@ -275,9 +321,20 @@ python -m pytest -q [targeted_test]
   with zero rows on both sides, or where another route served the query, tests nothing: assert the
   expected row count and the serving route.
 - **Sweep the siblings.** A change to one engine, lane or shape is checked on every sibling before it
-  is landable: pandas, cuDF, polars, polars-gpu, and each specialization of the same shape
+  is landable: pandas, cuDF, polars, polars-gpu, lazy Parquet, and each specialization of the same shape
   (`chain_specializations/`, `gfql/lazy/engine/polars/chain_specializations/`, the indexed bindings
-  kernel, the row pipeline). Report the siblings that were probed and what each did.
+  kernel, the row pipeline). Report the siblings that were probed and what each did, and list any
+  out-of-scope sister-engine or sibling-column gaps as concrete follow-on issues (`help wanted`,
+  `good first issue`, `ai-friendly`).
+- **Wave-1 Performance Gate (never hand-wave "low risk").** Any PR touching GFQL, compute, layout, or
+  engine execution paths (`lowering.py`, `multihop.py`, `aggregate_bindings.py`, `optional_aggregate_guards.py`,
+  `gfql_fast_paths.py`, `witness.py`, `row/pipeline.py`, `lazy/engine/polars/`, etc.) MUST trigger
+  before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
+  workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
+  the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
+  per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
+  choke-point or single-pass structure achieves the same invariant with lower overhead.
 - **Engagement is a pin, not a timing.** "The index/fast path is used" is proven by a `gfql_explain`
   assertion (`used_index`, `decision_code`, the seam name) marked `@pytest.mark.route_engaged(...)`
   so `bin/test-routes-off.sh` can replay the parity half with the route disabled. Parity stays an
@@ -440,6 +497,8 @@ Each wave writes `wave-report.md` with:
 - finding resolution ledger (`FIXED`, `UNFIXED`, `DEFERRED`)
 - convergence signal
 
+When a contributor should lead a substantial revision, follow the [first-pass feedback guidance](../external-pr-disposition/SKILL.md#when-the-author-should-lead-the-next-revision). Communicate known blockers together, name remaining review areas and keep the review open.
+
 ## Phase 3: Convergence Report
 
 ### Requirement-to-evidence closure
@@ -459,6 +518,8 @@ Write `plans/<task>/final-report.md` with:
 - per-wave table (new findings + advance signal)
 - resolution matrix (status of non-rejected findings)
 - sections: `Blockers`, `Important`, `Suggestions`, `Rejected/False Positives`, `Methodology`
+
+When drafting public feedback, use the [maintainer reply attribution](../external-pr-disposition/SKILL.md#maintainer-reply-attribution) rules. Keep an autonomous first pass distinct from a human review of the current diff.
 
 ## Phase 4: Output Behavior
 

@@ -6,7 +6,7 @@ from typing import Dict, Literal, Sequence, List, Optional, Any, Tuple, Set
 
 from graphistry.Engine import Engine, safe_map_series, safe_merge
 from graphistry.Plottable import Plottable
-from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
+from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject, resolved_hop_label_col
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.gfql.ref.enumerator import OracleCaps, OracleResult, enumerate_chain
 from graphistry.compute.gfql.identifiers import shadow_restore_column
@@ -302,18 +302,11 @@ class DFSamePathExecutor:
     def backward_propagate_constraints(self, state: PathState, start_node_idx: int, end_node_idx: int) -> PathState:
         return backward_propagate_constraints(self, state, start_node_idx, end_node_idx)
 
-    @staticmethod
-    def _resolve_label_cols(op: ASTEdge) -> Tuple[Optional[str], Optional[str]]:
-        node_label = op.label_node_hops
-        edge_label = op.label_edge_hops
-        if (
-            op.output_min_hops is not None
-            or op.output_max_hops is not None
-            or (op.min_hops is not None and op.min_hops > 0)
-        ):
-            node_label = node_label or "__gfql_output_node_hop__"
-            edge_label = edge_label or "__gfql_output_edge_hop__"
-        return node_label, edge_label
+    def _resolve_label_cols(self, op: ASTEdge) -> Tuple[Optional[str], Optional[str]]:
+        graph = self.inputs.graph
+        node_cols = [] if graph._nodes is None else graph._nodes.columns
+        edge_cols = [] if graph._edges is None else graph._edges.columns
+        return resolved_hop_label_col(op, "node", node_cols), resolved_hop_label_col(op, "edge", edge_cols)
 
     def _collect_label_frames(self, kind: AliasKind) -> List[DataFrameT]:
         frames: List[DataFrameT] = []
@@ -361,9 +354,6 @@ class DFSamePathExecutor:
                 continue
             node_label, edge_label = self._resolve_label_cols(op)
             label_col = node_label if kind == "node" else edge_label
-            if label_col is None or label_col not in out_df.columns:
-                hop_like = [c for c in out_df.columns if "hop" in c]
-                label_col = hop_like[0] if hop_like else None
             if label_col is None or label_col not in out_df.columns:
                 continue
             mask = out_df[label_col].notna()

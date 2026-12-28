@@ -1,7 +1,7 @@
 """Candidate gathers for property predicates; canonical filtering stays authoritative."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, List, Mapping, Optional, Tuple
 
 if TYPE_CHECKING:
     import polars as pl
@@ -109,6 +109,7 @@ def property_candidate_positions_from_registry(
     registry: GfqlIndexRegistry, role: ColStatsRole, frame: DataFrameT,
     filter_dict: Optional[Mapping[str, object]], engine: Engine, policy: str,
     *, record_decision: bool = True, binding_column: Optional[str] = None,
+    cost_declines: Optional[List[str]] = None,
 ) -> Optional[ArrayLike]:
     """Shared selector for graph filtering and specialized node-seed consumers."""
     if policy == "off" or not filter_dict:
@@ -230,6 +231,8 @@ def property_candidate_positions_from_registry(
             "decision_reason": "empty property candidates would change canonical scalar filtering" if semantic_decline else "property candidates gathered" if use_index else "property gather cost exceeds scan",
         })
     if not use_index:
+        if cost_declines is not None and not semantic_decline:
+            cost_declines.append("cost_frontier")
         return None
     rows = best_scalar_rows if best_scalar_rows is not None else (
         lookup_prop_rows(index, values, xp, group_positions=best_groups, group_sizes=best_group_sizes, match_count=count)

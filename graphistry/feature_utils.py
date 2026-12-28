@@ -36,7 +36,7 @@ from graphistry.utils.lazy_import import (
 from . import constants as config
 from .PlotterBase import WeakValueDictionary, Plottable
 from .util import setup_logger
-from .utils.plottable_memoize import check_set_memoize
+from .utils.plottable_memoize import MemoizeSlot, check_memoize, set_memoize
 from .ai_utils import infer_graph, infer_self_graph
 from graphistry.otel import otel_traced, otel_detail_enabled
 
@@ -1906,8 +1906,8 @@ class FastEncoder:
 
 def reuse_featurization(
     g: Plottable, memoize: bool, metadata: Any
-):  # noqa: C901
-    return check_set_memoize(
+) -> Tuple[Union[bool, Plottable], Optional[MemoizeSlot]]:  # noqa: C901
+    return check_memoize(
         g,
         metadata,
         attribute="_feat_param_to_g",
@@ -2070,7 +2070,7 @@ class FeatureMixin(ComputeMixin):
             "nodes": fkwargs,
         }
 
-        old_res = reuse_featurization(res, memoize, fkwargs)
+        old_res, memoize_slot = reuse_featurization(res, memoize, fkwargs)
         if old_res:
             logger.info("--- [[ RE-USING NODE FEATURIZATION ]]")
             fresh_res = copy.copy(res)
@@ -2102,6 +2102,7 @@ class FeatureMixin(ComputeMixin):
         res._node_encoder = encoder  # now this does
         # all the work `._node_encoder.transform(df, y)` etc
 
+        set_memoize(memoize_slot, res)
         return res
 
     def _featurize_edges(
@@ -2189,7 +2190,7 @@ class FeatureMixin(ComputeMixin):
             "edges": fkwargs,
         }
 
-        old_res = reuse_featurization(res, memoize, fkwargs)
+        old_res, memoize_slot = reuse_featurization(res, memoize, fkwargs)
         if old_res:
             logger.info("--- [[ RE-USING EDGE FEATURIZATION ]]")
             fresh_res = copy.copy(res)
@@ -2221,6 +2222,7 @@ class FeatureMixin(ComputeMixin):
         res._edge_target_raw = encoder.y_original  # .copy()
         res._edge_encoder = encoder
 
+        set_memoize(memoize_slot, res)
         return res
     
     def _infer_edges(self, emb, X, y, df, eps='auto', n_neighbors=4, sample=None, infer_on_umap_embedding=False, 

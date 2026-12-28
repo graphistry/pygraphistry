@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.tests.compute.gfql.polars_test_utils import skip_unless_collect_engine_names
 from graphistry.Engine import Engine, EngineAbstract
 from graphistry.compute import gfql_unified
 from graphistry.compute.gfql_unified import (
@@ -251,6 +252,7 @@ def test_fused_two_star_lane_never_reaches_the_gpu_engine_off_polars_gpu(engine)
 
 @pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
 def test_fused_two_star_cpu_site_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    skip_unless_collect_engine_names()
     from graphistry.compute.gfql import lazy
 
     monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))

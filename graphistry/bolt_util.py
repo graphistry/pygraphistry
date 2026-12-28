@@ -26,6 +26,24 @@ def to_bolt_driver(driver=None):
     except ImportError:
         raise BoltSupportModuleNotFound()
 
+def _keep_clashing_properties(properties: pd.DataFrame, reserved: pd.Index) -> pd.DataFrame:
+    """Rename properties that share a name with a column this module adds.
+
+    A Neo4j property called ``type`` keeps its values as ``type_property``, so ``type``
+    still holds the node labels or relationship type.
+    """
+    taken = set(properties.columns) | set(reserved)
+    renames = {}
+    for col in properties.columns:
+        if col in reserved:
+            name = f'{col}_property'
+            while name in taken:
+                name = f'{name}_'
+            taken.add(name)
+            renames[col] = name
+    return properties.rename(columns=renames) if renames else properties
+
+
 #TODO catch additional encodings
 def bolt_graph_to_edges_dataframe(graph):
 
@@ -62,7 +80,7 @@ def bolt_graph_to_edges_dataframe(graph):
         for relationship in graph.relationships
     ])
 
-    joined_df = map_dict_df.join(df)
+    joined_df = map_dict_df.join(_keep_clashing_properties(df, map_dict_df.columns))
 
     if len(joined_df) == 0:
         util.warn('Query returned no edges; may have surprising visual results or need to add missing columns for encodings')
@@ -108,7 +126,9 @@ def bolt_graph_to_nodes_dataframe(graph) -> pd.DataFrame:
         for node in graph.nodes
     ])
 
-    joined_df = map_dict_df.merge(df, how='outer', left_index=True, right_index=True)
+    joined_df = map_dict_df.merge(
+        _keep_clashing_properties(df, map_dict_df.columns),
+        how='outer', left_index=True, right_index=True)
 
     if len(joined_df) == 0:
         util.warn('Query returned no nodes')
