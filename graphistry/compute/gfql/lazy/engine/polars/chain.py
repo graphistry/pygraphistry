@@ -951,7 +951,9 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
         )
     # Attach/detach pair: the boundary run is done, so the context is spent and must not
     # ride out on the result the caller sees (see the twin in compute/chain.py).
-    return clear_row_exec_context(g_cur)
+    from .row_pipeline import drop_rows_height_column
+
+    return drop_rows_height_column(clear_row_exec_context(g_cur))
 
 
 
