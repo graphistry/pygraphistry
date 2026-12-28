@@ -14,6 +14,7 @@ from graphistry.compute.gfql.expr_parser import (
     ListLiteral,
     Literal as ExprLiteral,
     MapLiteral,
+    PropertyAccessExpr,
     QuantifierExpr,
     UnaryOp,
     Wildcard,
@@ -163,4 +164,17 @@ def _rewrite_collection_alias_entities(
         node,
         rewrite=lambda child: _rewrite_collection_alias_entities(child, alias_targets=alias_targets),
         error_context="collection alias rewrite",
+    )
+
+
+def _relationship_type_calls_to_properties(node: ExprNode, *, alias_targets: Mapping[str, ASTObject]) -> ExprNode:
+    """Rewrite ``type(r)`` to ``r.type`` for relationship aliases, before ``r`` becomes an identity column."""
+    if isinstance(node, FunctionCall) and node.name.lower() == "type" and len(node.args) == 1:
+        arg = node.args[0]
+        if isinstance(arg, Identifier) and isinstance(alias_targets.get(arg.name), ASTEdge):
+            return PropertyAccessExpr(arg, "type")
+    return _rebuild_expr_node(
+        node,
+        rewrite=lambda child: _relationship_type_calls_to_properties(child, alias_targets=alias_targets),
+        error_context="relationship type rewrite",
     )

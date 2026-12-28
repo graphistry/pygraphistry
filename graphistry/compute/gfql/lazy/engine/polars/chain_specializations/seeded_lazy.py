@@ -34,24 +34,26 @@ def _empty_output(
     return pl.DataFrame(schema=schema)
 
 
-def _collect(plan: "pl.LazyFrame") -> "pl.DataFrame":
+def _collect(plan: "pl.LazyFrame", stream: bool = True) -> "pl.DataFrame":
     from graphistry.compute.gfql.lazy import (
         CollectProfile, CpuCollectSite, collect, collect_profile_mode,
     )
 
+    if not stream:  # streaming start-up outweighs the work on small in-memory inputs
+        return collect(plan, site=CpuCollectSite.DEFAULT)
     with collect_profile_mode(CollectProfile.OUT_OF_CORE):
         return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
 
 
-def _two_hop_edge_matches(
-    raw_rows: ASTCall, where_expr: Optional[str], first_alias: str, second_alias: str,
-) -> Optional[_TwoHopMatches]:
+def _edge_equality_matches(
+    raw_rows: ASTCall, where_expr: Optional[str], aliases: Tuple[str, ...],
+) -> Optional[Tuple[Dict[str, _TwoHopScalar], ...]]:
+    """Per relationship alias, the scalar equalities the rows call and its filter put on it."""
     from graphistry.compute.gfql.expr_parser import (
         BinaryOp, ExprNode, Identifier, Literal, PropertyAccessExpr, parse_expr,
     )
 
-    aliases = (first_alias, second_alias)
-    if first_alias == second_alias:
+    if len(set(aliases)) != len(aliases):
         return None
 
     def merge(
@@ -63,7 +65,7 @@ def _two_hop_edge_matches(
         return True
 
     def equalities(node: ExprNode) -> Optional[Dict[str, Dict[str, _TwoHopScalar]]]:
-        matches: Dict[str, Dict[str, _TwoHopScalar]] = {first_alias: {}, second_alias: {}}
+        matches: Dict[str, Dict[str, _TwoHopScalar]] = {alias: {} for alias in aliases}
 
         def visit(current: ExprNode) -> bool:
             if isinstance(current, BinaryOp) and current.op == "and":
@@ -85,16 +87,14 @@ def _two_hop_edge_matches(
     params = raw_rows.params or {}
     binding_ops = params.get("binding_ops")
     raw_prefilters = params.get("alias_prefilters")
-    if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+    if not isinstance(binding_ops, list) or len(binding_ops) != 2 * len(aliases) + 1:
         return None
     prefilter_specs = raw_prefilters or {}
     if not isinstance(prefilter_specs, dict) or (
         prefilter_specs and set(prefilter_specs) != set(aliases)
     ):
         return None
-    prefilter_matches: Dict[str, Dict[str, _TwoHopScalar]] = {
-        first_alias: {}, second_alias: {},
-    }
+    prefilter_matches: Dict[str, Dict[str, _TwoHopScalar]] = {alias: {} for alias in aliases}
     for alias, specs in prefilter_specs.items():
         if not isinstance(specs, list) or len(specs) != 1:
             return None
@@ -105,12 +105,16 @@ def _two_hop_edge_matches(
         if parsed is None:
             return None
         prefilter_matches[alias] = parsed[alias]
-    if where_expr is None:
-        return prefilter_matches[first_alias], prefilter_matches[second_alias]
-    where_matches = equalities(parse_expr(where_expr))
-    if where_matches != prefilter_matches:
+    if where_expr is not None and equalities(parse_expr(where_expr)) != prefilter_matches:
         return None
-    return prefilter_matches[first_alias], prefilter_matches[second_alias]
+    return tuple(prefilter_matches[alias] for alias in aliases)
+
+
+def _two_hop_edge_matches(
+    raw_rows: ASTCall, where_expr: Optional[str], first_alias: str, second_alias: str,
+) -> Optional[_TwoHopMatches]:
+    matches = _edge_equality_matches(raw_rows, where_expr, (first_alias, second_alias))
+    return None if matches is None else (matches[0], matches[1])
 
 
 def _two_hop_pattern_ops(
@@ -284,14 +288,73 @@ def execute_seeded_lazy_single_hop(
     return output_frame, empty_edges
 
 
+def _two_hop_top_rows(
+    nodes: "pl.LazyFrame", second: "pl.LazyFrame", reused: "Optional[pl.LazyFrame]",
+    hop1_edges: "pl.DataFrame", mid_ids: "pl.Series", to_key: str,
+    from1: str, from2: str, to2: str, node: str,
+    target_filter: Optional[Dict[str, object]], select_items: Sequence[Tuple[str, str, str]],
+    edge_columns: Sequence[str], descending: bool, wanted: int,
+) -> Optional["pl.DataFrame"]:
+    """The first ``wanted`` rows per path in target-id order, counting paths per target instead of building them.
+
+    ``second`` holds the second-hop edges leaving the middles; ``reused`` the seed self loops that one path may not
+    walk twice. None declines (duplicate target ids); a frame without columns means no rows."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    taken = {to_key, node, *edge_columns, *(prop for _, _, prop in select_items)}
+    paths = _fresh_temp_name(taken, "__gfql_two_hop_paths__")
+    twice = _fresh_temp_name(taken | {paths}, "__gfql_two_hop_twice__")
+    start = _fresh_temp_name(taken | {paths, twice}, "__gfql_two_hop_start__")
+
+    first = (
+        hop1_edges.join(mid_ids.to_frame(), on=to_key, how="semi")
+        .group_by(to_key).agg(pl.len().cast(pl.Int64).alias(paths))
+    )
+    counts = (
+        second.join(first.lazy(), left_on=from2, right_on=to_key)
+        .group_by(pl.col(to2).alias(node)).agg(pl.col(paths).sum())
+    )
+    if reused is not None:
+        minus = reused.group_by(pl.col(from1).alias(node)).agg(pl.len().cast(pl.Int64).alias(twice))
+        counts = counts.join(minus, on=node, how="left").select(
+            pl.col(node), (pl.col(paths) - pl.col(twice).fill_null(0)).alias(paths),
+        ).filter(pl.col(paths) > 0)
+    per_target = _collect(counts)
+    if per_target.height == 0:
+        return pl.DataFrame()
+
+    columns = list(dict.fromkeys([node] + [prop for _, _, prop in select_items]))
+    found = _collect(filter_lazy_by_ids(
+        filter_by_dict_polars(nodes, target_filter), node, per_target.get_column(node),
+    ).select(columns))
+    if found.get_column(node).n_unique() != found.height:
+        return None  # duplicate node ids multiply rows; the general path counts that
+    ranked = (
+        found.join(per_target, on=node)
+        .sort(node, descending=descending)
+        .with_columns((pl.col(paths).cum_sum() - pl.col(paths)).alias(start))
+        .filter(pl.col(start) < wanted)
+    )
+    if ranked.height == 0:
+        return pl.DataFrame()
+    take = pl.min_horizontal(pl.col(paths), pl.lit(wanted) - pl.col(start))
+    rows = ranked.select(pl.int_range(pl.len()).repeat_by(take).explode()).to_series()
+    return ranked[rows].select([pl.col(prop).alias(output) for output, _, prop in select_items])
+
+
 def execute_seeded_lazy_two_hop(
     graph: Plottable,
     n0: ASTNode, e1: ASTEdge, n1: ASTNode, e2: ASTEdge, n2: ASTNode,
     select_items: Sequence[Tuple[str, str, str]], source: str, destination: str, node: str,
     e1_match: Optional[Dict[str, Union[str, int, float, bool]]] = None,
     e2_match: Optional[Dict[str, Union[str, int, float, bool]]] = None,
+    top_rows: Optional[Tuple[bool, int]] = None,
 ) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
-    """Serve a distinct seeded two-hop node projection with staged frontier pushdown."""
+    """Serve a seeded two-hop node projection with staged frontier pushdown.
+
+    Distinct targets by default; with ``top_rows`` (descending, rows wanted), one row per path, ordered by the target
+    id and cut."""
     import polars as pl
     from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
@@ -374,6 +437,8 @@ def execute_seeded_lazy_two_hop(
     seed_ids = seed_rows.get_column(from_key).drop_nulls().unique()
     if seed_ids.len() == 0:
         return _empty_output(select_items, node_schema, edge_schema), empty_edges
+    if top_rows is not None and seed_ids.len() != seed_rows.height:
+        return None  # duplicate or null seed ids; rows per path are counted by the general path
 
     hop1_plan = filter_lazy_by_ids(
         filter_by_dict_polars(edges, e1_match_values).filter(
@@ -385,7 +450,8 @@ def execute_seeded_lazy_two_hop(
     hop1_edges = _collect(hop1_plan)
     if hop1_edges.height == 0:
         return _empty_output(select_items, node_schema, edge_schema), empty_edges
-    if hop1_edges.filter(pl.col(from_key) == pl.col(to_key)).height:
+    loops = hop1_edges.filter(pl.col(from_key) == pl.col(to_key))
+    if top_rows is None and loops.height:
         return None
 
     mid_ids = hop1_edges.get_column(to_key).drop_nulls().unique()
@@ -395,6 +461,31 @@ def execute_seeded_lazy_two_hop(
     if mid_rows.height == 0:
         return _empty_output(select_items, node_schema, edge_schema), empty_edges
     mid_ids = mid_rows.get_column(to_key).drop_nulls().unique()
+
+    if top_rows is not None:
+        if mid_ids.len() != mid_rows.height:
+            return None
+        second = filter_by_dict_polars(edges, e2_match_values).filter(
+            pl.col(from2).is_not_null() & pl.col(to2).is_not_null()
+        )
+        # within one MATCH a seed self loop is not walked twice; separate MATCH clauses may reuse it
+        reused = None
+        if loops.height and e1.relationship_scope == e2.relationship_scope:
+            looped = loops.join(mid_ids.to_frame(), on=to_key, how="semi").get_column(to_key).unique()
+            reused = filter_lazy_by_ids(
+                filter_by_dict_polars(filter_by_dict_polars(edges, e1_match_values), e2_match_values)
+                .filter(pl.col(from1) == pl.col(to1)),
+                from1, looped,
+            )
+        ranked = _two_hop_top_rows(
+            nodes, filter_lazy_by_ids(second, from2, mid_ids), reused, hop1_edges, mid_ids, to_key,
+            from1, from2, to2, node, n2.filter_dict, select_items, edge_schema.names(), *top_rows,
+        )
+        if ranked is None:
+            return None
+        if ranked.width == 0:
+            return _empty_output(select_items, node_schema, edge_schema), empty_edges
+        return ranked, empty_edges
 
     target_rows = _collect(filter_lazy_by_ids(
         filter_by_dict_polars(edges, e2_match_values).filter(
@@ -452,6 +543,15 @@ def try_execute_seeded_lazy_two_hop(
     ):
         return None
     nodes, edges = base_graph._nodes, base_graph._edges
+    if isinstance(nodes, pl.DataFrame) and isinstance(edges, pl.DataFrame):
+        from graphistry.compute.gfql.index.api import index_policy_may_serve
+
+        if index_policy_may_serve(base_graph):
+            return None  # an index policy or resident index serves the seeded hop on its own route
+        # eager frames take the same frontier-pushdown route through zero-copy lazy views
+        lazy_view = base_graph.bind()
+        lazy_view._nodes, lazy_view._edges = nodes.lazy(), edges.lazy()
+        base_graph, nodes, edges = lazy_view, lazy_view._nodes, lazy_view._edges
     node_column, source_column, destination_column = (
         base_graph._node, base_graph._source, base_graph._destination
     )
@@ -475,7 +575,7 @@ def try_execute_seeded_lazy_two_hop(
         and isinstance(ops[0], ASTCall) and ops[0].function == "rows"
         and isinstance(ops[1], ASTCall) and ops[1].function == "where_rows"
         and isinstance(ops[2], ASTCall) and ops[2].function == "select"
-        and isinstance(ops[3], ASTCall) and ops[3].function == "distinct"
+        and isinstance(ops[3], ASTCall) and ops[3].function in ("distinct", "order_by")
         and all(isinstance(op, ASTCall) and op.function in ("order_by", "skip", "limit") for op in ops[4:])
     ):
         raw_rows, raw_where, raw_select = ops[0], ops[1], ops[2]
@@ -484,7 +584,7 @@ def try_execute_seeded_lazy_two_hop(
         len(ops) >= 8
         and isinstance(ops[5], ASTCall) and ops[5].function == "rows"
         and isinstance(ops[6], ASTCall) and ops[6].function == "select"
-        and isinstance(ops[7], ASTCall) and ops[7].function == "distinct"
+        and isinstance(ops[7], ASTCall) and ops[7].function in ("distinct", "order_by")
     ):
         raw_rows, raw_select = ops[5], ops[6]
         suffix_ops = ops[7:]
@@ -493,14 +593,20 @@ def try_execute_seeded_lazy_two_hop(
     if any(
         not isinstance(op, ASTCall) or op.function not in ("distinct", "order_by", "skip", "limit")
         for op in suffix_ops
-    ) or suffix_ops[0].function != "distinct":
+    ):
+        return None
+    functions = [op.function for op in suffix_ops]
+    per_path = functions[0] != "distinct"
+    if per_path and functions not in (["order_by", "limit"], ["order_by", "skip", "limit"]):
         return None
 
     pattern_ops = _two_hop_pattern_ops(raw_rows)
     if pattern_ops is None:
         return None
     seed_op, first_edge, middle_op, second_edge, target_op = pattern_ops
-    first_alias, second_alias = first_edge._name, second_edge._name
+    # unnamed relationships are served too: the route never compares edge identities (a first-hop self loop declines below)
+    first_alias = first_edge._name if first_edge._name is not None else "__gfql_unnamed_0__"
+    second_alias = second_edge._name if second_edge._name is not None else "__gfql_unnamed_1__"
     if not isinstance(first_alias, str) or not isinstance(second_alias, str):
         return None
     if not first_edge.is_simple_single_hop() or not second_edge.is_simple_single_hop():
@@ -549,12 +655,26 @@ def try_execute_seeded_lazy_two_hop(
     if edge_matches is None:
         return None
 
+    top_rows: Optional[Tuple[bool, int]] = None
+    if per_path:
+        # Rows with the same target id are identical, so ordering by it first makes the cut well defined.
+        keys = (suffix_ops[0].params or {}).get("keys") or []
+        cuts = [(op.params or {}).get("value") for op in suffix_ops[1:]]
+        id_outputs = {output for output, _, prop in select_items if prop == node_column}
+        if (
+            not keys
+            or str(keys[0][0]).strip("`") not in id_outputs
+            or not all(type(cut) is int and cut >= 0 for cut in cuts)
+        ):
+            return None
+        top_rows = (str(keys[0][1]).lower() == "desc", sum(int(cut) for cut in cuts if cut is not None))
+
     two_hop_result = execute_seeded_lazy_two_hop(
         base_graph,
         seed_op, first_edge, middle_op, second_edge, target_op,
         select_items,
         source_column, destination_column, node_column,
-        e1_match=edge_matches[0], e2_match=edge_matches[1],
+        e1_match=edge_matches[0], e2_match=edge_matches[1], top_rows=top_rows,
     )
     if two_hop_result is None:
         return None

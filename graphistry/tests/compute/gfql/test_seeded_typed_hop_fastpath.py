@@ -1158,3 +1158,33 @@ def test_polars_tail_reduction_retains_only_linked_filtered_nodes(indexed, direc
     tails, kept_edges, _, _ = result
     assert tails.rows() == [(1, True)]
     assert sorted(kept_edges.get_column("order").to_list()) == [0, 1]
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("query,seam", [
+    ("MATCH (p {id: 1}) RETURN p.v AS v", "seeded_node_lookup"),
+    ("MATCH (a {id: 0})-[:T]->(p) RETURN p.v AS v", "seeded_typed_hop"),
+])
+@pytest.mark.parametrize("value,expected", [(float("nan"), None), (2.0, 2.0)])
+def test_polars_fast_routes_return_nan_as_null(query, seam, value, expected):
+    """#2989: the fast routes read NaN as missing, like the general Polars path."""
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.index import index_trace
+
+    nodes = pl.DataFrame({"id": [0, 1], "v": [1.0, value]})
+    edges = pl.DataFrame({"s": [0], "d": [1], "type": ["T"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    with index_trace() as trace:
+        rows = g.gfql(query, engine="polars")._nodes.rows()
+
+    assert rows == [(expected,)]
+    assert seam in [dict(step).get("seam") for step in trace if dict(step).get("served")]
+
+
+def test_read_returned_nan_as_null_keeps_a_clean_frame():
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql_unified import _read_returned_nan_as_null
+
+    result = graphistry.nodes(pl.DataFrame({"v": [1.0]}))
+
+    assert _read_returned_nan_as_null(result) is result

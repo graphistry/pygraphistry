@@ -493,6 +493,11 @@ class TestCollapse(NoAuthTestCase):
         )
         self._test_graph_collapse(g, g2)
 
+    def test_collapse_numeric_start_node_matches_string_start_node(self):
+        g = get_collapse_graph(as_string=False)
+        g2 = g.collapse(node=0, attribute=1, column="level", unwrap=False)
+        self._test_graph_collapse(g, g2)
+
     def test_chained_collapse(self):
         g = get_collapse_graph(as_string=True)  # order matters here
         g2 = g.collapse(node="0", attribute="1", column="level", unwrap=False)
