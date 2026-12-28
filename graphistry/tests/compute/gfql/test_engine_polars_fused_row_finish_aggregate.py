@@ -321,6 +321,7 @@ def test_suffix_descriptor_accepts_the_covering_count_shape():
     ({"agg": ("total", "sum", "r1.ArrTime")}, "is not count"),
     ({"second_agg": True}, "ops after the group_by are not a plain projection or final ORDER BY"),
     ({"with_items": (("month", "r1.Month + 1"),)}, "with_ aliases a non-column expression"),
+    ({"with_items": (("month", "r1.Month"), ("month", "r1.ArrTime"))}, "with_ reuses an output alias"),
     ({"projection": (("month", "month"), ("n", "n"), ("n", "n"))}, "projection reuses an output alias"),
     ({"order": (("month + 1", "asc"),)}, "order_by key is not a plain column"),
     ({"order": (("month", "down"),)}, "order_by item is not a plain column with a direction"),
@@ -599,3 +600,54 @@ def test_endpoints_only_count_fuses_only_with_a_key_column():
     for query in (_ENDPOINTS_BY_END, _ENDPOINTS_TWO_HOP):
         assert_fast_path(graph, query, SEAM, served=True, engine="polars")
     assert_fast_path(graph, _ENDPOINTS_CONSTANT_KEY, SEAM, served=False, engine="polars")
+
+
+def _with_extra_calls(extra, ordered=True):
+    from graphistry.compute.ast import group_by, order_by, rows, with_
+    calls = [
+        rows(binding_ops=serialize_binding_ops([n(), e_forward(name="r"), n()])),
+        with_([("k", "r.s"), extra], extend=True),
+        group_by(["k"], [("n", "count")]),
+    ]
+    return calls + [order_by([("k", "asc")])] if ordered else calls
+
+
+def _single_edge():
+    return graphistry.edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_with_alias_of_a_missing_property_raises_under_strict(ordered):
+    from graphistry.compute.exceptions import GFQLSchemaError
+    with pytest.raises(GFQLSchemaError):
+        _single_edge().gfql(_with_extra_calls(("unused", "r.missing"), ordered), engine="polars", strict=True)
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_with_alias_of_a_missing_property_warns_by_default(ordered):
+    with pytest.warns(UserWarning, match=r"r\.missing"):
+        out = _single_edge().gfql(_with_extra_calls(("unused", "r.missing"), ordered), engine="polars")
+    assert out._nodes.rows() == [(1, 1)]
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_with_reusing_an_output_alias_raises(ordered):
+    from graphistry.compute.exceptions import GFQLTypeError
+    with pytest.raises(GFQLTypeError):
+        _single_edge().gfql(_with_extra_calls(("k", "r.d"), ordered), engine="polars", strict=True)
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_ordered_with_alias_route_selection():
+    graph = _single_edge()
+    valid = _with_extra_calls(("other", "r.d"))
+    missing = _with_extra_calls(("unused", "r.missing"))
+    assert_fast_path(graph, valid, SEAM, served=True, engine="polars")
+    with pytest.warns(UserWarning, match=r"r\.missing"):
+        assert_fast_path(graph, missing, SEAM, served=False, engine="polars")
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_valid_distinct_with_aliases_preserve_rows(ordered):
+    query = _with_extra_calls(("other", "r.d"), ordered)
+    assert _single_edge().gfql(query, engine="polars", strict=True)._nodes.rows() == [(1, 1)]
