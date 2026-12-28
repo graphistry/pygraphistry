@@ -11,6 +11,7 @@ from graphistry.Engine import Engine
 from graphistry.compute.ast import ASTCall, ASTNode
 from graphistry.compute.chain import Chain
 from graphistry.compute.gfql.cypher.api import compile_cypher
+from graphistry.compute.gfql.index.api import with_index_policy
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql_fast_paths import (
     _seeded_two_hop_distinct_count_polars,
@@ -225,6 +226,50 @@ def test_both_helpers_decline_gpu_engine_and_gpu_target():
             graph, chain, requested_engine=Engine.POLARS) is None
         assert _seeded_two_hop_grouped_aggregate_polars(
             graph, ops, requested_engine=Engine.POLARS) is None
+
+
+def _helpers(graph):
+    chain = Chain(_compiled_ops(Q_L1), validate=False)
+    return (
+        _seeded_two_hop_distinct_count_polars(graph, chain, requested_engine=Engine.POLARS),
+        _seeded_two_hop_grouped_aggregate_polars(graph, _compiled_ops(Q_L2), requested_engine=Engine.POLARS),
+    )
+
+
+def _indexed(graph):
+    return graph.gfql_index_edges("forward", engine="polars")
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_both_helpers_defer_to_a_resident_index():
+    plain = _graph("polars")
+    assert all(out is not None for out in _helpers(plain))
+    assert _helpers(_indexed(plain)) == (None, None)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("policy,answers", [("off", True), ("use", False), ("auto", False), ("force", False)])
+def test_both_helpers_follow_the_index_policy_on_an_indexed_graph(policy, answers):
+    graph = with_index_policy(_indexed(_graph("polars")), policy)
+    assert [out is not None for out in _helpers(graph)] == [answers, answers]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("policy,answers", [("off", True), ("use", True), ("auto", False), ("force", False)])
+def test_both_helpers_follow_the_index_policy_without_an_index(policy, answers):
+    graph = with_index_policy(_graph("polars"), policy)
+    assert [out is not None for out in _helpers(graph)] == [answers, answers]
+
+
+@pytest.mark.parametrize("query,path", [(Q_L1, "two_hop_count"), (Q_L2, "seeded_typed_hop")])
+def test_an_indexed_graph_returns_the_same_rows_from_its_indexed_path(query, path):
+    plain, pandas_graph = _graph("polars"), _graph("pandas")
+    indexed = _indexed(plain)
+    assert fast_path_decisions(indexed, query, engine="polars").get(path) is not True
+    got = _canon(indexed.gfql(query, engine="polars"))
+    pd.testing.assert_frame_equal(got, _canon(plain.gfql(query, engine="polars")))
+    expected = pandas_graph.gfql(query, engine="pandas")._nodes
+    assert got.to_dict("records") == expected.sort_values(list(expected.columns)).to_dict("records")
 
 
 def test_base_results_match_independent_counts():

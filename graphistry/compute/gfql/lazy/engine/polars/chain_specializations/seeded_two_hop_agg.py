@@ -79,6 +79,13 @@ def _cpu_polars_target(requested_engine: Engine) -> bool:
     return requested_engine is Engine.POLARS and active_target() != ExecutionTarget.GPU
 
 
+def _scan_plan_admitted(base_graph: Plottable, requested_engine: Engine) -> bool:
+    """These plans scan the whole edge table, so they defer when the index policy may serve the query."""
+    from graphistry.compute.gfql.index.api import index_policy_may_serve
+
+    return _cpu_polars_target(requested_engine) and not index_policy_may_serve(base_graph)
+
+
 def _edge_sides(edge_op: ASTEdge, src_col: str, dst_col: str) -> Tuple[str, str]:
     return (src_col, dst_col) if edge_op.direction == "forward" else (dst_col, src_col)
 
@@ -707,7 +714,7 @@ def seeded_two_hop_distinct_count_polars(
     requested_engine: Engine,
 ) -> Optional[Plottable]:
     """Fused lazy Polars plan for a seeded two-hop count(DISTINCT property)."""
-    if not _cpu_polars_target(requested_engine):
+    if not _scan_plan_admitted(base_graph, requested_engine):
         return None
     shape = _parse_distinct_shape(chain)
     if shape is None:
@@ -728,7 +735,7 @@ def seeded_two_hop_grouped_aggregate_polars(
     requested_engine: Engine,
 ) -> Optional[Plottable]:
     """Fused lazy Polars plan for a seeded two-hop grouped count."""
-    if not _cpu_polars_target(requested_engine):
+    if not _scan_plan_admitted(base_graph, requested_engine):
         return None
     shape = _parse_grouped_shape(list(ops))
     if shape is None:
