@@ -68,6 +68,8 @@ def try_khop_ball(g: Plottable, ops: Sequence[ASTObject], start_nodes: Optional[
         return None
     if node not in nodes.columns or src not in edges.columns or dst not in edges.columns:
         return None
+    if "__gfql_edge_index__" in edges.columns:
+        return None  # Preserve the general chain's reserved-column check.
     dtype = nodes.schema[node]
     if not dtype.is_integer() or edges.schema[src] != dtype or edges.schema[dst] != dtype:
         return None

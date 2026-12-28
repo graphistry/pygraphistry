@@ -11,7 +11,7 @@ pl = pytest.importorskip("polars")
 
 from graphistry.compute.ast import e_forward, e_undirected, limit, n, order_by, rows  # noqa: E402
 from graphistry.compute.gfql.index import index_trace  # noqa: E402
-from graphistry.compute.gfql.lazy import set_cpu_streaming  # noqa: E402
+from graphistry.compute.gfql import lazy as gfql_lazy  # noqa: E402
 from graphistry.compute.gfql.lazy.engine.polars import chain as polars_chain  # noqa: E402
 from graphistry.compute.predicates.is_in import IsIn  # noqa: E402
 
@@ -65,16 +65,14 @@ def _run(monkeypatch, g, ops, route=True, streaming=False):
         served.append(out is not None)
         return out
 
-    set_cpu_streaming(streaming)
     with monkeypatch.context() as patch:
+        patch.setattr(gfql_lazy, "_cpu_streaming_override", streaming)
         patch.setattr(polars_chain, "try_khop_ball", watch)
         try:
             out = g.gfql(ops, engine="polars")
             result = (out._nodes, out._edges)
         except Exception as error:  # the same typed error with and without the route is parity
             result = type(error).__name__
-        finally:
-            set_cpu_streaming(False)
     return result, any(served)
 
 
@@ -93,8 +91,8 @@ def test_served_rows_are_the_walk_rows(monkeypatch, seeds, lazy, streaming):
     off, _ = _run(monkeypatch, _graph(lazy=lazy), _seeded(seeds), False, streaming)
     edge_rows, ids = walk_rows(NODES, EDGES, seeds)
     assert served
-    assert sorted(on[1]["w"].to_list()) == edge_rows
-    assert sorted(on[0]["id"].to_list()) == sorted(ids)
+    assert on[1]["w"].to_list() == edge_rows
+    assert on[0]["id"].to_list() == [v for v in NODES if v in ids]
     assert _same(on, off), (on, off)
 
 
@@ -109,7 +107,7 @@ def test_random_graphs_match_the_walk_rows_and_the_general_chain(monkeypatch, se
     off, _ = _run(monkeypatch, _graph(node_ids, pairs), _seeded(seeds), route=False)
     edge_rows, ids = walk_rows(node_ids, pairs, seeds)
     assert served
-    assert sorted(on[1]["w"].to_list()) == edge_rows and sorted(on[0]["id"].to_list()) == sorted(ids)
+    assert on[1]["w"].to_list() == edge_rows and on[0]["id"].to_list() == [v for v in node_ids if v in ids]
     assert _same(on, off), (on, off)
 
 
@@ -161,6 +159,8 @@ def test_a_total_order_with_a_limit_agrees(monkeypatch):
     off, _ = _run(monkeypatch, _graph(), ops, route=False)
     assert served
     assert on[0]["w"].to_list() == off[0]["w"].to_list() == [5, 2]
+
+
 def _trace(hops):
     g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
         pl.DataFrame({"s": [0, 1, 2], "d": [1, 2, 3]}), "s", "d")
@@ -177,3 +177,26 @@ def test_the_served_route_is_recorded_once():
 @pytest.mark.parametrize("hops", [1, 3])
 def test_a_request_the_route_does_not_take_records_nothing(hops):
     assert _trace(hops) == []
+
+
+def test_reserved_edge_column_takes_general_path(monkeypatch):
+    graph = _graph()
+    graph = graph.edges(graph._edges.rename({"w": "__gfql_edge_index__"}), "s", "d")
+    result, served = _run(monkeypatch, graph, _seeded([0]))
+    fallback, _ = _run(monkeypatch, graph, _seeded([0]), route=False)
+    assert not served
+    assert result == fallback == "DuplicateError"
+
+
+@pytest.mark.route_engaged("polars-khop")
+def test_physical_order_and_unsorted_limit(monkeypatch):
+    ops = _seeded([0, 5])
+    for query in [ops, ops + [rows(table="edges"), limit(3)]]:
+        on, served = _run(monkeypatch, _graph(), query)
+        off, _ = _run(monkeypatch, _graph(), query, route=False)
+        assert served
+        assert on[0].equals(off[0])
+        if query is ops:
+            assert on[1].equals(off[1])
+        else:
+            assert on[0]["w"].to_list() == [0, 1, 2]
