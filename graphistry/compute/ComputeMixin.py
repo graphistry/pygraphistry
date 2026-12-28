@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Union
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, is_polars_df, resolve_input_engine, df_to_engine, df_concat, safe_merge
 from graphistry.compute.device_order import (
@@ -158,20 +158,20 @@ def _degree_agg(edges: Any, key_col: str, out_name: str, node_id: str) -> Any:
     )
 
 
-def _drop_nodes_polars(g: "Plottable", nodes: Any) -> "Plottable":
+def _drop_nodes_polars(g: "Plottable", nodes: "Union[Iterable[object], Dict[str, object]]") -> "Plottable":
     """``drop_nodes`` for Polars graphs, which have no ``Series.isin``."""
     import polars as pl
 
     if isinstance(nodes, dict):
         raise ValueError("drop_nodes() does not take a dictionary on Polars graphs")
-    if hasattr(nodes, "to_list"):
+    if isinstance(nodes, pl.Series):
         ids = nodes.to_list()
-    elif hasattr(nodes, "tolist"):
+    elif isinstance(nodes, (pd.Series, pd.Index, np.ndarray)):
         ids = nodes.tolist()
     else:
         ids = list(nodes)
 
-    def kept(column: str):
+    def kept(column: str) -> "pl.Expr":
         # a null id matches nothing, so its row stays, as with pandas
         return ~pl.col(column).is_in(ids).fill_null(False)
 
