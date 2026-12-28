@@ -96,27 +96,32 @@ def test_single_pass_hop_is_not_tried_on_a_small_node_table(node_rows, tried, mo
 
 
 @pytest.mark.route_engaged(ROUTE)
-def test_single_pass_hop_leaves_repeated_edge_ids_to_the_general_plan():
-    """Two edges share id 7, one from the seed: the general plan returns both, so the route must not answer."""
+def test_single_pass_hop_keeps_repeated_edge_ids_by_row(monkeypatch):
+    """Two edges share id 7, one from the seed: both single-pass and general plan select only the matched row."""
     nodes = pl.DataFrame({"id": [0, 1, 2, 3, 4]})
     edges = pl.DataFrame({"s": [0, 2] + [3] * 64, "d": [1, 3] + [4] * 64, "eid": [7, 7] + list(range(100, 164))})
     graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
-    new, served = _served(graph, pl.DataFrame({"id": [0]}), return_as_wave_front=True)
-    assert served == [False]
-    assert new._edges["s"].to_list() == [0, 2] and new._nodes["id"].to_list() == [1]
+    seeds = pl.DataFrame({"id": [0]})
+    new, served = _served(graph, seeds, return_as_wave_front=True)
+    old = _without_route(graph, seeds, monkeypatch, return_as_wave_front=True)
+    assert served == [True]
+    assert new._edges["s"].to_list() == [0] and new._nodes["id"].to_list() == [1]
+    assert_frame_equal(new._edges, old._edges)
+    assert_frame_equal(new._nodes, old._nodes)
 
 
 @pytest.mark.route_engaged(ROUTE)
-@pytest.mark.parametrize("seed_eid, served_new", [(5, True), (None, False)])
-def test_single_pass_hop_and_a_null_bound_edge_id(seed_eid, served_new, monkeypatch):
-    """The general plan joins on the edge id, so an edge with a null id is not returned by it."""
+@pytest.mark.parametrize("seed_eid", [5, None])
+def test_single_pass_hop_and_a_null_bound_edge_id(seed_eid, monkeypatch):
+    """Both single-pass and general plan select edges by row and keep a null bound edge id as plain data."""
     nodes = pl.DataFrame({"id": [0, 1, 2, 3, 4]})
     edges = pl.DataFrame({"s": [0] + [3] * 64, "d": [1] + [4] * 64, "eid": [seed_eid] + list(range(100, 164))})
     graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
     seeds = pl.DataFrame({"id": [0]})
     new, served = _served(graph, seeds, return_as_wave_front=True)
     old = _without_route(graph, seeds, monkeypatch, return_as_wave_front=True)
-    assert served == [served_new]
+    assert served == [True]
+    assert new._edges["s"].to_list() == [0] and new._nodes["id"].to_list() == [1]
     assert_frame_equal(new._edges, old._edges)
     assert_frame_equal(new._nodes, old._nodes)
 

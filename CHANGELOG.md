@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL chains and hops with repeated bound edge IDs** (#3207, #2950): graphs bound with `edges(..., edge="eid")` where `eid` values repeat now select edges by row identity and keep the bound `edge` column as plain data on pandas and Polars (with and without `gfql_index_edges()`), fixing queries such as `g.gfql([n({"id": "a"}), e_forward(name="r1"), n(), e_forward(name="r2"), n()])` that previously returned unrelated edges sharing `eid` or duplicated matched edge rows.
 - **GFQL two-hop path counts** (#3083): Polars now widens degree counters before multiplication and summation for queries such as `MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) RETURN count(*) AS paths`, preventing silent UInt32 overflow on high-degree sparse graphs.
 
 - **GFQL Cypher `OR` across two aliases with a built index** keeps integer ids beyond 2**53 that share a list with a float. `MATCH (a)-[]->(b) WHERE a.id IN [9007199254740993, 1.0] OR b.id = 102 RETURN a.id, b.id` could silently drop the row of 9007199254740993.

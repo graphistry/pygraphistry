@@ -1602,18 +1602,15 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         # Traversal's endpoint combine applies set semantics only when edges exist.
         return _exec(ops[0], g, start_nodes, None)
     g, _endpoint_restore = _align_edge_endpoints(g, g._node, g._source, g._destination)
-    if g._edge is None:
-        EID = "__gfql_edge_index__"
-        pre_index_edges = g._edges
-        g = g.edges(g._edges.with_row_index(EID), g._source, g._destination, edge=EID)
-        added_edge_index = True
-        from graphistry.compute.gfql.index import get_registry, set_registry
-        _reg = get_registry(g)
-        if not _reg.is_empty():
-            g = set_registry(g, _reg.rebind_edges(g._edges, pre_index_edges))
-    else:
-        EID = g._edge
-        added_edge_index = False
+    from graphistry.compute.util import generate_safe_column_name as _gsafe
+    EID = _gsafe("edge_index", g._edges, prefix="__gfql_", suffix="__")
+    pre_index_edges = g._edges
+    g = g.edges(g._edges.with_row_index(EID), g._source, g._destination, edge=EID)
+    added_edge_index = True
+    from graphistry.compute.gfql.index import get_registry, set_registry
+    _reg = get_registry(g)
+    if not _reg.is_empty():
+        g = set_registry(g, _reg.rebind_edges(g._edges, pre_index_edges))
 
     node_col, src, dst = g._node, g._source, g._destination
     if node_col is None or src is None or dst is None:  # pragma: no cover - checked above; rebinding keeps them
@@ -1622,7 +1619,6 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     # Resolve the #1741 auto hop-label column against the user's node columns ONCE, so it can't
     # collide with a real column (a clash would clobber user data and crash the int/str gate).
     # Same helper the endpoint block below uses for NORD/EORD.
-    from graphistry.compute.util import generate_safe_column_name as _gsafe
     auto_hop_col = _gsafe(_AUTO_NODE_HOP, g._nodes, prefix="__gfql_", suffix="__")
 
     # Forward pass.

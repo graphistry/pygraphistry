@@ -67,18 +67,14 @@ def ensure_nodes_polars(g: Plottable) -> Plottable:
 def _hop_setup_columns(
     edges: "pl.DataFrame", all_nodes: "pl.DataFrame", node_col: str, edge_binding: Optional[str],
 ) -> Tuple[str, str, str, str, "pl.DataFrame", bool, "pl.DataType"]:
-    """Shared eager+lazy hop setup: safe (FROM, TO, NID, EID) names, the edge-id frame (reuse
-    `edge_binding` like the chain's __gfql_edge_index__, else synthesize a row index), and the
-    node-id join dtype. Identical on pl.DataFrame and pl.LazyFrame (previously duplicated
-    verbatim in hop.py; now de-duplicated)."""
+    """Shared eager+lazy hop setup: safe (FROM, TO, NID, EID) names, a row-unique edge-id frame
+    (always synthesized so a bound ``edge`` column with repeated values stays plain data), and the
+    node-id join dtype."""
     FROM = generate_safe_column_name("__gfql_from__", edges, prefix="__gfql_", suffix="__")
     TO = generate_safe_column_name("__gfql_to__", edges, prefix="__gfql_", suffix="__")
     NID = generate_safe_column_name("__gfql_nid__", all_nodes, prefix="__gfql_", suffix="__")
-    if edge_binding is not None and edge_binding in edges.columns:
-        EID, edges_idx, synth_eid = edge_binding, edges, False
-    else:
-        EID = generate_safe_column_name("__gfql_eid__", edges, prefix="__gfql_", suffix="__")
-        edges_idx, synth_eid = edges.with_row_index(EID), True
+    EID = generate_safe_column_name("__gfql_eid__", edges, prefix="__gfql_", suffix="__")
+    edges_idx, synth_eid = edges.with_row_index(EID), True
     return FROM, TO, NID, EID, edges_idx, synth_eid, all_nodes.schema[node_col]
 
 
@@ -209,14 +205,6 @@ def _single_hop_checking_matched_nodes(
                                           how="semi", maintain_order="left"))
     present = found.get_column(node_col)
     kept = candidates.filter(is_in_ids(src_id, present) & is_in_ids(dst_id, present))
-    # the general plan joins on the edge id: a bound id seen again, or null, would change the answer
-    edge_id = g._edge
-    if synth_eid is None and edge_id is not None and edge_id != "__gfql_edge_index__":
-        ids_lf = kept.select(pl.col(edge_id)).unique().lazy()
-        same_id = collect(edges_idx.lazy().join(ids_lf, on=edge_id, how="semi").select(pl.len())).item()
-        if same_id != kept.height:
-            note(False, "a kept edge id occurs again or is null")
-            return None
     note(True, "seeds touch few edges")
     if not return_as_wave_front:
         ends_found = [kept.get_column(src), kept.get_column(dst)]

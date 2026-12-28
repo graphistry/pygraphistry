@@ -1557,31 +1557,39 @@ def _chain_impl(
                 suggestion='Bind edges via g.edges(df, source, destination), or use a node-only pattern'
             )
 
-        if g._edges is None or _calls_only_on_node_rows(ops) or _calls_only_compute_node_columns(ops):
+        all_astcall = all(isinstance(op, ASTCall) for op in ops)
+        single_astnode = len(ops) == 1 and isinstance(ops[0], ASTNode)
+        if (
+            g._edges is None
+            or _calls_only_on_node_rows(ops)
+            or _calls_only_compute_node_columns(ops)
+            or (g._edge is not None and (all_astcall or single_astnode))
+        ):
             added_edge_index = False
-        elif g._edge is None:
+        else:
             GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', g._edges, prefix='__gfql_', suffix='__')
 
             added_edge_index = True
             # Attach the synthetic per-edge id WITHOUT copying edge data (#1670):
             # the previous reset_index(drop=False) + rename deep-copied AND
             # block-consolidated the whole edge frame (~70ms @2M edges) on every
-            # chain call — even node-only queries. A shallow copy + assigning the
-            # index as a column yields the identical id values (the frame's index)
-            # with no O(E) data copy. The column is internal-only — dropped on
-            # every exit path (see added_edge_index consumers below) — so only
-            # uniqueness matters.
+            # chain call — even node-only queries. A shallow copy + assigning a
+            # row-unique id yields unique row identity with no O(E) data copy,
+            # keeping any user-bound `edge` column as plain data even when its
+            # values repeat. The column is internal-only — dropped on every exit
+            # path (see added_edge_index consumers below).
             pre_index_edges_df = g._edges
             indexed_edges_df = g._edges.copy(deep=False)
-            indexed_edges_df[GFQL_EDGE_INDEX] = indexed_edges_df.index
+            if indexed_edges_df.index.is_unique:
+                indexed_edges_df[GFQL_EDGE_INDEX] = indexed_edges_df.index
+            else:
+                indexed_edges_df[GFQL_EDGE_INDEX] = range(len(indexed_edges_df))
             g = g.edges(indexed_edges_df, edge=GFQL_EDGE_INDEX)
             # Pass the frame this was derived FROM: only an index still valid for it may migrate.
             from graphistry.compute.gfql.index import get_registry, set_registry
             _reg = get_registry(g)
             if not _reg.is_empty():
                 g = set_registry(g, _reg.rebind_edges(indexed_edges_df, pre_index_edges_df))
-        else:
-            added_edge_index = False
 
         _fire_prechain(g, ops, policy, context)
 
@@ -1616,8 +1624,6 @@ def _chain_impl(
                 logger.debug('~' * 10 + '\nstep %s', i)
                 logger.debug('nodes: %s', dbg_df(g_step._nodes))
                 logger.debug('edges: %s', dbg_df(g_step._edges))
-
-        all_astcall = all(isinstance(op, ASTCall) for op in ops)
 
         if all_astcall:
             g_out = g_stack[-1]
