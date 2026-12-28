@@ -66,12 +66,21 @@ def test_rows_match_the_previous_plan(case, monkeypatch):
 
 
 @pytest.mark.route_engaged(ROUTE)
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("case", sorted(set(CASES) - {"distinct"}))
 def test_every_open_hop_is_served(case):
     query, _ = CASES[case]
     _, served = _run(_graph(), query)
     assert served and all(served)
     assert len(served) == (3 if case == "three_hop_bag" else 2)
+
+
+def test_the_distinct_two_hop_is_served_by_the_seeded_route():
+    query, expected = CASES["distinct"]
+    with index_trace() as steps:
+        out = _graph().gfql(query, engine="polars")._nodes
+    assert sorted(out.rows(), key=repr) == sorted(expected, key=repr)
+    assert any(step.get("seam") == "seeded_lazy_two_hop" and step.get("served") for step in steps)
+    assert not any(step.get("seam") == "binding_open_node" for step in steps)
 
 
 @pytest.mark.route_engaged(ROUTE)
