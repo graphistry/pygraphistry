@@ -50,7 +50,7 @@ from graphistry.plugins_types.graphviz_types import (
 )
 from .plugins.cugraph import to_cugraph, from_cugraph, compute_cugraph, layout_cugraph
 from .util import (
-    error, hash_pdf, in_ipython, in_databricks, make_iframe, random_string, warn,
+    error, hash_pandas_values, in_ipython, in_databricks, make_iframe, random_string, warn,
     cache_coercion, cache_coercion_helper, WeakValueWrapper
 )
 from graphistry.otel import otel_traced, otel_detail_enabled
@@ -255,6 +255,28 @@ def _property_names(columns: List[str], attributes: Iterable[str], reserved: Lis
         taken.add(name)
         names[column] = name
     return names
+
+
+def _pandas_arrow_cache_key(df: pd.DataFrame, validate_mode: ValidationMode) -> str:
+    """Include the conversion policy and schema details absent from pandas' row hashes."""
+    schema: List[Tuple[Hashable, ...]] = []
+    for name, column in df.items():
+        dtype = column.dtype
+        if isinstance(dtype, pd.CategoricalDtype):
+            # Arrow preserves the full dictionary order even for unordered categoricals.
+            levels = dtype.categories
+            schema.append((
+                name, 'category', dtype.ordered, levels.dtype, levels.inferred_type, hash_pandas_values(levels)
+            ))
+        elif pd.api.types.is_object_dtype(dtype):
+            # pandas can give text and bytes the same value hash.
+            schema.append((name, dtype, pd.api.types.infer_dtype(column, skipna=True)))
+        else:
+            schema.append((name, dtype))
+    # Match preserve_index=False. With no columns pandas cannot hash rows without an index.
+    values = hash_pandas_values(df, index=False) if schema else ''
+    metadata = repr((validate_mode, schema)).encode('utf-8')
+    return values + hashlib.sha256(metadata).hexdigest()
 
 
 class PlotterBase(Plottable):
@@ -3577,7 +3599,7 @@ class PlotterBase(Plottable):
             if memoize:
                 
                 try:
-                    hashed = hash_pdf(table)
+                    hashed = _pandas_arrow_cache_key(table, validate_mode)
                 except TypeError:
                     logger.warning('Failed memoization speedup attempt due to Pandas internal hash function failing. Continuing without memoization speedups.'
                                 'This is fine, but for speedups around skipping re-uploads of previously seen tables, '

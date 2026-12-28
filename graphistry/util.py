@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Union
 import hashlib
 import logging
 import os
@@ -86,14 +86,13 @@ class WeakValueWrapper:
         self.v = v
 
 
-def hash_pdf(df: pd.DataFrame) -> str:
+def hash_pandas_values(df: Union[pd.DataFrame, pd.Index], *, index: bool = True) -> str:
     # can be 20% faster via to_parquet (see lmeyerov issue in pandas gh), but unclear if always available
-    return (
-        hashlib.sha256(
-            putil.hash_pandas_object(df, index=True).to_numpy().tobytes()
-        ).hexdigest()
-        + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
-    )
+    return hashlib.sha256(putil.hash_pandas_object(df, index=index).to_numpy().tobytes()).hexdigest()
+
+
+def hash_pdf(df: pd.DataFrame) -> str:
+    return hash_pandas_values(df) + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
 
 
 def hash_memoize_helper(v: Any) -> str:
