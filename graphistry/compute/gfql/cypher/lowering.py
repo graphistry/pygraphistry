@@ -79,7 +79,7 @@ from graphistry.compute.gfql.cypher.aggregate_identity import (
     aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
-from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
+from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities, _relationship_type_calls_to_properties
 from graphistry.compute.gfql.cypher.return_order import return_columns_as_written, written_return_order
 from graphistry.compute.gfql.expr_parser import (
     BinaryOp,
@@ -1381,7 +1381,7 @@ def _connected_join_alias_identity_expr(
             return PropertyAccessExpr(Identifier(node_in.name), prop)
         return _rebuild_expr_node(node_in, rewrite=_rewrite, error_context="connected join identity rewrite")
 
-    return _render_expr_node(_rewrite(node))
+    return _render_expr_node(_rewrite(_relationship_type_calls_to_properties(node, alias_targets=alias_targets)))
 
 
 def _rewrite_connected_join_return_clause(
