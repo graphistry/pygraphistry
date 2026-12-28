@@ -880,13 +880,7 @@ def _degree_rows(base_graph: Plottable) -> DataFrameT:
     graph_with_degrees = _materialized_graph(base_graph).get_degrees()
     if graph_with_degrees._nodes is None or graph_with_degrees._node is None:  # pragma: no cover
         raise RuntimeError("Cypher CALL graphistry.degree: node table or node id binding missing after get_degrees")
-    node_id_col = graph_with_degrees._node
-    return cast(
-        DataFrameT,
-        graph_with_degrees._nodes.rename(columns={node_id_col: "nodeId"})[
-            ["nodeId", "degree", "degree_in", "degree_out"]
-        ],
-    )
+    return _node_rows(graph_with_degrees, value_columns=("degree", "degree_in", "degree_out"))
 
 
 
@@ -1015,9 +1009,10 @@ def _edge_rows(
         or computed_graph._destination is None
     ):
         raise ValueError("Expected computed graph to have edge rows")
+    selected = computed_graph._edges[[computed_graph._source, computed_graph._destination, *value_columns]]
     return cast(
         DataFrameT,
-        _rename_frame_columns(computed_graph._edges,
+        _rename_frame_columns(selected,
             {
                 computed_graph._source: "source",
                 computed_graph._destination: "destination",
