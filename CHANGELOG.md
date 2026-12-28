@@ -12,6 +12,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
 
+- GFQL `rows()` results on pandas no longer keep the uploaded dataset's `dataset_id`, URL and file ids. `g.bind(dataset_id="d").gfql([rows("edges")], engine="pandas")` returns the edge table as nodes with no edges, and identified itself as dataset `d`; it now carries no dataset identity, as on Polars, and `g` keeps its own (#3278).
+
 ### Changed
 
 - **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. Two wrong pandas results are strict expected failures: `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802), and `substring(n.s, -1)` returns text instead of an error (#3331).

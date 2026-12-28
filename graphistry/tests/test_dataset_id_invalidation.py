@@ -380,3 +380,37 @@ class TestBindConditionalLogic:
         # Should preserve the NEW id we're explicitly setting
         assert g2._dataset_id == 'new_id', \
             "bind() with dataset_id param should preserve that ID even if also setting encodings"
+
+
+class TestGFQLRowsInvalidation:
+    """A GFQL rows() result is other data than the uploaded graph (#3278)."""
+
+    @pytest.mark.parametrize("indexed", [False, True], ids=["scan", "resident_index"])
+    @pytest.mark.parametrize("table", ["nodes", "edges"])
+    @pytest.mark.parametrize("engine", ["pandas", "polars"])
+    def test_rows_invalidates_all_ids_and_keeps_the_parent(self, engine, table, indexed):
+        from graphistry.compute.ast import rows
+
+        nodes = pd.DataFrame({'id': [1, 2, 3], 'k': [4, 5, 6]})
+        edges = pd.DataFrame({'s': [1, 2], 'd': [2, 3], 'kind': ['a', 'b']})
+        if engine == 'polars':
+            pl = pytest.importorskip('polars')
+            nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        g = graphistry.nodes(nodes, 'id').edges(edges, 's', 'd')
+        if indexed:
+            g = g.gfql_index_edges()
+        g = g.bind(
+            dataset_id='synthetic',
+            nodes_file_id='nodes_456',
+            edges_file_id='edges_789'
+        )
+
+        op = rows() if table == 'nodes' else rows('edges')
+        out = g.gfql([op], engine=engine)
+
+        assert len(out._nodes) == (3 if table == 'nodes' else 2)
+        assert len(out._edges) == 0
+        assert (out._dataset_id, out._nodes_file_id, out._edges_file_id) == (None, None, None)
+        assert (g._dataset_id, g._nodes_file_id, g._edges_file_id) == (
+            'synthetic', 'nodes_456', 'edges_789'
+        )
