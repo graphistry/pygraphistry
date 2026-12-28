@@ -7313,7 +7313,7 @@ def _lower_general_row_projection(
     bindings_row_path = bool(binding_row_aliases) or count_match_rows
     if active_match_alias is None and not count_match_rows:
         row_steps: List[ASTObject] = [rows(table="nodes")]
-    elif bindings_row_path:
+    elif bindings_row_path or active_match_alias is None:
         row_steps = [
             rows(
                 binding_ops=serialize_binding_ops(lowered.query),
@@ -7322,7 +7322,6 @@ def _lower_general_row_projection(
             )
         ]
     else:
-        assert active_match_alias is not None
         row_steps = [
             rows(
                 table=_alias_table(
