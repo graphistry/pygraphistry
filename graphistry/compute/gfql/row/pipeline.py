@@ -12,6 +12,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Literal, Mapping, NoReturn, Optional, Sequence, Set, Tuple, Union, cast
 
 import pandas as pd
+from graphistry.compute.endpoint_utils import check_mixed_sign_ids_exact
 from graphistry.Engine import (
     df_concat,
     is_cudf_series,
@@ -5309,6 +5310,7 @@ class RowPipelineMixin:
         src_col = base_graph._source
         dst_col = base_graph._destination
         if node_id_col is None and base_graph._edges is not None and src_col is not None and dst_col is not None:
+            check_mixed_sign_ids_exact(base_graph._edges, src_col, dst_col)
             try:
                 base_graph = base_graph.materialize_nodes()
                 node_id_col = base_graph._node

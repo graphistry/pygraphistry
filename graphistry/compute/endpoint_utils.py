@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import typing
 
+import numpy as np
 import pandas as pd
 
 from graphistry.Engine import Engine, EngineAbstract, is_cudf_series, is_polars_df
@@ -57,3 +58,25 @@ def drop_null_endpoint_edges(
         return result
     result = _drop_null_endpoint_edges_pandas_cudf(frame, source, destination)
     return result
+
+
+def _float64_rounds_some(values: np.ndarray) -> bool:
+    """Whether any integer in ``values`` changes when it is held as float64."""
+    held = values.astype(np.float64)
+    past_range = 2.0 ** 64 if values.dtype.kind == "u" else 2.0 ** 63
+    if bool((held >= past_range).any()):
+        return True
+    return bool((held.astype(values.dtype) != values).any())
+
+
+def check_mixed_sign_ids_exact(edges: DataFrameT, src: str, dst: str) -> None:
+    """Refuse node ids taken from a signed and an unsigned integer endpoint column when float64 cannot hold them."""
+    ends = [edges[src], edges[dst]]
+    kinds = [end.dtype.kind for end in ends]
+    if sorted(kinds) != ["i", "u"]:
+        return
+    columns = [end.dropna().to_numpy(dtype="int64" if kind == "i" else "uint64") for end, kind in zip(ends, kinds)]
+    if any(_float64_rounds_some(values) for values in columns):
+        raise ValueError(
+            "cannot match on an edges-only graph whose source and destination mix signed and unsigned integers with ids that "
+            "cannot be held exactly; cast both columns to one integer type, or bind a node table")
