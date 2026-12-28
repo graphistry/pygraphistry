@@ -12,6 +12,8 @@ Each entry is a hazard that has bitten GFQL or is visible in upstream source. En
 
 Supported RAPIDS images and their bundled Polars: 25.02 (1.21.0, below the CPU Polars floor of 1.29), 25.12 (1.34.0), 26.02 (1.35.2), 26.10 (1.44.2). They bundle pandas 2; hosted CI also runs pandas 3.
 
+Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before reviewing GPU implementations. Stop for missing author runs and offer CPU-only preparation.
+
 ## Silent wrong results
 
 - **Merge changes an integer column to float.** A left/outer/right merge that leaves unmatched rows can return an integer payload column as `float64`; values above 2^53 then round. Observed on 26.10 only, and only when unmatched rows exist ([source](https://github.com/rapidsai/cudf/blob/v26.10.00/python/cudf/cudf/core/join/join.py#L519-L529), #2601). Check the output dtype, with a test that has an unmatched row and a value above 2^53.

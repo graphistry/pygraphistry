@@ -175,7 +175,7 @@ def test_endpoint_isin_rhs_domains_are_sanitized_or_explicitly_safe():
         ("graphistry/compute/chain.py", "step_edges[edge_id]"): "edge identity membership, not endpoint IDs",
         ("graphistry/compute/gfql_fast_paths.py", "unique_vals"): "pandas-only self-loop value probe",
         ("graphistry/compute/gfql_fast_paths.py", "present"): "pandas-only self-loop value probe",
-        ("graphistry/compute/chain_specializations/hotpaths.py", "list(seed_val)"): "property filter values, not endpoint IDs",
+        ("graphistry/compute/chain_specializations/hotpaths.py", "integer_column_isin_options(seed_nodes[seed_col], list(seed_val))"): "property filter values, not endpoint IDs",
     }
     safe_rhs_ast = {
         (relative, ast.dump(ast.parse(expression, mode="eval").body, include_attributes=False)): reason

@@ -170,6 +170,7 @@ def apply_optional_reentry_null_fill(
         result_df=result_df,
         null_row=null_row,
         reentry_plan=reentry_plan,
+        carried_outputs=carried_outputs,
     )
     if fill_rows is None and carried_outputs.columns:
         fill_rows = _optional_reentry_unmatched_identity_null_rows(
@@ -348,6 +349,7 @@ def _optional_reentry_carried_null_rows(
     result_df: Optional[DataFrameT],
     null_row: CypherFillRow,
     reentry_plan: Optional[ReentryPlan],
+    carried_outputs: CarriedOutputSources = CARRIED_OUTPUTS_NOT_REPRODUCIBLE,
 ) -> Optional[List[CypherFillRow]]:
     if reentry_plan is None or not reentry_plan.scalar_columns:
         return None
@@ -369,7 +371,12 @@ def _optional_reentry_carried_null_rows(
         exclude=set(carried_columns),
     )
 
-    prefix_records = _records_for_columns(prefix_df, copied_columns)
+    # outputs that rename a carried value (``a.id AS aid``) are copied from the column they read
+    renamed = {
+        output: source for output, source in carried_outputs.columns.items()
+        if output in result_columns and output not in copied_columns and source in prefix_columns
+    }
+    prefix_records = _records_for_columns(prefix_df, tuple(dict.fromkeys((*copied_columns, *renamed.values()))))
     prefix_keys = [_optional_reentry_key(record, carried_columns) for record in prefix_records]
     if len(set(prefix_keys)) != len(prefix_keys):
         return None
@@ -391,6 +398,8 @@ def _optional_reentry_carried_null_rows(
         row = dict(null_row)
         for col in copied_columns:
             row[col] = record[col]
+        for output, source in renamed.items():
+            row[output] = record[source]
         fill_rows.append(row)
     return fill_rows
 

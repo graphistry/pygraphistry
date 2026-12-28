@@ -8,6 +8,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
+import graphistry
 from graphistry.Engine import Engine
 from graphistry.compute.gfql import cudf_compat, datetime_search_index
 from graphistry.compute import gfql_fast_paths
@@ -253,3 +254,21 @@ def test_legacy_cudf_duplicate_destination_narrowing_dispatch(
         assert result is None
     else:
         assert result["id"].tolist() == expected
+
+
+def test_collect_falls_back_to_pylist_when_scalar_broadcast_fails(monkeypatch):
+    def raise_broadcast(self, frame, value):
+        raise RuntimeError("no scalar broadcast")
+
+    monkeypatch.setattr(RowPipelineMixin, "_gfql_broadcast_scalar", raise_broadcast)
+    nodes = pd.DataFrame({"id": [1, 2, 3], "name": ["a", "b", "c"]})
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.gfql(
+        "MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id AS aid, collect(b.name) AS names",
+        engine="pandas",
+    )._nodes
+    names = out.set_index("aid")["names"].to_dict()
+    assert names[1] == ["b"]
+    assert names[2] == []
+    assert names[3] == []

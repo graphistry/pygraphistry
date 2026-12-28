@@ -4,6 +4,7 @@ The compile cache key asks for node dtypes on every string query; reading them s
 object column's values, which on a wide node table cost more than the query. The memo keys on
 frame identity plus a length/columns fingerprint (the resident indexes' contract).
 """
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -1083,6 +1084,7 @@ def test_lazy_seeded_two_hop_execution_declines_schema_and_frontiers(tmp_path):
 
 def test_try_execute_two_hop_admission_boundaries(tmp_path):
     from types import SimpleNamespace
+    pl = pytest.importorskip("polars")
     from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
     from graphistry.compute.gfql.cypher.parser import parse_cypher
     from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
@@ -1098,14 +1100,21 @@ def test_try_execute_two_hop_admission_boundaries(tmp_path):
     eager_graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     plan = SimpleNamespace(route="row_pipeline")
     context = SimpleNamespace()
-    assert try_execute_seeded_lazy_two_hop(
+    eager_served = try_execute_seeded_lazy_two_hop(
         eager_graph, compiled, plan, engine="polars", policy=None,
         context=context, start_nodes=None,
-    ) is None
-    assert try_execute_seeded_lazy_two_hop(
+    )
+    lazy_served = try_execute_seeded_lazy_two_hop(
         graph, compiled, plan, engine="polars", policy=None,
         context=context, start_nodes=None,
-    ) is not None
+    )
+    assert eager_served is not None and lazy_served is not None
+    assert isinstance(eager_served._nodes, pl.DataFrame)
+    assert sorted(eager_served._nodes["target_id"].to_list()) == sorted(lazy_served._nodes["target_id"].to_list())
+    assert try_execute_seeded_lazy_two_hop(
+        eager_graph.gfql_index_all(engine="polars"), compiled, plan, engine="polars", policy=None,
+        context=context, start_nodes=None,
+    ) is None
     rows = compiled.chain.chain[5]
     for mutation_case in ("source", "prefilters", "non-dict", "suffix", "items", "unseeded", "edge-column"):
         compiled = compile_cypher_query(parse_cypher(
@@ -1473,3 +1482,32 @@ def test_two_hop_edge_match_admission_declines_unsafe_shapes(case):
         ) is None
         return
     assert _two_hop_edge_matches(rows, None, "e1", "e2") is None
+
+
+@pytest.mark.parametrize("tail, expected", [
+    ("ORDER BY target_id", [2, 3, 5, 6, 7]),
+    ("ORDER BY target_id DESC LIMIT 2", [7, 6]),
+    ("ORDER BY target_id SKIP 1 LIMIT 3", [3, 5, 6]),
+])
+def test_eager_seeded_two_hop_distinct_end_to_end(tail, expected):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.index import index_trace
+
+    nodes = pl.DataFrame({"id": list(range(12))})
+    edges = pl.DataFrame({
+        "src": [0, 0, 1, 4, 4, 8, 9, 9, 10, 0],
+        "dst": [4, 8, 9, 5, 6, 7, 2, 3, 11, 4],
+        "edge_type": ["T"] * 10,
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) WHERE a.id IN [0, 1] "
+        "RETURN DISTINCT c.id AS target_id " + tail
+    )
+    with index_trace() as trace:
+        out = g.gfql(query, engine="polars")._nodes
+    assert isinstance(out, pl.DataFrame)
+    assert out["target_id"].to_list() == expected
+    if "cypher-fast" not in os.environ.get("GFQL_ROUTES_OFF", ""):
+        assert any(dict(step).get("seam") == "seeded_lazy_two_hop" and dict(step).get("served") for step in trace)
+    assert g._nodes is nodes and g._edges is edges  # the caller's graph keeps its eager frames

@@ -12,7 +12,7 @@ force-bindings block still vets each spec before actually engaging.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
@@ -21,6 +21,19 @@ from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_I
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.ast import CypherQuery, ReturnClause, ReturnItem
     from graphistry.compute.gfql.cypher.lowering import _AggregateSpec
+
+
+AggregateRuntimeKind = Literal["count", "distinct", "other"]
+_AGGREGATE_RUNTIME_KINDS: Dict[str, AggregateRuntimeKind] = {
+    "count": "count",
+    "count_distinct": "distinct",
+    "collect_distinct": "distinct",
+}
+
+
+def aggregate_runtime_kind(runtime_func: str) -> AggregateRuntimeKind:
+    """Classify a lowered aggregate runtime function for engine policy decisions."""
+    return _AGGREGATE_RUNTIME_KINDS.get(runtime_func, "other")
 
 
 def is_multiplicity_sensitive_aggregate(agg_spec: "_AggregateSpec") -> bool:
@@ -140,6 +153,25 @@ def per_path_aggregate_bindings_apply(
     except GFQLValidationError:
         return False
     return not _clause_mixes_group_and_aggregate_refs(query, alias_targets=alias_targets, params=params)
+
+
+def is_anonymous_endpoint_count(query: "CypherQuery", specs: Sequence["_AggregateSpec"]) -> bool:
+    """A required single hop binds one non-null relationship per match, so count(r) equals count(*)."""
+    if len(specs) != 1 or len(query.return_.items) != 1 or len(query.matches) != 1 or query.unwinds or query.reentry_matches:
+        return False
+    match = query.matches[0]
+    if match.optional or len(match.patterns) != 1 or len(match.pattern) != 3 or any(match.pattern_aliases):
+        return False
+    from graphistry.compute.gfql.cypher.ast import RelationshipPattern
+    from graphistry.compute.gfql.cypher.shortest_path_aliases import _is_variable_length_relationship_pattern
+
+    start, rel, end = match.pattern
+    spec = specs[0]
+    return (
+        start.variable is None and end.variable is None
+        and isinstance(rel, RelationshipPattern) and not _is_variable_length_relationship_pattern(rel)
+        and spec.func == "count" and not spec.distinct and spec.expr_text in (None, rel.variable)
+    )
 
 
 def _aliases_outside_aggregates(node: object, aliases: Set[str]) -> Tuple[bool, Set[str]]:

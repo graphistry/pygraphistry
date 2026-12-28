@@ -98,7 +98,7 @@ from graphistry.compute.gfql.row.entity_text import (
     entity_type_series,
     is_entity_text_scalar,
 )
-from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN, entity_id_column
 from graphistry.compute.gfql.identifiers import (
     DEFAULT_ROW_EDGE_IDENTITY_COL,
     ROW_EDGE_IDENTITY_BASE,
@@ -1581,6 +1581,11 @@ class RowPipelineMixin:
                 from graphistry.compute.gfql.cypher.reentry.naming import _is_hidden_reentry_property
                 if node.property in table_df.columns and _is_hidden_reentry_property(node.property):
                     return True, table_df[node.property]
+                if (
+                    entity_id_column(alias_name) in table_df.columns
+                    and node.property in (NODE_IDENTITY_COLUMN, self._gfql_node_id_column())
+                ):
+                    return True, table_df[entity_id_column(alias_name)]
                 if alias_name == node.property:
                     restore_col = shadow_restore_column(alias_name)
                     if restore_col in table_df.columns:
@@ -1670,6 +1675,10 @@ class RowPipelineMixin:
             if node.op == "+":
                 return True, operand
             if node.op == "-":
+                if operand is None:
+                    return True, None
+                if is_series_like(operand) and operand.dtype == object and bool(operand.isna().all()):
+                    return True, self._gfql_broadcast_scalar(table_df, float("nan"))
                 # floats negate directly (keeps -0.0); `0 - x` keeps boolean operands arithmetic
                 is_float = (
                     pd.api.types.is_float_dtype(operand.dtype)
@@ -1842,6 +1851,10 @@ class RowPipelineMixin:
                     return True, None
                 left_is_series = is_series_like(left)
                 right_is_series = is_series_like(right)
+                if left_is_series and left.dtype == object and bool(left.isna().all()):
+                    left = self._gfql_broadcast_scalar(table_df, float("nan"))
+                if right_is_series and right.dtype == object and bool(right.isna().all()):
+                    right = self._gfql_broadcast_scalar(table_df, float("nan"))
                 if (left_is_series and RowPipelineMixin._gfql_series_bool_like(left)) or (
                     right_is_series and RowPipelineMixin._gfql_series_bool_like(right)
                 ):
@@ -5864,7 +5877,10 @@ class RowPipelineMixin:
         for alias in node_aliases:
             alias = str(alias)
             if alias not in bindings.columns:
-                bindings[alias] = self._gfql_broadcast_scalar(bindings, None)
+                # pandas will not merge an empty object column with a float id column, so keep the id dtype.
+                bindings[alias] = (
+                    empty_lookup_source[node_id] if len(bindings) == 0
+                    else self._gfql_broadcast_scalar(bindings, None))
             if attach_set is not None and alias not in attach_set:
                 continue  # properties unreferenced — keep only the bare id column
             lookup_source = alias_frames.get(alias)
@@ -7368,11 +7384,10 @@ class RowPipelineMixin:
                         empty_lists = self._gfql_broadcast_scalar(out_df, [])
                         out_df[alias] = out_df[alias].where(~null_mask, empty_lists)
                     except Exception:
-                        filled_values = [
+                        out_df = out_df.drop(columns=[alias]).assign(**{alias: [
                             [] if is_null_scalar(value) else value
                             for value in self._gfql_series_to_pylist(out_df[alias])
-                        ]
-                        out_df = out_df.drop(columns=[alias]).assign(**{alias: filled_values})
+                        ]})
 
         out_df = out_df.sort_values(by=[group_order_col]).reset_index(drop=True)
         out_df = out_df.drop(columns=[group_order_col])

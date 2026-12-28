@@ -1434,3 +1434,401 @@ def test_shortest_path_parity_via_lowering(case: _ExecParityCase) -> None:
 @pytest.mark.xfail(reason="ASTNormalizer parity path is pending M1", strict=False)
 def test_shortest_path_parity_via_ast_normalizer(case: _ExecParityCase) -> None:
     _assert_case_via_ast_normalizer(case)
+
+
+# ===========================================================================
+# #2764: OPTIONAL MATCH shortestPath must not resurrect bindings the
+# required MATCH never produced. Graph: Node 1, 2, 3, 4; REL 1->2, 3->4.
+# ===========================================================================
+def _mk_2764_graph(engine: str = "pandas") -> _CypherTestGraph:
+    nodes = pd.DataFrame(
+        {
+            "id": [1, 2, 3, 4],
+            "label__Node": [True, True, True, True],
+            "label__Other": [False, True, False, False],
+        }
+    )
+    edges = pd.DataFrame({"s": [1, 3], "d": [2, 4], "type": ["REL", "REL"]})
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf", reason="cudf engine lane requires a GPU box")
+        return _mk_graph(cudf.from_pandas(nodes), cudf.from_pandas(edges))
+    return _mk_graph(nodes, edges)
+
+
+def _run_2764(query: str, engine: str = "pandas") -> list:
+    out = _mk_2764_graph(engine).gfql(query, engine=engine)._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    return out.to_dict(orient="records")
+
+
+_2764_RETURN = "RETURN a.id AS src, b.id AS dst, length(p) AS dist, p IS NULL AS missing"
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+@pytest.mark.parametrize(
+    "src,dst",
+    [(1, 99), (99, 2), (98, 99)],
+    ids=["absent-dst", "absent-src", "both-absent"],
+)
+def test_2764_optional_shortest_path_empty_required_match(engine, src, dst) -> None:
+    """The required MATCH binds nothing, so OPTIONAL MATCH has no incoming
+    row to null-extend: zero rows, not a synthesized (src, dst, null, true)."""
+    rows = _run_2764(
+        f"MATCH (a:Node {{id: {src}}}), (b:Node {{id: {dst}}}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}",
+        engine,
+    )
+    assert rows == []
+
+
+def test_2764_optional_shortest_path_label_mismatch_and_direction() -> None:
+    # Node 1 exists but is not :Other, so the required MATCH is empty.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Other {id: 1}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
+    # Undirected and reverse-arrow spellings of the absent-endpoint case.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 99}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]-(b)) {_2764_RETURN}"
+    ) == []
+    assert _run_2764(
+        "MATCH (a:Node {id: 99}), (b:Node {id: 1}) "
+        f"OPTIONAL MATCH p = shortestPath((a)<-[:REL*]-(b)) {_2764_RETURN}"
+    ) == []
+
+
+def test_2764_optional_shortest_path_controls_keep_incoming_bindings() -> None:
+    # Disconnected existing endpoints: incoming row kept, path null.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == [{"src": 1, "dst": 4, "dist": None, "missing": True}]
+    # Reverse direction over the 1->2 edge: no path 2->1, row kept.
+    assert _run_2764(
+        "MATCH (a:Node {id: 2}), (b:Node {id: 1}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == [{"src": 2, "dst": 1, "dist": None, "missing": True}]
+    # Connected controls, forward and reverse-arrow spellings.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 2}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == [{"src": 1, "dst": 2, "dist": 1, "missing": False}]
+    assert _run_2764(
+        "MATCH (a:Node {id: 2}), (b:Node {id: 1}) "
+        f"OPTIONAL MATCH p = shortestPath((a)<-[:REL*]-(b)) {_2764_RETURN}"
+    ) == [{"src": 2, "dst": 1, "dist": 1, "missing": False}]
+
+
+def test_2764_optional_shortest_path_with_stage_empty_required_match() -> None:
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 99}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
+        "WITH a, b, length(p) AS dist RETURN a.id AS src, b.id AS dst, dist"
+    ) == []
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
+        "WITH a, b, length(p) AS dist RETURN a.id AS src, b.id AS dst, dist"
+    ) == [{"src": 1, "dst": 4, "dist": None}]
+
+
+def test_2764_optional_shortest_path_required_where_empties_bindings() -> None:
+    # Both endpoints exist, but the required WHERE admits no binding pair.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) WHERE a.id > b.id "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) WHERE a.id < b.id "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == [{"src": 1, "dst": 4, "dist": None, "missing": True}]
+
+
+def test_2764_optional_shortest_path_optional_only_aliases_null_extend() -> None:
+    # b is first bound inside the OPTIONAL MATCH and does not exist:
+    # the incoming a row is kept with b/path null, not b = 99.
+    rows = _run_2764(
+        "MATCH (a:Node {id: 1}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b:Node {{id: 99}})) {_2764_RETURN}"
+    )
+    assert len(rows) == 1
+    assert rows[0]["src"] == 1
+    assert rows[0]["dst"] is None or pd.isna(rows[0]["dst"])
+    assert rows[0]["dist"] is None
+    assert rows[0]["missing"] is True
+
+
+def test_2764_optional_shortest_path_multiple_bindings_some_with_path() -> None:
+    # Four incoming bindings; only a=3 (3->4) and a=4 (self) reach b=4.
+    # Independent expected rows: every incoming binding is preserved
+    # exactly once, pathless ones null-extended.
+    rows = _run_2764(
+        "MATCH (a:Node), (b:Node {id: 4}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
+        f"{_2764_RETURN} ORDER BY src"
+    )
+    assert rows == [
+        {"src": 1, "dst": 4, "dist": None, "missing": True},
+        {"src": 2, "dst": 4, "dist": None, "missing": True},
+        {"src": 3, "dst": 4, "dist": 1, "missing": False},
+        {"src": 4, "dst": 4, "dist": 0, "missing": False},
+    ]
+
+
+def test_2764_optional_shortest_path_repeated_bindings_keep_multiplicity() -> None:
+    # Projecting only dst/dist/missing makes the four incoming bindings
+    # repeat as identical output rows; multiplicity must be preserved,
+    # not deduplicated or collapsed to the synthesized single row.
+    rows = _run_2764(
+        "MATCH (a:Node), (b:Node {id: 4}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
+        "RETURN b.id AS dst, length(p) AS dist, p IS NULL AS missing"
+    )
+    assert sorted(rows, key=lambda r: (r["dist"] is not None, r["dist"])) == [
+        {"dst": 4, "dist": None, "missing": True},
+        {"dst": 4, "dist": None, "missing": True},
+        {"dst": 4, "dist": 0, "missing": False},
+        {"dst": 4, "dist": 1, "missing": False},
+    ]
+
+
+def test_2764_optional_shortest_path_schema_and_nulls() -> None:
+    out = _mk_2764_graph().gfql(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}",
+        engine="pandas",
+    )._nodes
+    assert list(out.columns) == ["src", "dst", "dist", "missing"]
+    assert out.to_dict(orient="records") == [
+        {"src": 1, "dst": 4, "dist": None, "missing": True}
+    ]
+    # Empty required MATCH: zero rows, same output schema.
+    empty = _mk_2764_graph().gfql(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 99}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}",
+        engine="pandas",
+    )._nodes
+    assert list(empty.columns) == ["src", "dst", "dist", "missing"]
+    assert len(empty) == 0
+
+
+def test_2764_optional_shortest_path_where_eliminates_endpoint() -> None:
+    # b=4 exists, but the required WHERE eliminates that endpoint
+    # binding, so there is no incoming row to null-extend.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) WHERE b.id <> 4 "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
+    # WHERE on the source side eliminating every a binding.
+    assert _run_2764(
+        "MATCH (a:Node), (b:Node {id: 4}) WHERE a.id > 4 "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
+
+
+def test_2764_existence_plan_units() -> None:
+    """Guard-plan branches the query-level cases cannot reach: no required
+    MATCH needs no check; a required MATCH compiles to one existence chain."""
+    from graphistry.compute.gfql.cypher import lowering
+    from graphistry.compute.gfql.cypher.shortest_path_guards import (
+        required_bindings_existence_query,
+        required_match_aliases,
+    )
+
+    optional_only = parse_cypher(
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN length(p) AS dist"
+    )
+    assert required_bindings_existence_query(optional_only) is None
+    assert required_match_aliases(optional_only, lowering._match_clause_aliases) == set()
+    assert lowering._empty_result_row_guard(optional_only, params=None) is None
+
+    required = parse_cypher(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 99}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN a.id AS src"
+    )
+    plan = lowering._empty_result_row_guard(required, params=None)
+    assert plan is not None and plan.chain is not None
+
+
+@pytest.mark.parametrize(
+    "required",
+    [
+        "MATCH (a:Node {{id: {src}}}), (b:Node {{id: {dst}}}) WHERE {where}",
+        "MATCH (a:Node {{id: {src}}}) MATCH (b:Node {{id: {dst}}}) WHERE {where}",
+    ],
+    ids=["comma", "two-match"],
+)
+@pytest.mark.parametrize(
+    "src,dst,where,expected",
+    [
+        (1, 2, "a.id < b.id", [{"src": 1, "dst": 2, "dist": 1, "missing": False}]),
+        (1, 4, "a.id < b.id", [{"src": 1, "dst": 4, "dist": None, "missing": True}]),
+        (1, 99, "a.id < b.id", []),
+        # Correlated WHERE admits no pair although both endpoints exist.
+        (1, 4, "a.id > b.id", []),
+    ],
+    ids=["connected", "disconnected", "missing", "correlated-false"],
+)
+def test_2764_two_match_correlated_where_table(required, src, dst, where, expected) -> None:
+    assert _run_2764(
+        required.format(src=src, dst=dst, where=where)
+        + f" OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == expected
+
+
+def test_2764_correlated_where_other_spellings() -> None:
+    # WHERE on each required MATCH: no incoming binding survives.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}) WHERE a.id > 4 "
+        "MATCH (b:Node {id: 4}) WHERE b.id > 1 "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
+
+
+@pytest.mark.parametrize(
+    "required",
+    [
+        "MATCH (a:Node {{id: {src}}}), (b:Node {{id: {dst}}})",
+        "MATCH (a:Node {{id: {src}}}) MATCH (b:Node {{id: {dst}}})",
+    ],
+    ids=["comma", "two-match"],
+)
+@pytest.mark.parametrize(
+    "src,dst,where,required_expected,optional_expected",
+    [
+        # False predicate: required ownership drops the row; optional
+        # ownership keeps it with null optional bindings.
+        (1, 2, "a.id > b.id", [], [{"src": 1, "dst": 2, "dist": None, "missing": True}]),
+        (1, 4, "a.id > b.id", [], [{"src": 1, "dst": 4, "dist": None, "missing": True}]),
+        (1, 99, "a.id > b.id", [], []),
+        # True predicate: connected path populates either way.
+        (
+            1,
+            2,
+            "a.id < b.id",
+            [{"src": 1, "dst": 2, "dist": 1, "missing": False}],
+            [{"src": 1, "dst": 2, "dist": 1, "missing": False}],
+        ),
+    ],
+    ids=["connected-false", "disconnected-false", "missing-false", "connected-true"],
+)
+def test_2764_where_ownership_paired(
+    required, src, dst, where, required_expected, optional_expected
+) -> None:
+    base = required.format(src=src, dst=dst)
+    optional = "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b))"
+    assert _run_2764(f"{base} WHERE {where} {optional} {_2764_RETURN}") == required_expected
+    assert _run_2764(f"{base} {optional} WHERE {where} {_2764_RETURN}") == optional_expected
+
+
+def test_2764_existence_plan_compile_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.gfql.cypher import lowering
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("existence query does not compile alone")
+
+    monkeypatch.setattr(lowering, "compile_cypher_query", _boom)
+    required = parse_cypher(
+        "MATCH (a:Node {id: 1}) MATCH (b:Node {id: 99}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN a.id AS src"
+    )
+    with pytest.raises(RuntimeError, match="does not compile alone"):
+        lowering._empty_result_row_guard(required, params=None)
+
+
+def test_2764_empty_result_seed_and_row_steps_units() -> None:
+    """Seed-row construction: required literals stay, optional-only literals
+    null-extend, non-node and filterless targets contribute nothing."""
+    from types import SimpleNamespace
+
+    from graphistry.compute.ast import ASTCall, ASTEdgeForward, ASTNode
+    from graphistry.compute.gfql.cypher.lowering import _SyntheticRowGraph
+    from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
+    from graphistry.compute.gfql.cypher.shortest_path_guards import (
+        shortest_path_empty_result_row_for_row_steps,
+        shortest_path_empty_result_seed_df,
+    )
+
+    spec = _ShortestPathAliasSpec(
+        alias="p", hop_column="__hop", pattern=(), start_alias="a", end_alias="b"
+    )
+    alias_targets = {
+        "a": ASTNode({"id": 1}, name="a"),
+        "b": ASTNode({"id": 99}, name="b"),
+        "c": ASTNode(name="c"),
+        "r": ASTEdgeForward(),
+    }
+    seed = shortest_path_empty_result_seed_df(
+        specs={"p": spec}, alias_targets=alias_targets, required_aliases={"a"}
+    )
+    assert seed.to_dict(orient="records") == [
+        {"__hop": None, "b.__hop": None, "a.id": 1, "b.id": None}
+    ]
+    row = shortest_path_empty_result_row_for_row_steps(
+        row_steps=[
+            ASTCall("rows", {"binding_ops": []}),
+            ASTCall("select", {"items": [("src", "a.id")]}),
+        ],
+        specs={"p": spec},
+        alias_targets=alias_targets,
+        required_aliases={"a"},
+        graph_factory=_SyntheticRowGraph,
+    )
+    assert row == {"src": 1}
+    assert (
+        shortest_path_empty_result_row_for_row_steps(
+            row_steps=[ASTNode(name="a")],
+            specs={},
+            alias_targets={},
+            required_aliases=set(),
+            graph_factory=_SyntheticRowGraph,
+        )
+        is None
+    )
+    assert (
+        shortest_path_empty_result_row_for_row_steps(
+            row_steps=[],
+            specs={},
+            alias_targets={},
+            required_aliases=set(),
+            graph_factory=lambda df: SimpleNamespace(_nodes=pd.DataFrame()),
+        )
+        is None
+    )
+
+
+def test_independent_required_nodes_avoid_cartesian_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute import gfql_unified
+
+    original = gfql_unified._chain_dispatch
+    calls = []
+
+    def track(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gfql_unified, "_chain_dispatch", track)
+    for dst in (2, 4, 99):
+        calls.clear()
+        rows = _run_2764(
+            f"MATCH (a:Node {{id: 1}}), (b:Node {{id: {dst}}}) "
+            f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+        )
+        assert len(rows) == int(dst != 99)
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize("dst", [2, 4, 99])
+def test_required_node_guard_converts_arrow_inputs(dst: int) -> None:
+    import pyarrow as pa
+
+    g = _mk_2764_graph()
+    arrow = _mk_graph(pa.Table.from_pandas(g._nodes), pa.Table.from_pandas(g._edges))
+    query = (
+        f"MATCH (a:Node {{id: 1}}), (b:Node {{id: {dst}}}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    )
+    out = arrow.gfql(query, engine="pandas")._nodes
+    assert out.to_dict(orient="records") == _run_2764(query)

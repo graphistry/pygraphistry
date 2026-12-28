@@ -14,6 +14,7 @@ from graphistry.compute.chain_fast_paths import (
     _resident_node_id_index, _resident_seed_indexes, _seed_node_rows, _seeded_scalar_filters, _seeded_seed_filters,
     _tag_fast_path_aliases, SeededReturn,
 )
+from graphistry.compute.predicates.is_in import integer_column_isin_options
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT, ScalarFilterDict, SeriesT
 from .admission import _indexed_kernel_admits, native_fast_path_admits
 
@@ -98,7 +99,7 @@ def _seeded_typed_hop_pandas_cudf(
         if n0f:
             seed_nodes = nodes_df
             for seed_col, seed_val in sorted(n0f.items(), key=lambda kv: 0 if kv[0] == node else 1):
-                seed_nodes = seed_nodes[seed_nodes[seed_col].isin(list(seed_val))] if isinstance(seed_val, tuple) else seed_nodes[_pandas_eq_scalar(seed_nodes[seed_col], seed_val)]
+                seed_nodes = seed_nodes[seed_nodes[seed_col].isin(integer_column_isin_options(seed_nodes[seed_col], list(seed_val)))] if isinstance(seed_val, tuple) else seed_nodes[_pandas_eq_scalar(seed_nodes[seed_col], seed_val)]
             edges = candidates[candidates[from_col].isin(seed_nodes[node].dropna())]
         else:
             edges = candidates

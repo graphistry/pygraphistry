@@ -87,7 +87,7 @@ Constructor Pattern
 
 .. code-block:: python
 
-    from graphistry import KeplerEncoding, KeplerDataset, KeplerLayer
+    from graphistry import KeplerEncoding, KeplerDataset, KeplerLayer, KeplerOptions, KeplerConfig
 
     # Pass all components to constructor
     encoding = KeplerEncoding(

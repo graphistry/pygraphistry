@@ -119,11 +119,9 @@ def partitioned_layout(
     if not bulk_mode and len(singleton_nodes) > 0:
         logger.debug('# SINGLETONS: %s', len(singleton_nodes))
         start_sing = timer()
-        singletons = singleton_nodes.assign(
-            x=0.5,
-            y=0.5,
-            type='singleton'
-        )
+        singletons = singleton_nodes.assign(x=0.5, y=0.5)
+        if 'type' not in self._nodes.columns:
+            singletons = singletons.assign(type='singleton')
         node_partitions.append(singletons)
         end_sing = timer()
         logger.debug('singleton groups (%s): %s s', len(singletons), end_sing - start_sing)
@@ -155,7 +153,8 @@ def partitioned_layout(
             edgeless['y'] = cudf.Series(cp.random.rand(len(edgeless), dtype=cp.float32))
         else:
             raise ValueError('Unknown engine, expected Pandas or CuDF')
-        edgeless['type'] = 'singleton'
+        if 'type' not in self._nodes.columns:
+            edgeless['type'] = 'singleton'
         node_partitions.append(edgeless)
         end_e = timer()
         logger.debug('edgeless-community (%s): %s s', len(edgeless), end_e - start_e)
