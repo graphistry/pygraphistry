@@ -317,7 +317,7 @@ def test_lazy_polars_gpu_mixed_dictionaries_emulated(
     lf = pl.scan_parquet(paths).filter(pl.col("src") >= 0).rename({"cat": "label", "ok": "kept"})
     emulated_gpu_collects.clear()
 
-    with pytest.raises(NotImplementedError, match=r"mixed-type column\(s\): \['cat'\]"):
+    with pytest.raises(NotImplementedError, match=r"disagree on the type of column\(s\) \['cat'\]"):
         df_to_engine(lf, Engine.POLARS_GPU, validate="strict")
 
     with pytest.warns(RuntimeWarning, match=r"\['cat'\]"):

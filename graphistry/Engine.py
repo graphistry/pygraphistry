@@ -918,8 +918,8 @@ def _collect_polars_lazy_validated(
                 from graphistry.exceptions import ArrowConversionError
                 raise ArrowConversionError(columns=bad, original_error=exc) from exc
             raise NotImplementedError(
-                f"engine='polars' cannot represent a heterogeneous/mixed-type column "
-                f"(mixed-type column(s): {bad}); use engine='pandas', or validate='autofix' to coerce to string"
+                f"the Parquet files of this lazy scan disagree on the type of column(s) {bad}; "
+                "pass validate='autofix' to read them as strings, or give the files one schema"
             ) from exc
 
         if on_gpu:
