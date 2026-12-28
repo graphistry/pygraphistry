@@ -78,15 +78,13 @@ block takes a graph in and passes a graph on.
 - ``GRAPH g2``: add PageRank scores to ``g1`` (igraph on CPU, cugraph on GPU).
 - Final ``GRAPH``: keep high-PageRank nodes and their neighbors.
 
-The query does not change between engines:
+Choose the PageRank backend for your engine:
 
 - **CPU**: ``engine="pandas"``, ``backend="igraph"``
 - **GPU**: ``engine="cudf"``, ``backend="cugraph"``
 
 Intermediate graphs stay in Arrow, pandas, or cuDF memory in the same Python
-process. GFQL
-returns the same result on every engine or rejects the query before execution;
-see :doc:`engines`.
+process. See :doc:`engines`.
 
 .. _neo4j-analog:
 
