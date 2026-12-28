@@ -212,7 +212,7 @@ def to_gexf(
     _require_cols(edges_df, [g._source, g._destination], "edge endpoint")
     if nodes_df[node_col].isna().any():
         raise ValueError("GEXF export requires non-null node ids")
-    if nodes_df[node_col].duplicated().any():
+    if nodes_df[node_col].astype(str).duplicated().any():
         raise ValueError("GEXF export requires unique node ids")
     if edges_df[g._source].isna().any() or edges_df[g._destination].isna().any():
         raise ValueError("GEXF export requires non-null edge endpoints")

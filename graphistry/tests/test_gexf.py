@@ -585,3 +585,15 @@ def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
     out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
     assert out._nodes[out._node].tolist() == ["a", "b"]
     assert out._edges[out._source].tolist() == ["a"]
+
+
+def test_to_gexf_rejects_node_ids_that_collide_when_serialized(tmp_path):
+    nodes = pd.DataFrame({"id": [1, "1"]})
+    edges = pd.DataFrame({"s": [1], "d": ["1"]})
+    path = tmp_path / "graph.gexf"
+    path.write_text("original", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unique node ids"):
+        graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf(str(path))
+
+    assert path.read_text(encoding="utf-8") == "original"
