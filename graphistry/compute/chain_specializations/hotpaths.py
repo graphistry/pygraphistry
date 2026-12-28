@@ -230,8 +230,16 @@ def _seeded_typed_return_dst_pandas_cudf(
         dstn = nodes_df[nodes_df[node].isin(edges[to_col].dropna())]
     assert edges is not None and dstn is not None  # both branches above assign
     if direction == "forward":
+        from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
         from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
-        if RowPipelineMixin._gfql_has_edge_destination_label_col(e1, dstn.columns) is not None:
+
+        if (
+            RowPipelineMixin._gfql_has_edge_destination_label_col(e1, dstn.columns) is not None
+            and not RowPipelineMixin._gfql_node_filter_has_label(n2.filter_dict)
+            and node_ids_have_duplicates(
+                nodes_df, node, engine=resolve_engine(EngineAbstract.AUTO, nodes_df), base_graph=g,
+            )
+        ):
             dstn = RowPipelineMixin._gfql_disambiguate_has_edge_destination_nodes(
                 dstn, node_id_col=node, edge_op=e1, next_node_op=n2,
             )

@@ -2287,6 +2287,7 @@ def _has_edge_destination_disambiguated_nodes(
     dst_col: str,
     label_col: str,
     engine: Engine,
+    base_graph: Optional[Plottable] = None,
 ) -> Optional[DataFrameT]:
     """HAS_<Label> destination disambiguation for the single-hop fast path.
 
@@ -2296,12 +2297,17 @@ def _has_edge_destination_disambiguated_nodes(
     COLLIDE, the destination domain narrows to the ``label__<Label>``-true rows of the
     full node table. Returns the narrowed node frame, or None for "no narrowing" (unique
     candidates — pandas does not narrow there either, even on a duplicate-id table)."""
+    from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
+
     if engine in POLARS_ENGINES:
         import polars as pl
-        tbl_dup = bool(_lazy_collect(
-            nodes.lazy()
-            .select(pl.col(node_col).is_duplicated().any())
-        ).item())
+        if isinstance(nodes, pl.LazyFrame):
+            tbl_dup = bool(_lazy_collect(
+                nodes.lazy()
+                .select(pl.col(node_col).is_duplicated().any())
+            ).item())
+        else:
+            tbl_dup = node_ids_have_duplicates(nodes, node_col, engine=engine, base_graph=base_graph)
         if not tbl_dup:
             return None
         start_ids = start_nodes.lazy().select(node_col).unique()
@@ -2319,7 +2325,7 @@ def _has_edge_destination_disambiguated_nodes(
         if not cand_dup:
             return None
         return nodes.filter(pl.col(label_col).fill_null(False).cast(pl.Boolean))
-    if not bool(nodes[node_col].duplicated(keep=False).any()):
+    if not node_ids_have_duplicates(nodes, node_col, engine=engine, base_graph=base_graph):
         return None
     start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), engine)
     if engine is Engine.CUDF:
@@ -2687,6 +2693,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             nodes, start_nodes, edges,
             node_col=node_col, src_col=src_col, dst_col=dst_col,
             label_col=dis_label_col, engine=requested_engine,
+            base_graph=base_graph,
         )
         if narrowed is not None:
             end_nodes = _filter_project(
@@ -2696,7 +2703,11 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             )
 
     if edge_alias is not None and requested_engine not in POLARS_ENGINES:
-        if not (start_nodes[node_col].is_unique and end_nodes[node_col].is_unique):
+        from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
+
+        if node_ids_have_duplicates(
+            nodes, node_col, engine=requested_engine, base_graph=base_graph,
+        ) and not (start_nodes[node_col].is_unique and end_nodes[node_col].is_unique):
             return None
 
     fused_out: Optional[DataFrameT] = None
@@ -4229,7 +4240,17 @@ def _execute_seeded_typed_hop_fast_path(
         )
         return None
     p_rows, _edges, seed_rows, kernel_admits = dst_res
-    if _seed_rows_have_duplicate_id(seed_rows, node, is_polars=is_polars):
+    from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
+
+    nodes_frame = base_graph._nodes
+    has_dup_seeds = (
+        _seed_rows_have_duplicate_id(seed_rows, node, is_polars=is_polars)
+        if nodes_frame is None or node_ids_have_duplicates(
+            nodes_frame, node, engine=requested_engine, base_graph=base_graph,
+        )
+        else False
+    )
+    if has_dup_seeds:
         # The property bag expansion keys on endpoint IDs, so duplicate seed IDs
         # would lose seed-row multiplicity. The full positional pipeline serves it.
         _record_indexed_traversal(

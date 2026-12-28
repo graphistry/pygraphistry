@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- **GFQL cached node-id uniqueness and non-null checks** (#3203): queries that probe whole-table node-id uniqueness or nulls—such as `MATCH (a {id: 0})-[:HAS_TAG]->(b) RETURN b.v, count(a)`, `MATCH (a)-[e]->(b) RETURN a.id, b.id LIMIT 5`, and `MATCH (a {id: 0})-[:HAS_TAG]->(b)-[:HAS_TAG]->(c) RETURN count(DISTINCT c.v)`—now consult valid `ColStatsFact` (`n_unique == len(nodes)` and `null_count == 0`) or `NodeIdIndex` entries, or reuse a per-query `ContextVar` memo across pandas and Polars instead of rescanning the full node table within a query.
+
 ### Tests
 
 - **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.

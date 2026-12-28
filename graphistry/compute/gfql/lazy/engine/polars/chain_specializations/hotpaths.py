@@ -386,7 +386,6 @@ def _seeded_typed_return_dst_polars(
         from_ids = seed_nodes.get_column(node).drop_nulls()
         if from_ids.len() == 0:
             return nodes_df.clear(), edges_df.clear(), seed_nodes, kernel_admits
-        from graphistry.Engine import Engine
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
         candidates = property_candidate_frame(g, "edges", edges_df, e1.edge_match, Engine.POLARS)
         # _execute_seeded_typed_hop_fast_path calls this helper outside the chain dtype guard.
@@ -398,9 +397,15 @@ def _seeded_typed_return_dst_polars(
     if edges is None or dstn is None:  # pragma: no cover - both branches above assign
         raise RuntimeError("seeded hop must produce edge and destination rows")
     if direction == "forward":
+        from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
         from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+
         label_col = RowPipelineMixin._gfql_has_edge_destination_label_col(e1, dstn.columns)
-        if label_col is not None and not RowPipelineMixin._gfql_node_filter_has_label(n2.filter_dict):
+        if (
+            label_col is not None
+            and not RowPipelineMixin._gfql_node_filter_has_label(n2.filter_dict)
+            and node_ids_have_duplicates(nodes_df, node, engine=Engine.POLARS, base_graph=g)
+        ):
             dstn = dstn.filter(
                 ~pl.col(node).is_duplicated().any()
                 | pl.col(label_col).fill_null(False).cast(pl.Boolean)

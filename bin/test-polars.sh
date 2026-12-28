@@ -437,6 +437,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_cudf_varlen_order_amplification.py
     graphistry/tests/compute/gfql/test_single_node_grouped.py
     graphistry/tests/compute/gfql/test_duplicate_edge_index_3338.py
+    graphistry/tests/compute/gfql/test_node_id_uniqueness_cache.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

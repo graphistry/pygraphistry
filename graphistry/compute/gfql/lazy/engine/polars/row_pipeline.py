@@ -3503,9 +3503,16 @@ def _binding_rows_polars_outcome(
             if seed_identity.height != seed_identity.unique().height:
                 return _BINDING_ROWS_DECLINED
         if seed_row_col is not None:
-            _duplicate_source_ids = bool(_lazy_collect_cpu(
-                seed_nodes.select(pl.col(node_id).is_duplicated().any())
-            ).item())
+            from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
+
+            if isinstance(nodes, pl.DataFrame) and not node_ids_have_duplicates(
+                nodes, node_id, engine=engine_concrete, base_graph=base_graph,
+            ):
+                _duplicate_source_ids = False
+            else:
+                _duplicate_source_ids = bool(_lazy_collect_cpu(
+                    seed_nodes.select(pl.col(node_id).is_duplicated().any())
+                ).item())
             if _duplicate_source_ids:
                 return _BINDING_ROWS_DECLINED
         if seed_ids_lf is not None:
@@ -3721,6 +3728,11 @@ def _binding_rows_polars_outcome(
                 return _BINDING_ROWS_DECLINED
             candidate_nodes = nodes_lf
             dis_label_col = _has_label_destination_probe_col(edge_op, next_op, nodes.columns, sem.is_multihop)
+            if dis_label_col is not None and isinstance(nodes, pl.DataFrame):
+                from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
+
+                if not node_ids_have_duplicates(nodes, node_id, engine=engine_concrete, base_graph=base_graph):
+                    dis_label_col = None
             if dis_label_col is not None:
                 # Only collisions among reached nodes trigger HAS_<Label> narrowing.
                 # Probe before destination predicates, matching the eager binding walk.

@@ -3120,12 +3120,13 @@ def gfql(self: Plottable,
     :returns: Resulting Plottable
     :rtype: Plottable
     """
+    from graphistry.compute.gfql.index.node_uniqueness import node_id_uniqueness_scope
     from graphistry.compute.gfql.strictness import (
         resolve_strict_level, schema_declared_names, strictness_scope)
 
     with strictness_scope(
         resolve_strict_level(self, strict=strict), declared=schema_declared_names(self)
-    ) as _strictness:
+    ) as _strictness, node_id_uniqueness_scope():
         return _gfql_with_strictness(
             self, query, engine=engine, output=output, policy=policy, where=where,
             language=language, params=params, validate=validate,
