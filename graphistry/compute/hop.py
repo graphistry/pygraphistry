@@ -860,7 +860,7 @@ def hop(self: Plottable,
             zero_hop_nodes = zero_hop_nodes[endpoint_isin(
                 zero_hop_nodes[node_col], allowed_target_final, engine_concrete)]
         if len(zero_hop_nodes) > 0:
-            if len(matches_nodes) > 0:
+            if matches_nodes is not None and len(matches_nodes) > 0:
                 matches_nodes = concat(
                     [zero_hop_nodes, matches_nodes],
                     ignore_index=True,

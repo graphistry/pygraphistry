@@ -3130,7 +3130,7 @@ def _lower_relationship(
     if hop_column is not None and relationship.to_fixed_point and min_hops is None and max_hops is None:
         min_hops = 0
     include_zero_hop_seed = (
-        min_hops == 0
+        relationship.min_hops == 0
         and (
             relationship.to_fixed_point
             or max_hops == 0
