@@ -306,10 +306,11 @@ SEEDED_ONE_HOP = "MATCH (a {seed: 1})-[r1]->(b) RETURN count(DISTINCT b.id) AS n
 @pytest.mark.parametrize("query, matched, served", [
     (SEEDED_ONE_HOP, 4, True),
     ("MATCH (a)<-[r1]-(b {seed: 1}) RETURN count(DISTINCT a.id) AS n", 4, True),
-    ("MATCH (a {seed: 1})-[r1]->(b {seed: 0}) RETURN count(DISTINCT b.id) AS n", 4, False),
+    ("MATCH (a {seed: 1})-[r1]->(b {seed: 0}) RETURN count(DISTINCT b.id) AS n", 4, True),
+    ("MATCH (a {seed: 1})-[r1]-(b) RETURN count(DISTINCT b.id) AS n", 2, True),
     ("MATCH (a {seed: 1})-[r1]-(b) RETURN count(DISTINCT b.id) AS n", 4, False),
     (SEEDED_ONE_HOP, 5, False),
-], ids=["seeded-source", "seeded-reverse", "both-filtered", "undirected", "weak-filter"])
+], ids=["seeded-source", "seeded-reverse", "both-filtered", "undirected-sparse", "undirected-crowded", "weak-filter"])
 def test_open_endpoint_route_is_pinned_by_explain(query, matched, served):
     assert_fast_path(_matched_graph("polars", matched), query, "hop_open_endpoint", served=served, engine="polars")
     expected = _matched_graph("pandas", matched).gfql(query, engine="pandas")._nodes
@@ -357,3 +358,63 @@ def test_open_endpoint_route_is_not_served_under_the_gpu_target():
     with index_trace() as steps:
         _wide_graph("polars").gfql(SEEDED_ONE_HOP, engine="polars-gpu")
     assert not [s for s in steps if s.get("seam") == "hop_open_endpoint" and s.get("served")]
+
+
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
+def test_followup_gaps123_parity_dangling_aliases():
+    from graphistry.compute import e_undirected
+
+    nodes_pd = pd.DataFrame({
+        "id": [0, 1, 2, 5] + list(range(10, 80)),
+        "label": ["Person", "Person", "Post", "Person"] + ["Person"] * 70,
+    })
+    edges_pd = pd.DataFrame({
+        "s": [0, 0, 1, 0, 2, 99] + [10 + (i % 60) for i in range(80)],
+        "d": [0, 5, 0, 99, 5, 0] + [11 + (i % 60) for i in range(80)],
+        "kind": ["RARE", "K", "K", "RARE", "RARE", "K"] + ["COMMON"] * 80,
+    })
+    g_pd = graphistry.nodes(nodes_pd, "id").edges(edges_pd, "s", "d")
+    g_pl = graphistry.nodes(pl.from_pandas(nodes_pd), "id").edges(pl.from_pandas(edges_pd), "s", "d")
+
+    cases = [
+        ("undir_sparse_alias", [n({"id": 0}, name="a"), e_undirected(), n(name="b")], True),
+        ("selective_edge_both_open", [n(), e_forward({"kind": "RARE"}), n()], True),
+        ("broad_label_dst", [n({"id": 0, "label": "Person"}), e_forward(), n({"label": "Person"})], True),
+        ("broad_label_src_narrow_dst", [n({"label": "Person"}), e_forward(), n({"id": 0, "label": "Person"})], True),
+        ("common_edge_both_open_declines", [n(), e_forward({"kind": "COMMON"}), n()], False),
+    ]
+    for name, ops, expect_served in cases:
+        with index_trace() as tr:
+            actual = hot._plain_single_hop_polars(g_pl, ops)
+        assert actual is not None, name
+        seen = [dict(s) for s in tr if dict(s).get("seam") == "hop_open_endpoint"]
+        assert seen and seen[0]["served"] is expect_served, (name, seen)
+        ref = g_pd.gfql(ops, engine="pandas", index_policy="off")
+        assert _signature(actual) == _signature(ref), name
+
+
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
+def test_followup_empty_graph_and_empty_edge_match_parity():
+    empty_nodes_pd = pd.DataFrame({"id": pd.Series([], dtype="int64"), "label": pd.Series([], dtype="object")})
+    empty_edges_pd = pd.DataFrame({
+        "s": pd.Series([], dtype="int64"),
+        "d": pd.Series([], dtype="int64"),
+        "kind": pd.Series([], dtype="object"),
+    })
+    g_empty_pd = graphistry.nodes(empty_nodes_pd, "id").edges(empty_edges_pd, "s", "d")
+    g_empty_pl = graphistry.nodes(pl.from_pandas(empty_nodes_pd), "id").edges(pl.from_pandas(empty_edges_pd), "s", "d")
+
+    nonempty_nodes_pd = pd.DataFrame({"id": [0, 1, 2], "label": ["A", "A", "B"]})
+    nonempty_edges_pd = pd.DataFrame({"s": [0, 1], "d": [1, 2], "kind": ["K", "K"]})
+    g_ne_pd = graphistry.nodes(nonempty_nodes_pd, "id").edges(nonempty_edges_pd, "s", "d")
+    g_ne_pl = graphistry.nodes(pl.from_pandas(nonempty_nodes_pd), "id").edges(pl.from_pandas(nonempty_edges_pd), "s", "d")
+
+    ops = [n(), e_forward({"kind": "NO_MATCH"}), n()]
+    for name, g_pd, g_pl in (("empty_graph", g_empty_pd, g_empty_pl), ("empty_edge_match", g_ne_pd, g_ne_pl)):
+        with index_trace() as tr:
+            actual = hot._plain_single_hop_polars(g_pl, ops)
+        assert actual is not None, name
+        seen = [dict(s) for s in tr if dict(s).get("seam") == "hop_open_endpoint"]
+        assert seen and seen[0]["served"] is True, (name, seen)
+        ref = g_pd.gfql(ops, engine="pandas", index_policy="off")
+        assert _signature(actual) == _signature(ref), name

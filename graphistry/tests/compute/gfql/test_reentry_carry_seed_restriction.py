@@ -300,7 +300,8 @@ def test_projection_carry_survives_repeated_reentry(engine: str) -> None:
 def test_reentry_shapes_use_the_general_fallback_pipeline(query: str, engine: str) -> None:
     report = _graph(engine).gfql_explain(query, engine=engine)
     # hop_open_endpoint is the general traversal of an unseeded stage; it declines a seeded one
-    general_pipeline_seams = {"rows_bindings_skip_traversal", "hop_open_endpoint"}
+    # hop_single_pass is how the general traversal runs one narrow hop
+    general_pipeline_seams = {"rows_bindings_skip_traversal", "hop_open_endpoint", "hop_single_pass"}
     served = [step.get("seam") for step in report.get("steps", []) if step.get("served") is True]
     # the first MATCH stage is a plain seeded point-rows query and may be served by one scan;
     # every later stage carries the seed restriction and stays on the general pipeline

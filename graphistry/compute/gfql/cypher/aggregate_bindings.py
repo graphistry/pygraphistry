@@ -155,6 +155,25 @@ def per_path_aggregate_bindings_apply(
     return not _clause_mixes_group_and_aggregate_refs(query, alias_targets=alias_targets, params=params)
 
 
+def is_anonymous_endpoint_count(query: "CypherQuery", specs: Sequence["_AggregateSpec"]) -> bool:
+    """A required single hop binds one non-null relationship per match, so count(r) equals count(*)."""
+    if len(specs) != 1 or len(query.return_.items) != 1 or len(query.matches) != 1 or query.unwinds or query.reentry_matches:
+        return False
+    match = query.matches[0]
+    if match.optional or len(match.patterns) != 1 or len(match.pattern) != 3 or any(match.pattern_aliases):
+        return False
+    from graphistry.compute.gfql.cypher.ast import RelationshipPattern
+    from graphistry.compute.gfql.cypher.shortest_path_aliases import _is_variable_length_relationship_pattern
+
+    start, rel, end = match.pattern
+    spec = specs[0]
+    return (
+        start.variable is None and end.variable is None
+        and isinstance(rel, RelationshipPattern) and not _is_variable_length_relationship_pattern(rel)
+        and spec.func == "count" and not spec.distinct and spec.expr_text in (None, rel.variable)
+    )
+
+
 def _aliases_outside_aggregates(node: object, aliases: Set[str]) -> Tuple[bool, Set[str]]:
     """(has an aggregate call, MATCH aliases referenced outside every aggregate call)."""
     from graphistry.compute.gfql.cypher.lowering import _CYPHER_AGGREGATES
