@@ -1,4 +1,4 @@
-from typing import Union
+from typing import Dict, Set, Union
 import copy
 import logging
 import pandas as pd
@@ -438,6 +438,23 @@ def collapse_algo(
     return g
 
 
+def _cluster_ids(keys: Set[str], untouched: Set[str], unwrap: bool) -> Dict[str, str]:
+    """Reserve literal IDs and all ordinary labels before allocating collision fallbacks."""
+    labels = {key: unwrap_key(key) if unwrap else key for key in keys}
+    used = untouched.union(labels.values())
+    claimed = untouched.copy()
+    suffix = 1
+    for key in sorted(keys):
+        label = labels[key]
+        if label in claimed:
+            while f"__cluster_{suffix}" in used:
+                suffix += 1
+            labels[key] = f"__cluster_{suffix}"
+            suffix += 1
+        claimed.add(label)
+    return labels
+
+
 def normalize_graph(
     g: Plottable,
     self_edges: bool = False,
@@ -465,39 +482,25 @@ def normalize_graph(
     assert COLLAPSE_SRC is not None, "Collapse columns must be initialized"
     assert COLLAPSE_DST is not None, "Collapse columns must be initialized"
 
-    # we set src and COLLAPSE to FINAL so that we can run algo idempotently and in chain without having to know new node ids
-    # move the new node names from COLLAPSE COL to the FINAL COLS
-    ndf.loc[ndf[COLLAPSE_NODE] != DEFAULT_VAL, FINAL_NODE] = ndf.loc[
-        ndf[COLLAPSE_NODE] != DEFAULT_VAL, COLLAPSE_NODE
-    ]
-    # set the untouched nodes to FINAL
-    ndf.loc[ndf[COLLAPSE_NODE] == DEFAULT_VAL, FINAL_NODE] = ndf.loc[
-        ndf[COLLAPSE_NODE] == DEFAULT_VAL, node
-    ]
+    bindings = (
+        (ndf, node, COLLAPSE_NODE, FINAL_NODE),
+        (edf, src, COLLAPSE_SRC, FINAL_SRC),
+        (edf, dst, COLLAPSE_DST, FINAL_DST),
+    )
+    keys: Set[str] = set()
+    untouched: Set[str] = set()
+    for frame, original, cluster, _ in bindings:
+        literal = frame[cluster] == DEFAULT_VAL
+        untouched.update(frame.loc[literal, original].unique())
+        keys.update(frame.loc[~literal, cluster].unique())
+
+    ids = _cluster_ids(keys, untouched, unwrap)
+    for frame, original, cluster, final in bindings:
+        frame[final] = frame[original].where(frame[cluster] == DEFAULT_VAL, frame[cluster].map(ids))
+
     ndf = ndf.drop_duplicates()
-
-    # set the new data in FINAL edges
-    edf.loc[edf[COLLAPSE_SRC] != DEFAULT_VAL, FINAL_SRC] = edf.loc[
-        edf[COLLAPSE_SRC] != DEFAULT_VAL, COLLAPSE_SRC
-    ]
-    edf.loc[edf[COLLAPSE_DST] != DEFAULT_VAL, FINAL_DST] = edf.loc[
-        edf[COLLAPSE_DST] != DEFAULT_VAL, COLLAPSE_DST
-    ]
-    # set the old data in FINAL edges
-    edf.loc[edf[COLLAPSE_SRC] == DEFAULT_VAL, FINAL_SRC] = edf.loc[
-        edf[COLLAPSE_SRC] == DEFAULT_VAL, src
-    ]
-    edf.loc[edf[COLLAPSE_DST] == DEFAULT_VAL, FINAL_DST] = edf.loc[
-        edf[COLLAPSE_DST] == DEFAULT_VAL, dst
-    ]
-
     if not self_edges:
         edf = edf.drop_duplicates()
-
-    if unwrap:  # this is only to make things more readable.
-        ndf[FINAL_NODE] = ndf[FINAL_NODE].astype(str).apply(lambda x: unwrap_key(x))
-        edf[FINAL_SRC] = edf[FINAL_SRC].astype(str).apply(lambda x: unwrap_key(x))
-        edf[FINAL_DST] = edf[FINAL_DST].astype(str).apply(lambda x: unwrap_key(x))
 
     # set the dataframes according to FINAL nodes
     g._nodes = ndf
