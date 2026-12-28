@@ -9245,14 +9245,6 @@ def _compile_connected_optional_match(
             params=params,
             semantic_entity_kinds=semantic_entity_kinds,
         )
-        served_by_general_optional_null_fill = (
-            plan.whole_row_output_names
-            and len(query.matches) == 2
-            and _single_node_seed_alias(query.matches[0]) is not None
-        )
-        if served_by_general_optional_null_fill:
-            return None
-
         post_join_ops, result_projection = _projection._joined_rows_return(
             query, plan=plan, alias_targets=combined_alias_targets, params=params)
     if post_join_row_filter is not None:

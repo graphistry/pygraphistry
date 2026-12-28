@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Cypher whole nodes after `MATCH (a) OPTIONAL MATCH`** (#3077): `MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a, b` returned null (pandas) or text (Polars) for the nodes and could lose the nodes without a match, and `RETURN b` merged equal rows. It now returns one row per match, a null `b` where there is none, and the fields of each node (`a.id`, `b.id`).
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues
