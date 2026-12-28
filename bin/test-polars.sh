@@ -274,6 +274,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_shortest_path_backend_graph_context.py
     graphistry/tests/compute/gfql/test_polars_dtype_classifier_contracts.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_fused_polars.py
+    graphistry/tests/compute/gfql/cypher/test_seeded_two_hop_aggregate_fused_polars.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
@@ -399,6 +400,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_bridge_polars_graph.py
     graphistry/tests/plugins/test_polars_graph_bridge.py
     graphistry/tests/layout/test_polars_layouts.py
+    graphistry/tests/layout/modularity_weighted/test_modularity_weighted.py
     # These modules were added by WS1a and are otherwise collection-skipped when Polars
     # is absent from the core lane.
     graphistry/tests/compute/test_igraph_polars_amplification.py
