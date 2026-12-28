@@ -414,6 +414,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Tests
 
+- **Graph backend conformance checks** (#3122): one suite runs the same small graphs through GraphBLAS, NetworKit, SciPy, igraph, NetworkX and cuGraph and compares shortest path distances, connected components and PageRank with known answers, with explicit expected differences for parallel edges, isolated nodes and singleton graphs.
 - **CPU graph tests for the Polars GPU gate and HITS parity** (#2637, #2638): gate only the unavailable Polars GPU cases and use a fixture with a unique dominant HITS pair.
 - **CPU graph algorithm output checks** (#2633): add explicit tests for PageRank normalization, graph conversion, and result frame types across the supported CPU backends.
 
