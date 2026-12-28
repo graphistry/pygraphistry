@@ -2612,6 +2612,9 @@ def _gfql_otel_attrs(
     where: Optional[Sequence[WhereComparison]] = None,
     language: Optional[Literal["cypher", "gremlin"]] = None,
     params: Optional[CypherParams] = None,
+    validate: bool = False,
+    shortest_path_backend: ShortestPathBackend = "auto",
+    strict: StrictInput = None,
 ) -> Dict[str, Any]:
     if isinstance(query, dict):
         query_type = "chain" if "chain" in query else "dag"

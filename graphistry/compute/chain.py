@@ -1029,6 +1029,7 @@ def _chain_otel_attrs(
     policy=None,
     context=None,
     start_nodes: Optional[DataFrameT] = None,
+    strict: StrictInput = None,
 ) -> Dict[str, Any]:
     chain_len = len(ops.chain) if isinstance(ops, Chain) else len(ops)
     attrs: Dict[str, Any] = {"gfql.chain_len": chain_len}
