@@ -174,7 +174,7 @@ def _fast_path_graph(engine, inputs):
     return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
 
 
-@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.route_engaged("cypher-fast", "polars-single-node")
 @pytest.mark.parametrize("path,engine,inputs", FAST_PATH_CASES)
 def test_the_sweep_queries_engage_their_fast_path(path, engine, inputs):
     from graphistry.compute.gfql.index import index_trace
