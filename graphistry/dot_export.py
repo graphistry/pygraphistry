@@ -36,7 +36,7 @@ def _id_text(values: "SeriesT") -> "SeriesT":
     text = values.astype(str)
     if values.dtype.kind == "f":
         numbers = values.astype("float64")  # Arrow floats have no remainder operator
-        whole = (numbers.notna() & (numbers % 1 == 0) & (numbers.abs() < 2**63)).fillna(False)
+        whole = (numbers.notna() & (numbers % 1 == 0) & (numbers.abs() < float(2**63))).fillna(False)
         text = text.where(~whole, numbers.where(whole, 0.0).astype("int64").astype(str))
     return text.where(present, None)
 
