@@ -164,6 +164,7 @@ class LayoutsMixin(Plottable):
         return g2
 
 
+    @_on_pandas
     def rotate(self, degree: float = 0):
         """
             Rotates the layout by the given angle.

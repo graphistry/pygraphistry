@@ -255,3 +255,17 @@ def test_cypher_return_rows_do_not_implicitly_claim_matched_edges(query_engine: 
     assert rows._source is None and rows._destination is None
     with pytest.raises(ValueError, match="Missing source/destination bindings"):
         rows.circle_layout(bounding_box=(0, 0, 10, 10))
+
+
+def test_rotate_on_polars_returns_polars_and_matches_pandas() -> None:
+    nodes = pd.DataFrame({"id": ["a", "b"], "x": [1.0, 0.0], "y": [0.0, 1.0]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"]})
+
+    def rotated(n, e):
+        return graphistry.nodes(n, "id").edges(e, "s", "d").bind(point_x="x", point_y="y").rotate(90)._nodes
+
+    out = rotated(pl.from_pandas(nodes), pl.from_pandas(edges))
+
+    assert isinstance(out, pl.DataFrame)
+    pd.testing.assert_frame_equal(out.to_pandas(), rotated(nodes, edges))
+
