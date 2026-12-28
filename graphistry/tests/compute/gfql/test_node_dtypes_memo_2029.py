@@ -1083,7 +1083,7 @@ def test_lazy_seeded_two_hop_execution_declines_schema_and_frontiers(tmp_path):
 
 def test_try_execute_two_hop_admission_boundaries(tmp_path):
     from types import SimpleNamespace
-    import polars as pl
+    pl = pytest.importorskip("polars")
     from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
     from graphistry.compute.gfql.cypher.parser import parse_cypher
     from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
