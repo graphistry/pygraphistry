@@ -1705,7 +1705,10 @@ class TestVarlenAliasHopGate:
     backtracked into it — silently wrong rows, not an error.
     """
 
+    # Two edges join p0 and p1, so a walk can leave p0 on one and return on the other.
     BACKTRACK = pd.DataFrame({"s": ["p0", "p1", "p2", "p1"], "d": ["p1", "p2", "p4", "p0"]})
+    # One edge joins p0 and p1: the only way back to p0 reuses it.
+    PATH = pd.DataFrame({"s": ["p0", "p1", "p2"], "d": ["p1", "p2", "p4"]})
 
     def _pair(self, edf):
         g_pd = graphistry.edges(edf, "s", "d").materialize_nodes()
@@ -1717,13 +1720,22 @@ class TestVarlenAliasHopGate:
         g_pd, g_pl = self._pair(self.BACKTRACK)
         expected = sorted(g_pd.gfql(q, engine="pandas")._nodes["b.id"].tolist())
         actual = sorted(g_pl.gfql(q, engine="polars")._nodes["b.id"].to_list())
-        assert actual == expected == ["p1", "p2"]
+        assert actual == expected == ["p0", "p1", "p2"]
+
+    def test_undirected_varlen_distinct_returns_the_same_nodes(self):
+        q = "MATCH (a {id: 'p0'})-[*1..2]-(b) RETURN b"
+        g_pd, g_pl = self._pair(self.BACKTRACK)
+        for g, engine in ((g_pd, "pandas"), (g_pl, "polars")):
+            plain = set(g.gfql(q, engine=engine)._nodes["b.id"].to_list())
+            distinct = g.gfql(q.replace("RETURN b", "RETURN DISTINCT b"), engine=engine)
+            assert plain == set(distinct._nodes["b.id"].to_list())
 
     def test_backtracked_seed_loses_the_alias(self):
-        """The seed is reachable at distance 2, but its hop label is null, so it is NOT aliased."""
-        _, g_pl = self._pair(self.BACKTRACK)
-        out = g_pl.gfql("MATCH (a {id: 'p0'})-[*1..2]-(b) RETURN b", engine="polars")
-        assert "p0" not in out._nodes["b.id"].to_list()
+        """Returning to the seed would reuse the edge the walk left on, so it is NOT aliased."""
+        g_pd, g_pl = self._pair(self.PATH)
+        q = "MATCH (a {id: 'p0'})-[*1..2]-(b) RETURN b"
+        assert sorted(g_pd.gfql(q, engine="pandas")._nodes["b.id"].tolist()) == ["p1", "p2"]
+        assert sorted(g_pl.gfql(q, engine="polars")._nodes["b.id"].to_list()) == ["p1", "p2"]
 
     @pytest.mark.parametrize("pattern", ["-[*1..2]->", "<-[*1..2]-", "-[*1..2]-", "-[*1..3]-"])
     def test_varlen_alias_parity_across_directions(self, pattern):
@@ -1762,9 +1774,9 @@ class TestVarlenAliasHopGate:
                             "__gfql_chain_node_hop__": ["keep0", "keep1", "keep2", "keep4"]})
         g_pl = graphistry.nodes(pl.from_pandas(ndf), "id").edges(pl.from_pandas(edf), "s", "d")
         # Before the fix this raised polars ComputeError (compare str col vs int hop bound); the
-        # correct answer is the un-collided one, with the backtracked-to seed p0 excluded.
+        # correct answer is the un-collided one.
         got = g_pl.gfql("MATCH (a {id: 'p0'})-[*1..2]-(b) RETURN b", engine="polars")
-        assert sorted(got._nodes["b.id"].to_list()) == ["p1", "p2"]
+        assert sorted(got._nodes["b.id"].to_list()) == ["p0", "p1", "p2"]
 
     # --- #1748: forward/reverse min_hops>1 alias can't be hop-gated yet (label not ported), so
     # rather than silently return nodes OUTSIDE the [min_hop, max_hop] window, the chain DECLINES

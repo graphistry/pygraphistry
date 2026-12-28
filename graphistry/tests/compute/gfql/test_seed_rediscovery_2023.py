@@ -6,7 +6,7 @@ when the rule was introduced (#1918). Each case below pins BOTH sides of a bound
 seed that is kept and the seed that is dropped for the same reason.
 """
 import random
-from typing import Dict, Hashable, List, Set, Tuple
+from typing import Dict, Hashable, List, Optional, Set, Tuple
 
 import pandas as pd
 import pytest
@@ -86,17 +86,28 @@ def reference(src: List[Hashable], dst: List[Hashable], seed_ids: List[Hashable]
     return (keep | cycle_nodes) & seeds
 
 
-def run(engine: str, src, dst, seeds) -> Set[Hashable]:
+def walked_back_to(src: List[Hashable], dst: List[Hashable], seed_ids: List[Hashable], max_hops: int) -> Set[Hashable]:
+    """Seeds at the end of some walk of 1..max_hops edges that starts at a seed and reuses no edge."""
+    ends: Set[Hashable] = set()
+    walks: List[Tuple[Hashable, Tuple[int, ...]]] = [(seed, ()) for seed in set(seed_ids)]
+    for _ in range(max_hops):
+        walks = [(v if at == u else u, used + (eid,)) for at, used in walks
+                 for eid, (u, v) in enumerate(zip(src, dst)) if eid not in used and at in (u, v)]
+        ends.update(at for at, _ in walks)
+    return ends & set(seed_ids)
+
+
+def run(engine: str, src, dst, seeds, max_hops: Optional[int] = None) -> Set[Hashable]:
     edges = pd.DataFrame({"s": src, "d": dst})
     seed_df = pd.DataFrame({"id": seeds})
     if engine == "pandas":
-        out = pandas_rule(edges, "s", "d", seed_df, "id")
+        out = pandas_rule(edges, "s", "d", seed_df, "id", max_hops)
         return set(out["id"].tolist())
     if engine == "cudf":
-        out = pandas_rule(cudf.from_pandas(edges), "s", "d", cudf.from_pandas(seed_df), "id")
+        out = pandas_rule(cudf.from_pandas(edges), "s", "d", cudf.from_pandas(seed_df), "id", max_hops)
         assert out.__class__.__module__.startswith("cudf"), "the rule must stay on the GPU frame"
         return set(out.to_pandas()["id"].tolist())
-    out = polars_rule(pl.from_pandas(edges), "s", "d", pl.from_pandas(seed_df), "id")
+    out = polars_rule(pl.from_pandas(edges), "s", "d", pl.from_pandas(seed_df), "id", max_hops)
     assert isinstance(out, pl.DataFrame)
     return set(out["id"].to_list())
 
@@ -183,3 +194,45 @@ def test_random_multigraphs_equal_the_reference(engine, ids):
         if rng.random() < 0.2 and n_nodes < len(ids):
             seeds.append(ids[n_nodes])
         assert run(engine, src, dst, seeds) == reference(src, dst, seeds), (src, dst, seeds)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name,src,dst,seeds,shortest", [
+    ("other_seed", [0, 1, 2], [1, 2, 3], [0, 3], 3),
+    ("cycle", [0, 1, 2, 3], [1, 2, 3, 0], [0], 4),
+    ("cycle_through_another_seed", [0, 1, 2, 3, 4], [1, 2, 3, 4, 0], [0, 2], 2),
+    ("parallel_edges", [0, 1], [1, 0], [0], 2),
+    ("self_loop", [0, 0], [0, 1], [0], 1),
+])
+def test_bounded_walk_keeps_a_seed_from_its_shortest_way_back(engine, name, src, dst, seeds, shortest):
+    assert run(engine, src, dst, seeds, shortest) == set(seeds)
+    if shortest > 1:
+        assert run(engine, src, dst, seeds, shortest - 1) == set()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_self_loop_away_from_the_seed_is_no_way_back(engine):
+    assert run(engine, [0, 1], [1, 1], [0], 4) == set()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_bounded_walk_ignores_null_endpoints_and_empty_inputs(engine):
+    nullable = pd.Series([1, None, 2], dtype="Int64")
+    assert run(engine, pd.Series([0, 1, None], dtype="Int64"), nullable, [0, 2], 3) == set()
+    assert run(engine, [], [], [1], 3) == set()
+    assert run(engine, [1], [2], [], 3) == set()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("ids", [list(range(8)), [f"n{i}" for i in range(8)]], ids=["int", "str"])
+def test_bounded_random_multigraphs_equal_enumerated_walks(engine, ids):
+    rng = random.Random(3042)
+    for _ in range(400 if engine == "pandas" else 200):
+        n_nodes = rng.randint(1, len(ids))
+        n_edges = rng.randint(0, 9)
+        src = [ids[rng.randrange(n_nodes)] for _ in range(n_edges)]
+        dst = [ids[rng.randrange(n_nodes)] for _ in range(n_edges)]
+        seeds = rng.sample(ids[:n_nodes], rng.randint(1, max(1, n_nodes // 2)))
+        max_hops = rng.randint(2, 5)
+        expected = walked_back_to(src, dst, seeds, max_hops)
+        assert run(engine, src, dst, seeds, max_hops) == expected, (src, dst, seeds, max_hops)
