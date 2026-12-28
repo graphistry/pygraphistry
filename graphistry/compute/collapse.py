@@ -1,6 +1,7 @@
-from typing import Union
+from typing import List, Union
 import copy
 import logging
+import re
 import pandas as pd
 import numpy as np
 
@@ -20,6 +21,8 @@ FINAL_NODE = 'node_final'
 FINAL_SRC = 'src_final'
 FINAL_DST = 'dst_final'
 WRAP = "~"
+_WRAP_ESCAPED = re.escape(WRAP)
+_WRAPPED_TOKEN = re.compile(f"{_WRAP_ESCAPED}[^{_WRAP_ESCAPED}]+{_WRAP_ESCAPED}")
 DEFAULT_VAL = "None"
 VERBOSE = False
 
@@ -147,7 +150,7 @@ def get_cluster_store_keys(ndf: pd.DataFrame, node: Union[str, int], collapse_no
     :returns: DataFrame of bools of where `wrap_key(node)` exists in COLLAPSE column
     """
     node = wrap_key(node)
-    return ndf[collapse_node_col].astype(str).str.contains(node, na=False)
+    return ndf[collapse_node_col].astype(str).str.contains(node, regex=False, na=False)
 
 
 def in_cluster_store_keys(ndf: pd.DataFrame, node: Union[str, int], collapse_node_col: str) -> bool:
@@ -163,14 +166,21 @@ def in_cluster_store_keys(ndf: pd.DataFrame, node: Union[str, int], collapse_nod
 
 
 def reduce_key(key: Union[str, int]) -> str:
-    """Takes "1 1 2 1 2 3" -> "1 2 3
+    """Dedupes and sorts the `~id~` tokens of a key: "~2~ ~1~ ~2~" -> "~1~ ~2~"
+
+    Tokens are split on the `~id~` markers, not on whitespace, so an id with spaces stays whole:
+    "~New York~ ~New York~" -> "~New York~". A key with no such tokens, or with text outside them
+    (an id containing `~` is never wrapped), splits on whitespace: "1 1 2 1 2 3" -> "1 2 3".
 
     :param key: node name
 
     :returns: new node name with duplicates removed
     """
-    uniques = " ".join(np.unique(str(key).split()))
-    return uniques
+    text = str(key)
+    tokens: List[str] = _WRAPPED_TOKEN.findall(text)
+    if not tokens or _WRAPPED_TOKEN.sub("", text).strip():
+        tokens = text.split()
+    return " ".join(sorted(set(tokens)))
 
 
 def unwrap_key(name: Union[str, int]) -> str:
