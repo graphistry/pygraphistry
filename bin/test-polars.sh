@@ -179,6 +179,8 @@ POLARS_TEST_FILES=(
     # quoted map keys/MATCH aliases are engine-parametrized; pandas runs in core,
     # polars params only run in this lane
     graphistry/tests/compute/gfql/test_properties_comprehension_map_2339.py
+    # #3217 pandas min/max and categorical grouping parity with Polars
+    graphistry/tests/compute/gfql/cypher/test_issue_3217_pandas_categorical_minmax.py
     graphistry/tests/compute/gfql/cypher/test_backtick_identifiers.py
     graphistry/tests/compute/gfql/test_conformance_ledger.py
     graphistry/tests/compute/gfql/test_polars_nan_clean.py
