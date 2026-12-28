@@ -154,3 +154,139 @@ class TestSpannerMocked:
         assert isinstance(df, pd.DataFrame)
         assert len(df) == 1
         assert 'test_col' in df.columns
+
+
+from graphistry.plugins.spanner import SpannerMixin
+
+
+class TestSpannerDataFrames:
+    """Unit tests for Spanner node/edge DataFrame conversion."""
+
+    def test_get_edges_df_preserves_clashing_properties(self):
+        json_data = [{
+            "nodes": [],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": {
+                    "source": "wire",
+                    "destination": "savings",
+                    "identifier": "tx-9",
+                    "label": "priority",
+                    "amount": 5,
+                },
+            }],
+        }]
+
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert edges_df["source"].tolist() == ["n1"]
+        assert edges_df["destination"].tolist() == ["n2"]
+        assert edges_df["identifier"].tolist() == ["e1"]
+        assert edges_df["label"].tolist() == ["Transfers"]
+        assert edges_df["type"].tolist() == ["Transfers"]
+        assert edges_df["source_property"].tolist() == ["wire"]
+        assert edges_df["destination_property"].tolist() == ["savings"]
+        assert edges_df["identifier_property"].tolist() == ["tx-9"]
+        assert edges_df["label_property"].tolist() == ["priority"]
+        assert edges_df["amount"].tolist() == [5]
+
+    def test_get_nodes_df_preserves_clashing_properties_and_type_rename(self):
+        json_data = [{
+            "nodes": [
+                {
+                    "label": "Account",
+                    "identifier": "n1",
+                    "properties": {"identifier": "ACC-9", "label": "vip", "type": "checking"},
+                },
+                {
+                    "label": "Account",
+                    "identifier": "n2",
+                    "properties": {"identifier": "ACC-8", "label": "std", "type": "savings"},
+                },
+            ],
+            "edges": [],
+        }]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+
+        assert nodes_df["identifier"].tolist() == ["n1", "n2"]
+        assert nodes_df["label"].tolist() == ["Account", "Account"]
+        assert nodes_df["type"].tolist() == ["Account", "Account"]
+        assert nodes_df["type_"].tolist() == ["checking", "savings"]
+        assert nodes_df["identifier_property"].tolist() == ["ACC-9", "ACC-8"]
+        assert nodes_df["label_property"].tolist() == ["vip", "std"]
+
+    def test_clashing_property_avoids_existing_property_suffix(self):
+        json_data = [{
+            "nodes": [],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": {
+                    "source": "wire",
+                    "source_property": "existing",
+                },
+            }],
+        }]
+
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert edges_df["source"].tolist() == ["n1"]
+        assert edges_df["source_property"].tolist() == ["existing"]
+        assert edges_df["source_property_"].tolist() == ["wire"]
+
+    def test_unhashable_list_and_dict_properties_deduplicated(self):
+        node = {
+            "label": "Account",
+            "identifier": "n1",
+            "properties": {"tags": ["a", "b"], "meta": {"tier": 1}},
+        }
+        edge = {
+            "label": "Transfers",
+            "identifier": "e1",
+            "source": "n1",
+            "destination": "n2",
+            "properties": {"flags": ["fast"], "extra": {"k": "v"}},
+        }
+        json_data = [
+            {"nodes": [node, node], "edges": [edge, edge]},
+            {"nodes": [node], "edges": [edge]},
+        ]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert len(nodes_df) == 1
+        assert nodes_df["tags"].tolist() == [["a", "b"]]
+        assert nodes_df["meta"].tolist() == [{"tier": 1}]
+        assert len(edges_df) == 1
+        assert edges_df["flags"].tolist() == [["fast"]]
+        assert edges_df["extra"].tolist() == [{"k": "v"}]
+
+    def test_empty_and_none_properties(self):
+        empty_nodes = SpannerMixin.get_nodes_df([])
+        empty_edges = SpannerMixin.get_edges_df([])
+        assert empty_nodes.empty
+        assert empty_edges.empty
+
+        json_data = [{
+            "nodes": [{"label": "Account", "identifier": "n1", "properties": None}],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": None,
+            }],
+        }]
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+        edges_df = SpannerMixin.get_edges_df(json_data)
+        assert nodes_df["identifier"].tolist() == ["n1"]
+        assert edges_df["source"].tolist() == ["n1"]
+        assert edges_df["destination"].tolist() == ["n2"]
+

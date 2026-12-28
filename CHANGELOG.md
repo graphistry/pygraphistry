@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- `spanner_gql()` now preserves node and edge properties named `label`, `identifier`, `source`, or `destination` as `<name>_property` instead of overwriting the graph structure columns, and deduplicates rows containing list or dict properties without raising `TypeError`.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
