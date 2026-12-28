@@ -34,6 +34,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Maintainer replies now distinguish automated feedback, personal maintainer decisions and actions carried out by an AI agent.
 - The pull request template and contributing guides now invite a sentence on why you are contributing.
+- **GFQL Polars `na=True` in string predicates** (#3127): `n({'name': contains('A', na=True)})` ignored `na=True` on `engine='polars'` and left out rows with a missing `name`, which pandas returns. The same goes for `startswith`, `endswith`, `match` and `fullmatch`, also inside `all_of`.
 - **Reusing one cuGraph graph**: the `compute_cugraph` docstring shows how to build the graph once with `g.to_cugraph()` and pass it as `G=` to several calls, and says what that does not check.
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 

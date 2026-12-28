@@ -391,6 +391,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
+    graphistry/tests/compute/gfql/test_string_predicate_na.py
     graphistry/tests/compute/gfql/test_call_filter_predicates_json.py
     graphistry/tests/compute/gfql/cypher/test_whole_node_group_keeps_columns.py
     graphistry/tests/compute/gfql/cypher/test_optional_match_whole_node_columns_3064.py
