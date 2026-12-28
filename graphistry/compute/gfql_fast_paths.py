@@ -2454,7 +2454,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
     if edge_alias is not None and edge_alias in aliases:
         return None
     from graphistry.compute.gfql.index import get_index_policy
-    if edge_alias is not None and (policy or get_index_policy(base_graph) == "force"):
+    if policy or (edge_alias is not None and get_index_policy(base_graph) == "force"):
         return None  # the caller asked for policy hooks or the indexed traversal
     # Without this list the binding builder attaches every alias, and duplicate ids multiply at both ends.
     if edge_alias is not None and rows_call.params.get("attach_prop_aliases") is None:
@@ -3287,7 +3287,10 @@ def _execute_two_hop_count_fast_path(
     engine: Union[EngineAbstract, str],
     reentry_start_nodes: Optional[DataFrameT] = None,
     unique_seeds: Optional[Tuple[str, DataFrameT]] = None,
+    policy: Optional[PolicyDict] = None,
 ) -> Optional[Plottable]:
+    if policy:
+        return None  # the chain hooks fire only on the full path
     if reentry_start_nodes is not None and unique_seeds is None:
         # same seed-blindness as the grouped-aggregate path above
         return None
