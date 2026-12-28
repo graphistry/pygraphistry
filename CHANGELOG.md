@@ -11,6 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
+- **GFQL whole-node `WITH` grouping on pandas keeps text properties as text** (#3238): a string property that looks like a number, such as `"003"`, no longer comes back as the integer `3`. For example, `MATCH (a) WITH a, count(*) AS n RETURN a.k AS who` now returns `"003"`.
 
 ### Docs
 
