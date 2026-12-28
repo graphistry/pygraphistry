@@ -290,3 +290,32 @@ class TestSpannerDataFrames:
         assert edges_df["source"].tolist() == ["n1"]
         assert edges_df["destination"].tolist() == ["n2"]
 
+    def test_type_and_type_underscore_properties_avoid_duplicate_columns(self):
+        json_data = [{
+            "nodes": [{
+                "label": "Account",
+                "identifier": "n1",
+                "properties": {"type": "checking", "type_": "existing_node"},
+            }],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": {"type": "wire", "type_": "existing_edge"},
+            }],
+        }]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert nodes_df.columns.is_unique
+        assert nodes_df["type"].tolist() == ["Account"]
+        assert nodes_df["type_"].tolist() == ["existing_node"]
+        assert nodes_df["type__"].tolist() == ["checking"]
+
+        assert edges_df.columns.is_unique
+        assert edges_df["type"].tolist() == ["Transfers"]
+        assert edges_df["type_"].tolist() == ["existing_edge"]
+        assert edges_df["type__"].tolist() == ["wire"]
+

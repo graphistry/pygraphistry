@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- `spanner_gql()` now preserves node and edge properties named `label`, `identifier`, `source`, or `destination` as `<name>_property` instead of overwriting the graph structure columns, and deduplicates rows containing list or dict properties without raising `TypeError`.
+- `spanner_gql()` now preserves node and edge properties named `label`, `identifier`, `source`, or `destination` as `<name>_property` instead of overwriting the graph structure columns, avoids duplicate columns when both `type` and `type_` properties exist, and deduplicates rows containing list or dict properties without raising `TypeError`.
 
 ### Docs
 

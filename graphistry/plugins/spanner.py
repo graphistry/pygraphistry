@@ -3,6 +3,7 @@ import json, time
 from typing import Any, Dict, Hashable, List, Optional, TYPE_CHECKING, Union
 
 import pandas as pd
+from graphistry.bolt_util import _keep_clashing_properties
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 from graphistry.plugins_types.spanner_types import (
@@ -36,19 +37,6 @@ def _drop_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
             if key_df[col].dtype == object:
                 key_df[col] = key_df[col].map(_freeze_unhashable)
         return df.loc[~key_df.duplicated()]
-
-
-def _keep_clashing_properties(properties: pd.DataFrame, reserved: pd.Index) -> pd.DataFrame:
-    taken = set(properties.columns) | set(reserved)
-    renames: Dict[str, str] = {}
-    for col in properties.columns:
-        if col in reserved:
-            name = f"{col}_property"
-            while name in taken:
-                name = f"{name}_"
-            taken.add(name)
-            renames[col] = name
-    return properties.rename(columns=renames) if renames else properties
 
 
 def _build_elements_df(
@@ -272,10 +260,13 @@ class SpannerMixin(Plottable):
         :rtype: pd.DataFrame
         """
 
-        # rename 'type' to 'type_' if it exists
+        # rename 'type' to a free 'type_' name if it exists
         if "type" in df.columns:
-            df.rename(columns={"type": "type_"}, inplace=True)
-            logger.info("'type' column renamed to 'type_'")
+            renamed = "type_"
+            while renamed in df.columns:
+                renamed = f"{renamed}_"
+            df.rename(columns={"type": renamed}, inplace=True)
+            logger.info(f"'type' column renamed to '{renamed}'")
 
         # check if 'label' column exists before assigning it to 'type'
         if "label" in df.columns:
