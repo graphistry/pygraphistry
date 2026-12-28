@@ -179,6 +179,15 @@ reproduction details on the thread. Track substantive replies after closure.
 - Track acknowledged, validated and landed changes separately. Record a head,
   evidence, next owner and resume condition. After a maintainer push, verify
   the resulting SHA and restart affected checks before proposing a merge.
+- Settle a reviewer question yourself when a small run on the base and the
+  head answers it. Send it to the author only when it needs their intent or a
+  code change. Each returned question costs the author and their agent a round.
+- Before attributing a wrong result to the PR, run the same case on the base
+  and against an oracle that does not share the engine under test. A second
+  engine can carry the same defect.
+- An unanswered design question on an issue blocks the contributor. Answer it,
+  or name who will, in the same cycle it is read.
+- Under a merge grant, mark a draft ready yourself at merge time.
 
 ### Queue reports and interrupted CI
 
@@ -194,8 +203,9 @@ the required gate and the first failing dependency. For missing coverage
 artifacts, identify the producer. Before asking for another push, collect
 independent failures from the same head and give one reproducible request.
 If the author has already received a specific request, avoid repeating it.
-On a changed head, screen again before approving eligible non-draft
-pull_request runs. A draft or a different base needs separate triage.
+On a changed head, screen again before approving pull_request runs. A
+screened draft is eligible: start its CI without asking the author to mark it
+ready. A different base needs separate triage.
 
 ## Which decisions belong in the report
 

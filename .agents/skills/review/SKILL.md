@@ -344,6 +344,9 @@ python -m pytest -q [targeted_test]
   assertion in pygraphistry tests is a finding.
   A new route also updates the hosted replay matrix and runs `graphistry/tests/compute/gfql/routes/test_replay.py`;
   focused local replay does not check hosted matrix coverage.
+  A new or widened route also gets a `ROUTES` entry with its admission predicate in
+  `routes/test_route_harness.py` and registers its shape table through `routes/registry.py`.
+  Switch registration and engagement pins alone leave it outside the shared corpus.
 - **Perf claims and perf issues live in pyg-bench.** File perf follow-ups found in review in pyg-bench, not pygraphistry.
   This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
   A number in a PR body or CHANGELOG needs a pyg-bench measurement
