@@ -79,7 +79,9 @@ def test_edge_rows_use_bound_endpoints(engine, user_columns):
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_networkit_edge_call_uses_bound_endpoints(engine):
-    pytest.importorskip("networkit")
+    # In pytest, tests/plugins/networkit can be imported as "networkit" when the package is not installed.
+    if not hasattr(pytest.importorskip("networkit"), "Graph"):
+        pytest.skip("NetworKit runtime tests require the native Graph API")
     g = _edge_graph(engine, ["source", "destination"])
 
     out = g.gfql("CALL graphistry.networkit.spanning_edge_centrality()", engine=engine)._nodes
