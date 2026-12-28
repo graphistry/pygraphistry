@@ -18,7 +18,7 @@ from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from graphistry.compute.gfql.lazy.engine.polars.dtypes import endpoint_ids
 from graphistry.compute.gfql.lazy.engine.polars.hop_eager import ensure_nodes_polars
-from graphistry.compute.gfql.lazy.engine.polars.membership import id_set, is_in_ids
+from graphistry.compute.gfql.lazy.engine.polars.membership import id_set, is_in_ids, one_id_filter
 from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
 from .admission import polars_seeded_lane_admits
 
@@ -215,10 +215,10 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
             if not open_enabled:
                 edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
             elif _sample_is_crowded(edges.get_column(bound_col), bound_ids):
-                edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+                edges = edges.filter(one_id_filter(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
                 crowded = True
             else:
-                matched = edges.select(is_in_ids(pl.col(bound_col), bound_ids).alias("matched")).to_series()
+                matched = edges.select(one_id_filter(pl.col(bound_col), bound_ids).alias("matched")).to_series()
                 if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
                     edges = edges.filter(pl.lit(matched) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
                     crowded = True

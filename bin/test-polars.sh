@@ -91,6 +91,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_seed_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_singleton_endpoint_equality.py
     graphistry/tests/compute/gfql/test_engine_polars_singleton_endpoint_datasets.py
+    graphistry/tests/compute/gfql/test_engine_polars_one_hop_endpoint_equality.py
     graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
