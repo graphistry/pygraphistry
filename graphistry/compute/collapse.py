@@ -1,5 +1,4 @@
 from typing import Union
-import copy
 import logging
 import pandas as pd
 import numpy as np
@@ -533,9 +532,10 @@ def collapse_by(
     :returns graphistry instance with collapsed and normalized nodes.
     """
     from time import time
-    
-    
-    g = copy.deepcopy(self.bind())
+    from .gfql.index import drop_index
+
+    # Collapse rewrites both frames in place, but live client handles cannot be copied.
+    g = drop_index(self.nodes(self._nodes.copy()).edges(self._edges.copy()))
     g = check_default_columns_present_and_coerce_to_string(g)
 
     n_edges = len(g._edges)
