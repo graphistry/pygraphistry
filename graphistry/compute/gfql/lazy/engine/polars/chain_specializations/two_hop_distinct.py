@@ -70,7 +70,7 @@ def _forward_typed_hop(op: ASTObject) -> Optional[Tuple[str, PartitionValue]]:
     if op.prune_to_endpoints or op.include_zero_hop_seed or not op.edge_match or len(op.edge_match) != 1:
         return None
     column, value = next(iter(op.edge_match.items()))
-    if not isinstance(column, str) or not isinstance(value, (str, int)):
+    if not isinstance(column, str) or not isinstance(value, (str, int)) or isinstance(value, bool):
         return None
     return column, value
 
