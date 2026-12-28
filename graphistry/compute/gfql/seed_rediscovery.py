@@ -27,7 +27,7 @@ pyg-bench, not asserted here.
 """
 
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
-from graphistry.compute.dataframe_utils import concat_frames, df_cons
+from graphistry.compute.dataframe_utils import concat_frames, df_cons, without_categories
 from graphistry.compute.typing import DataFrameT
 
 LABEL = "__seed_label__"
@@ -106,8 +106,9 @@ def _union_roots(seeds: DataFrameT, id_col: str, pairs: DataFrameT) -> DataFrame
 
 def _cycle_node_ids(edges: DataFrameT, src: str, dst: str, id_col: str) -> DataFrameT:
     """Rule B: nodes on a self-loop or in the multigraph 2-core, as a one-column frame."""
-    loops = _ids(edges[edges[src] == edges[dst]], src, id_col)
-    alive = edges[edges[src] != edges[dst]][[src, dst]]
+    is_loop = without_categories(edges[src]) == without_categories(edges[dst])
+    loops = _ids(edges[is_loop], src, id_col)
+    alive = edges[~is_loop][[src, dst]]
     while len(alive) > 0:
         ends = concat_frames([_rename(alive, src, id_col), _rename(alive, dst, id_col)])
         assert ends is not None

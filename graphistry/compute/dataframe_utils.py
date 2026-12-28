@@ -1,5 +1,6 @@
 from typing import Any, Optional, Sequence, cast
 
+import numpy as np
 import pandas as pd
 
 try:  # Optional GPU dependency
@@ -54,6 +55,13 @@ def concat_frames(frames: Sequence[DataFrameT]) -> Optional[DataFrameT]:
 
         return cudf.concat(non_empty, ignore_index=True)
     return pd.concat(non_empty, ignore_index=True)
+
+
+def without_categories(series: SeriesT) -> SeriesT:
+    """A pandas categorical as its plain values, since pandas can't compare two with different categories."""
+    if isinstance(series, pd.Series) and isinstance(series.dtype, pd.CategoricalDtype):
+        return pd.Series(np.asarray(series), index=series.index, name=series.name)
+    return series
 
 
 def series_values(series: SeriesT) -> DomainT:

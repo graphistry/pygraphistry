@@ -3,6 +3,7 @@ import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.compute.dataframe_utils import without_categories
 from graphistry.compute.device_order import (
     attach_ordered_node_columns,
     device_ordered_output,
@@ -152,7 +153,7 @@ def _coerce_to_pandas(g: "Plottable") -> "Plottable":
 def _degree_agg(edges: Any, key_col: str, out_name: str, node_id: str) -> Any:
     """Groupby edges on key_col, return small (node_id, out_name) frame. Caller handles empty edges."""
     return (
-        edges[key_col].value_counts(sort=False)
+        without_categories(edges[key_col]).value_counts(sort=False)
         .reset_index(name=out_name)
         .rename(columns={key_col: node_id})
     )
@@ -519,7 +520,7 @@ class ComputeMixin(Plottable):
 
         g2 = g2.edges(g2._edges.drop_duplicates([g2._source, g2._destination]))
         if remove_self_loops:
-            non_self_loops = g2._edges[g2._source] != g2._edges[g2._destination]
+            non_self_loops = without_categories(g2._edges[g2._source]) != without_categories(g2._edges[g2._destination])
             g2 = g2.edges(g2._edges[non_self_loops])
 
         nodes_with_levels: List[Any] = []
@@ -641,7 +642,7 @@ class ComputeMixin(Plottable):
             import polars as pl
             return self.edges(edges.filter(
                 (pl.col(self._source) != pl.col(self._destination)).fill_null(True)))  # #1913 finding-4
-        return self.edges(edges[ edges[self._source] != edges[self._destination] ])
+        return self.edges(edges[without_categories(edges[self._source]) != without_categories(edges[self._destination])])
 
     def collapse(
         self,
