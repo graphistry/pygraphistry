@@ -2110,8 +2110,7 @@ def _single_hop_grouped_aggregate_fused_polars(
             if out_col in reserved_out_cols:
                 return None
             prop_dtype = node_frame.schema[prop]
-            # Categorical/Enum is a STRING column to cypher: cast it on the matched rows before grouping or
-            # aggregating, as the eager twin does (which also avoids the polars 1.35.2 grouped min/max panic).
+            # Categorical/Enum is a string to cypher: cast before grouping (polars 1.35.2 panics on grouped min/max).
             if is_stringlike(prop_dtype) and prop_dtype != pl.String:
                 cast_cols.append(out_col)
                 prop_dtype = pl.String
