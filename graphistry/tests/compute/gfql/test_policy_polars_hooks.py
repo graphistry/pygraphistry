@@ -29,6 +29,7 @@ SHAPES = [
     ("cypher-two-hop-count-seeded", "MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(*) AS c", {}),
     ("cypher-two-hop-distinct", "MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS c", {}),
     ("cypher-group", "MATCH (a)-[r]->(b) RETURN a.id AS a, count(*) AS c ORDER BY a", {}),
+    ("cypher-group-unnamed-edge", "MATCH (a)-[]->(b) RETURN b.p AS k, count(*) AS c ORDER BY k", {}),
     ("cypher-optional", "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
     ("cypher-union", "MATCH (a) RETURN a.id AS a UNION MATCH (b) RETURN b.id AS a", {}),
     ("cypher-unknown-column", "MATCH (a) RETURN a.id AS a ORDER BY nope", {}),
@@ -137,6 +138,59 @@ def test_a_two_hop_count_runs_the_chain_hooks_and_a_denial_stops_it(name, engine
     fired = [event[0] for event in _run(engine, query, {})[1]]
     assert "prechain" in fired and "postchain" in fired
     assert _run(engine, query, {}, deny=("prechain",))[0][:2] == ("prechain", "no prechain")
+
+
+# fast path -> (query that it answers without a policy, engines and inputs on which it does)
+FAST_PATHS = {
+    "single_node_grouped_aggregate": ("MATCH (a) RETURN a.kind AS k, count(*) AS c ORDER BY k", [("polars", "eager")]),
+    "single_hop_grouped_aggregate": (
+        "MATCH (a {kind: 'P'})-[{t: 'R'}]->(b) RETURN b.kind AS k, count(*) AS c ORDER BY k",
+        [("pandas", "eager"), ("polars", "eager")]),
+    "two_hop_count": ("MATCH (a)-[]->(b)-[]->(c) RETURN count(*) AS c", [("pandas", "eager"), ("polars", "eager")]),
+    "seeded_typed_hop": (
+        "MATCH (a {id: 1})-[{t: 'R'}]->(b) RETURN b.id AS x ORDER BY x", [("pandas", "eager"), ("polars", "eager")]),
+    "seeded_node_lookup": ("MATCH (a {id: 1}) RETURN a.kind AS k", [("pandas", "eager"), ("polars", "eager")]),
+    "seeded_lazy_two_hop": (
+        "MATCH (a)-[e1 {t: 'R'}]->(b)-[e2 {t: 'R'}]->(c) WHERE a.id IN [1, 2] RETURN DISTINCT c.id AS x ORDER BY x",
+        [("polars", "lazy")]),
+    "seeded_lazy_converging": (
+        "MATCH (a)-[e1 {t: 'R'}]->(x)<-[e2 {t: 'R'}]-(b) WHERE a.id IN [1, 2] RETURN DISTINCT x.id AS id ORDER BY id",
+        [("polars", "lazy")]),
+    "lazy_hop_rows": ("MATCH (a)-[e {t: 'R'}]->(b) RETURN a.id AS x ORDER BY x DESC LIMIT 4", [("polars", "lazy")]),
+    "seeded_three_hop": (
+        "MATCH (a)-[e1 {t: 'R'}]->(b)-[e2 {t: 'R'}]->(c)-[e3 {t: 'R'}]->(d) WHERE a.id IN [1] "
+        "RETURN DISTINCT d.id AS x ORDER BY x", [("polars", "eager"), ("polars", "lazy")]),
+}
+FAST_PATH_CASES = [(path, engine, inputs) for path, (_, served_on) in FAST_PATHS.items() for engine, inputs in served_on]
+
+
+def _fast_path_graph(engine, inputs):
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5], "kind": ["P", "P", "C", "C", "P"]})
+    edges = pd.DataFrame({"src": [1, 2, 3, 4, 1, 2], "dst": [2, 3, 4, 5, 3, 4], "t": ["R", "R", "R", "R", "S", "R"]})
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if inputs == "lazy":
+            nodes, edges = nodes.lazy(), edges.lazy()
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("path,engine,inputs", FAST_PATH_CASES)
+def test_the_sweep_queries_engage_their_fast_path(path, engine, inputs):
+    from graphistry.compute.gfql.index import index_trace
+
+    with index_trace() as steps:
+        _fast_path_graph(engine, inputs).gfql(FAST_PATHS[path][0], engine=engine)
+    assert any(step.get("seam") == path and step.get("served") for step in steps)
+
+
+@pytest.mark.parametrize("path,engine,inputs", FAST_PATH_CASES)
+def test_every_fast_path_runs_the_chain_hooks_and_a_denial_stops_it(path, engine, inputs):
+    query = FAST_PATHS[path][0]
+    fired = [event[0] for event in _run(engine, query, {}, graph=_fast_path_graph(engine, inputs))[1]]
+    assert "prechain" in fired and "postchain" in fired
+    denied = _run(engine, query, {}, deny=("prechain",), graph=_fast_path_graph(engine, inputs))[0]
+    assert denied[:2] == ("prechain", "no prechain")
 
 
 def _serialized(value):
