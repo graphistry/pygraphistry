@@ -4,6 +4,7 @@ from typing import IO, Dict, Iterable, List, Optional, Set, Tuple, Union
 import importlib
 import types
 import os
+import warnings
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
@@ -93,13 +94,14 @@ def _collect_attribute_defs(graph_elem: ET.Element, class_name: str) -> Dict[str
             default = default_elem.text.strip() if default_elem is not None and default_elem.text else None
             defs[attr_id] = (title, attr_type, default)
     return defs
-def _apply_attvalues(parent: ET.Element, attr_defs: Dict[str, AttrDef], row: Dict[str, ScalarValue]) -> None:
+def _apply_attvalues(parent: ET.Element, attr_defs: Dict[str, AttrDef], row: Dict[str, ScalarValue], repeated: Set[str]) -> None:
     for _attr_id, (title, attr_type, default) in attr_defs.items():
         if default is not None and title not in row:
             row[title] = _coerce_value(default, attr_type)
     attvalues_elem = parent.find("{*}attvalues")
     if attvalues_elem is None:
         return
+    seen: Set[str] = set()
     for attvalue in attvalues_elem.findall("{*}attvalue"):
         attr_id = attvalue.attrib.get("for")
         if attr_id is None:
@@ -107,11 +109,16 @@ def _apply_attvalues(parent: ET.Element, attr_defs: Dict[str, AttrDef], row: Dic
         raw_value = attvalue.attrib.get("value")
         attr_def = attr_defs.get(attr_id)
         if attr_def is None:
-            row[f"attr_{attr_id}"] = raw_value
+            title = f"attr_{attr_id}"
+            row[title] = raw_value
         else:
             title, attr_type, _default = attr_def
             row[title] = _coerce_value(raw_value, attr_type)
-def _parse_viz(parent: ET.Element, row: Dict[str, ScalarValue], element_kind: str) -> None:
+        if attr_id in seen:
+            repeated.add(title)
+        seen.add(attr_id)
+def _parse_viz(parent: ET.Element, row: Dict[str, ScalarValue], element_kind: str, repeated: Set[str]) -> None:
+    seen: Set[str] = set()
     for child in parent:
         tag = child.tag
         if not tag.startswith("{"):
@@ -119,6 +126,9 @@ def _parse_viz(parent: ET.Element, row: Dict[str, ScalarValue], element_kind: st
         ns, local = tag[1:].split("}", 1)
         if ns not in VIZ_NAMESPACES:
             continue
+        if local in seen:
+            repeated.add(f"viz:{local}")
+        seen.add(local)
         attrib = child.attrib
         if local == "color":
             hex_val = attrib.get("hex") or _rgb_to_hex(attrib.get("r"), attrib.get("g"), attrib.get("b"))
@@ -151,6 +161,14 @@ def _parse_viz(parent: ET.Element, row: Dict[str, ScalarValue], element_kind: st
                     icon_value = uri
             if icon_value is not None:
                 row["viz_shape_icon"] = icon_value
+def _warn_repeated_values(node_names: Set[str], edge_names: Set[str]) -> None:
+    found = [f"{kind} {', '.join(sorted(names))}" for kind, names in (("node", node_names), ("edge", edge_names)) if names]
+    if found:
+        warnings.warn(
+            "GEXF import does not support time-varying values. Only the last value in the file was kept for: " + "; ".join(found),
+            UserWarning,
+            stacklevel=4,
+        )
 def _normalize_viz_fields(value: Optional[Iterable[str]], allowed: Set[str], label: str) -> Set[str]:
     if value is None:
         return set(allowed)
@@ -240,6 +258,7 @@ def gexf_to_dfs(
     if nodes_elem is None:
         raise ValueError("Invalid GEXF: missing <nodes> element")
     node_rows: List[Dict[str, ScalarValue]] = []
+    repeated_node_values: Set[str] = set()
     for node in nodes_elem.findall("{*}node"):
         node_id = node.attrib.get("id")
         if node_id is None:
@@ -248,8 +267,8 @@ def gexf_to_dfs(
         label = node.attrib.get("label")
         if label is not None:
             row["label"] = label
-        _apply_attvalues(node, node_attr_defs, row)
-        _parse_viz(node, row, "node")
+        _apply_attvalues(node, node_attr_defs, row, repeated_node_values)
+        _parse_viz(node, row, "node", repeated_node_values)
         node_rows.append(row)
     nodes_df = pd.DataFrame(node_rows)
     if nodes_df.empty:
@@ -259,6 +278,7 @@ def gexf_to_dfs(
     node_ids = set(nodes_df[node_col].astype(str))
     edges_elem = graph_elem.find("{*}edges")
     edge_rows: List[Dict[str, ScalarValue]] = []
+    repeated_edge_values: Set[str] = set()
     if edges_elem is not None:
         for edge in edges_elem.findall("{*}edge"):
             src = edge.attrib.get("source")
@@ -275,8 +295,8 @@ def gexf_to_dfs(
             weight = edge.attrib.get("weight")
             if weight is not None:
                 row["weight"] = _coerce_value(weight, "float")
-            _apply_attvalues(edge, edge_attr_defs, row)
-            _parse_viz(edge, row, "edge")
+            _apply_attvalues(edge, edge_attr_defs, row, repeated_edge_values)
+            _parse_viz(edge, row, "edge", repeated_edge_values)
             edge_rows.append(row)
 
     edges_df = pd.DataFrame(columns=[source_output_col, destination_output_col]) if edges_elem is None else pd.DataFrame(edge_rows)
@@ -288,6 +308,7 @@ def gexf_to_dfs(
             missing_list = ", ".join(sorted(list(missing))[:5])
             raise ValueError(f"Invalid GEXF: edges reference missing node ids ({missing_list})")
 
+    _warn_repeated_values(repeated_node_values, repeated_edge_values)
     return edges_df, nodes_df, meta
 def from_gexf(
     self: Plottable,
