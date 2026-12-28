@@ -26,6 +26,32 @@ Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before
 3. **Reproduce claims before reporting.** Do not report unverified worker/subagent claims
    as passing gates.
 
+## Recover the previous decision before drafting
+
+1. Start at the active private plan's resume section. Follow its report index
+   to the latest version for this PR and the exact version the owner answered,
+   including decisions made in chat. Search the handoff, decision log, holds
+   and review records by PR number and full head SHA. Check both
+   `reviews/<number>/` and `reviews/pr-<number>/` for earlier findings, test
+   evidence and review budgets. Missing records leave authority and remaining
+   budget unknown.
+2. Save a new private report with a UTC timestamp, predecessor, full head and
+   base SHAs and evidence links. Compare versions even on an unchanged head.
+   Check comment and review IDs **and edits**, linked issues, CI, mergeability,
+   release holds, test coverage and performance results. Carry unresolved
+   concerns across rebases until evidence on the relevant revision clears them.
+3. Apply later instructions in order. Reconcile each grant with verified
+   receipts for replies, retargets, branch edits, overrides, merges and issue
+   closures separately. Record any narrower scope, conditions and consumed
+   permissions. Stop the affected action if records conflict.
+
+For new decisions, lead with a prioritized table of **Type this**, **Recommend**
+and **Why**. Give each independent action a distinct reply. Follow with the
+complete per-PR sections in chat, including what changed, remaining authority
+and exact proposed public text. Record the answer against the version it
+addressed before acting. Keep prior versions intact and advance the private
+index only after checking the report against its evidence.
+
 ## Which decisions belong in the report
 
 Apply this filter at every queue size, including a single PR. Check current owner
