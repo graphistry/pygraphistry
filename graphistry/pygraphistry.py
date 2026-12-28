@@ -2540,16 +2540,17 @@ class GraphistryClient(AuthManagerProtocol):
 
     def _viz_url(self, info: DatasetInfo, url_params: URLParamsDict) -> str:
         splash_time = int(calendar.timegm(time.gmtime())) + 15
-        extra = "&".join([k + "=" + str(v) for k, v in list(url_params.items())])
+        # Merge so a caller's splashAfter replaces the default instead of repeating the key
+        params = {"splashAfter": splash_time, **url_params}
+        extra = "&".join([k + "=" + str(v) for k, v in params.items()])
         cph = self.client_protocol_hostname()
-        pattern = "%s/graph/graph.html?dataset=%s&type=%s&viztoken=%s&usertag=%s&splashAfter=%s&%s"
+        pattern = "%s/graph/graph.html?dataset=%s&type=%s&viztoken=%s&usertag=%s&%s"
         return pattern % (
             cph,
             info["name"],
             info["type"],
             info["viztoken"],
             self.session._tag,
-            splash_time,
             extra,
         )
 
