@@ -150,10 +150,19 @@ def test_distinct_plan_allows_edge_reuse_across_relationship_scopes():
     graph = _simple_graph({"id": ["a", "b"]}, {"src": ["b"], "dst": ["a"]})
     query = 'MATCH (a {id: "a"})<-[]-(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached'
     ops = _compiled_ops(query)
-    ops[3].relationship_scope = 1
+    ops[0].params["binding_ops"][3]["relationship_scope"] = 1
     out = _seeded_two_hop_distinct_count_polars(
         graph, Chain(ops, validate=False), requested_engine=Engine.POLARS)
     assert out is not None and out._nodes.to_dicts() == [{"reached": 1}]
+    sep_query = 'MATCH (a {id: "a"})<-[]-(b) MATCH (b)-[]->(c) RETURN count(DISTINCT c.id) AS reached'
+    sep_ops = _compiled_ops(sep_query)
+    sep_out = _seeded_two_hop_distinct_count_polars(
+        graph, Chain(sep_ops, validate=False), requested_engine=Engine.POLARS)
+    assert sep_out is not None and sep_out._nodes.to_dicts() == [{"reached": 1}]
+    where_query = 'MATCH (a)-[]->(b)-[]->(c) WHERE a.id = "a" RETURN count(DISTINCT c.id) AS reached'
+    where_out = _seeded_two_hop_distinct_count_polars(
+        _graph("polars"), Chain(_compiled_ops(where_query), validate=False), requested_engine=Engine.POLARS)
+    assert where_out is not None and where_out._nodes.to_dicts() == [{"reached": 5}]
 
 
 @pytest.mark.parametrize("nan_target,expected", [(True, 0), (False, 1)])
@@ -395,61 +404,89 @@ def _mixed_endpoint_graph():
 
 
 DISTINCT_SHAPE_DECLINES = [
+    ("non_call_op", lambda ops: ops.__setitem__(0, ASTNode(name="b"))),
+    ("wrong_rows_function", lambda ops: setattr(ops[0], "function", "filter")),
+    ("non_nodes_table", lambda ops: ops[0].params.update(table="edges")),
+    ("malformed_binding_ops", lambda ops: ops[0].params.update(binding_ops=[])),
+    ("bad_binding_op_type", lambda ops: ops[0].params["binding_ops"].__setitem__(
+        0, deepcopy(ops[0].params["binding_ops"][1]))),
+    ("multi_hop_edge", lambda ops: _add_column(ops, 1, "hops", 2)),
+    ("undirected_edge", lambda ops: _add_column(ops, 1, "direction", "undirected")),
+    ("duplicate_alias", lambda ops: _add_column(ops, 0, "name", "b")),
+    ("label_only_seed", lambda ops: _add_column(ops, 0, "filter_dict", {"label__x": "Person"})),
+    ("select_items_wrong_len", lambda ops: ops[1].params.update(items=[("__cypher_group__", 1)])),
+    ("malformed_select_item", lambda ops: ops[1].params.update(
+        items=[("__cypher_group__", 1), ("__cypher_agg__",)])),
+    ("unknown_select_item", lambda ops: ops[1].params.update(
+        items=[("__cypher_group__", 1), ("other", "c.id")])),
+    ("agg_ref_without_property", lambda ops: ops[1].params.update(
+        items=[("__cypher_group__", 1), ("__cypher_agg__", "c")])),
+    ("agg_ref_wrong_alias", lambda ops: ops[1].params.update(
+        items=[("__cypher_group__", 1), ("__cypher_agg__", "zz.id")])),
+    ("wrong_group_keys", lambda ops: ops[2].params.update(keys=["other"])),
+    ("missing_aggregations", lambda ops: ops[2].params.update(aggregations=[])),
+    ("malformed_aggregation", lambda ops: ops[2].params.update(
+        aggregations=[("reached", "count_distinct")])),
+    ("non_distinct_aggregation", lambda ops: ops[2].params.update(
+        aggregations=[("reached", "count", "__cypher_agg__")])),
+    ("final_items_wrong_len", lambda ops: ops[3].params.update(items=[])),
+    ("final_projection_mismatch", lambda ops: ops[3].params.update(items=[("reached", "other")])),
+    ("rows_alias_prefilters", lambda ops: ops[0].params.update(alias_prefilters={"a": []})),
+    ("rows_attach_prop_columns", lambda ops: ops[0].params.update(attach_prop_columns={"c": ["kind"]})),
+    ("rows_attach_prop_aliases_mismatch", lambda ops: ops[0].params.update(attach_prop_aliases=["b"])),
+    ("rows_attach_prop_aliases_empty", lambda ops: ops[0].params.update(attach_prop_aliases=[])),
+    ("rows_attach_prop_aliases_none", lambda ops: ops[0].params.update(attach_prop_aliases=None)),
+    ("rows_attach_prop_aliases_bad_type", lambda ops: ops[0].params.update(attach_prop_aliases="c")),
+    ("rows_extra_param", lambda ops: ops[0].params.update(alias_endpoints={"a": "src"})),
+    ("empty_node_alias", lambda ops: _add_column(ops, 0, "name", "")),
+    ("non_string_node_alias", lambda ops: _add_column(ops, 0, "name", 1)),
+    ("wrong_group_function", lambda ops: setattr(ops[2], "function", "filter")),
+    ("wrong_final_function", lambda ops: setattr(ops[3], "function", "with_")),
+    ("agg_expr_alias_mismatch", lambda ops: ops[2].params.update(
+        aggregations=[("reached", "count_distinct", "other")])),
+    ("empty_agg_alias", lambda ops: ops[2].params.update(
+        aggregations=[("", "count_distinct", "__cypher_agg__")])),
+    ("select_extra_param", lambda ops: ops[1].params.update(extend=True)),
+    ("group_extra_param", lambda ops: ops[2].params.update(key_prefixes={})),
+    ("final_extra_param", lambda ops: ops[3].params.update(extend=True)),
+    ("seed_node_query", lambda ops: _add_column(ops, 0, "query", "id == 'a'")),
+    ("middle_node_query", lambda ops: _add_column(ops, 2, "query", "id != 'z'")),
+    ("edge_source_match", lambda ops: _add_column(ops, 1, "source_node_match", {"kind": "Company"})),
+    ("edge_destination_match", lambda ops: _add_column(ops, 3, "destination_node_match", {"kind": "Company"})),
+    ("edge_source_query", lambda ops: _add_column(ops, 1, "source_node_query", "id != 'z'")),
+    ("edge_destination_query", lambda ops: _add_column(ops, 3, "destination_node_query", "id != 'z'")),
+    ("edge_query", lambda ops: _add_column(ops, 1, "edge_query", "active == true")),
+    ("edge_zero_hop_seed", lambda ops: _add_column(ops, 1, "include_zero_hop_seed", True)),
+    ("repeated_edge_alias", lambda ops: (
+        _add_column(ops, 1, "name", "r"), _add_column(ops, 3, "name", "r"))),
+]
+
+
+DISTINCT_NINE_OP_DECLINES = [
     ("non_call_op", lambda ops: ops.__setitem__(5, ASTNode(name="b"))),
     ("wrong_rows_function", lambda ops: setattr(ops[5], "function", "filter")),
     ("non_nodes_table", lambda ops: ops[5].params.update(table="edges")),
-    ("multi_hop_edge", lambda ops: setattr(ops[1], "hops", 2)),
-    ("undirected_edge", lambda ops: setattr(ops[1], "direction", "undirected")),
-    ("duplicate_alias", lambda ops: setattr(ops[0], "_name", "b")),
     ("rows_source_mismatch", lambda ops: ops[5].params.update(source="b")),
-    ("label_only_seed", lambda ops: setattr(ops[0], "filter_dict", {"label__x": "Person"})),
+    ("rows_extra_param", lambda ops: ops[5].params.update(binding_ops=[])),
+    ("non_node_end_op", lambda ops: ops.__setitem__(4, ASTCall("rows", {}))),
+    ("duplicate_alias", lambda ops: setattr(ops[0], "_name", "b")),
     ("non_dict_mid_filter", lambda ops: setattr(ops[2], "filter_dict", "bad")),
     ("non_dict_edge_match", lambda ops: setattr(ops[1], "edge_match", "bad")),
-    ("select_items_wrong_len", lambda ops: ops[6].params.update(items=[("__cypher_group__", 1)])),
-    ("malformed_select_item", lambda ops: ops[6].params.update(
-        items=[("__cypher_group__", 1), ("__cypher_agg__",)])),
-    ("unknown_select_item", lambda ops: ops[6].params.update(
-        items=[("__cypher_group__", 1), ("other", "c.id")])),
-    ("agg_ref_without_property", lambda ops: ops[6].params.update(
-        items=[("__cypher_group__", 1), ("__cypher_agg__", "c")])),
-    ("agg_ref_wrong_alias", lambda ops: ops[6].params.update(
-        items=[("__cypher_group__", 1), ("__cypher_agg__", "zz.id")])),
-    ("wrong_group_keys", lambda ops: ops[7].params.update(keys=["other"])),
-    ("missing_aggregations", lambda ops: ops[7].params.update(aggregations=[])),
-    ("malformed_aggregation", lambda ops: ops[7].params.update(
-        aggregations=[("reached", "count_distinct")])),
-    ("non_distinct_aggregation", lambda ops: ops[7].params.update(
-        aggregations=[("reached", "count", "__cypher_agg__")])),
-    ("final_items_wrong_len", lambda ops: ops[8].params.update(items=[])),
-    ("final_projection_mismatch", lambda ops: ops[8].params.update(items=[("reached", "other")])),
-    ("rows_alias_prefilters", lambda ops: ops[5].params.update(alias_prefilters={"a": []})),
-    ("rows_attach_prop_columns", lambda ops: ops[5].params.update(attach_prop_columns={"c": ["kind"]})),
-    ("rows_attach_prop_aliases", lambda ops: ops[5].params.update(attach_prop_aliases=["c"])),
-    ("rows_extra_param", lambda ops: ops[5].params.update(binding_ops=[])),
-    ("empty_node_alias", lambda ops: setattr(ops[0], "_name", "")),
-    ("non_string_node_alias", lambda ops: setattr(ops[0], "_name", 1)),
-    ("non_node_end_op", lambda ops: ops.__setitem__(4, ASTCall("rows", {}))),
-    ("wrong_group_function", lambda ops: setattr(ops[7], "function", "filter")),
-    ("wrong_final_function", lambda ops: setattr(ops[8], "function", "with_")),
-    ("agg_expr_alias_mismatch", lambda ops: ops[7].params.update(
-        aggregations=[("reached", "count_distinct", "other")])),
-    ("empty_agg_alias", lambda ops: ops[7].params.update(
-        aggregations=[("", "count_distinct", "__cypher_agg__")])),
-    ("select_extra_param", lambda ops: ops[6].params.update(extend=True)),
-    ("group_extra_param", lambda ops: ops[7].params.update(key_prefixes={})),
-    ("final_extra_param", lambda ops: ops[8].params.update(extend=True)),
-    ("seed_node_query", lambda ops: setattr(ops[0], "query", "id == 'a'")),
-    ("middle_node_query", lambda ops: setattr(ops[2], "query", "id != 'z'")),
-    ("edge_source_match", lambda ops: setattr(ops[1], "source_node_match", {"kind": "Company"})),
-    ("edge_destination_match", lambda ops: setattr(ops[3], "destination_node_match", {"kind": "Company"})),
-    ("edge_source_query", lambda ops: setattr(ops[1], "source_node_query", "id != 'z'")),
-    ("edge_destination_query", lambda ops: setattr(ops[3], "destination_node_query", "id != 'z'")),
-    ("edge_query", lambda ops: setattr(ops[1], "edge_query", "active == true")),
     ("edge_prune_endpoints", lambda ops: setattr(ops[1], "prune_to_endpoints", True)),
-    ("edge_zero_hop_seed", lambda ops: setattr(ops[1], "include_zero_hop_seed", True)),
-    ("repeated_edge_alias", lambda ops: (
-        setattr(ops[1], "_name", "r"), setattr(ops[3], "_name", "r"))),
 ]
+
+
+@pytest.mark.parametrize(
+    "mutate", [mutate for _, mutate in DISTINCT_NINE_OP_DECLINES],
+    ids=[name for name, _ in DISTINCT_NINE_OP_DECLINES])
+def test_distinct_nine_op_plan_declines_on_lowered_shape_mismatch(mutate):
+    graph = _graph("polars")
+    sep_query = 'MATCH (a {id: "a"})-[]->(b) MATCH (b)-[]->(c) RETURN count(DISTINCT c.id) AS reached'
+    ops = _compiled_ops(sep_query)
+    mutate(ops)
+    chain = Chain(ops, validate=False)
+    assert _seeded_two_hop_distinct_count_polars(
+        graph, chain, requested_engine=Engine.POLARS) is None
 
 
 @pytest.mark.parametrize(

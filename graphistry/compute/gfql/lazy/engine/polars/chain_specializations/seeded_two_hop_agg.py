@@ -307,34 +307,89 @@ def _parse_distinct_final(final_op: ASTCall, out_alias: str) -> bool:
     )
 
 
+def _parse_binding_ops_five(
+    rows_op: ASTCall,
+) -> Optional[Tuple[ASTNode, ASTEdge, ASTNode, ASTEdge, ASTNode]]:
+    binding_ops = rows_op.params.get("binding_ops")
+    if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+        return None
+    from graphistry.compute.ast import from_json as ast_from_json
+
+    parsed = [ast_from_json(op_json, validate=False) for op_json in binding_ops]
+    n0, e1, n1, e2, n2 = parsed
+    if not (
+        isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n1, ASTNode)
+        and isinstance(e2, ASTEdge) and isinstance(n2, ASTNode)
+    ):
+        return None
+    return (n0, e1, n1, e2, n2)
+
+
 def _parse_distinct_shape(chain: Chain) -> Optional[_DistinctShape]:
     ops = list(chain.chain)
-    if chain.where or len(ops) != 9:
+    if chain.where or len(ops) not in (4, 9):
         return None
-    n0_op, e1_op, n1_op, e2_op, n2_op, rows_op, select_op, group_op, final_op = ops
-    if not (
-        isinstance(n0_op, ASTNode) and isinstance(e1_op, ASTEdge) and isinstance(n1_op, ASTNode)
-        and isinstance(e2_op, ASTEdge) and isinstance(n2_op, ASTNode)
-        and isinstance(rows_op, ASTCall) and isinstance(select_op, ASTCall)
-        and isinstance(group_op, ASTCall) and isinstance(final_op, ASTCall)
-    ):
-        return None
-    if not (
-        rows_op.function == "rows" and select_op.function in ("with_", "select")
-        and group_op.function == "group_by" and final_op.function == "select"
-    ):
-        return None
-    rows_params = rows_op.params
-    if not isinstance(rows_params, dict) or not set(rows_params) <= {"table", "source"}:
-        return None
-    if rows_params.get("table", "nodes") != "nodes":
-        return None
-    names = _validate_pattern(n0_op, e1_op, n1_op, e2_op, n2_op)
-    if names is None:
-        return None
-    _, _, n2_name = names
-    if rows_params.get("source") != n2_name:
-        return None
+    if len(ops) == 4:
+        rows_op, select_op, group_op, final_op = ops
+        if not (
+            isinstance(rows_op, ASTCall) and isinstance(select_op, ASTCall)
+            and isinstance(group_op, ASTCall) and isinstance(final_op, ASTCall)
+        ):
+            return None
+        if not (
+            rows_op.function == "rows" and select_op.function in ("with_", "select")
+            and group_op.function == "group_by" and final_op.function == "select"
+        ):
+            return None
+        rows_params = rows_op.params
+        if (
+            not isinstance(rows_params, dict)
+            or not set(rows_params) <= {"table", "binding_ops", "attach_prop_aliases", "attach_prop_columns"}
+            or rows_params.get("table", "nodes") != "nodes"
+        ):
+            return None
+        parsed = _parse_binding_ops_five(rows_op)
+        if parsed is None:
+            return None
+        n0_op, e1_op, n1_op, e2_op, n2_op = parsed
+        names = _validate_pattern(n0_op, e1_op, n1_op, e2_op, n2_op)
+        if names is None:
+            return None
+        _, _, n2_name = names
+        if "attach_prop_aliases" in rows_params:
+            raw_apa = rows_params["attach_prop_aliases"]
+            if not isinstance(raw_apa, (list, tuple)) or not raw_apa or any(a != n2_name for a in raw_apa):
+                return None
+        if "attach_prop_columns" in rows_params and not _attached_columns_covered(
+            rows_params["attach_prop_columns"], (e1_op, e2_op),
+        ):
+            return None
+    else:
+        raw_n0, raw_e1, raw_n1, raw_e2, raw_n2, rows_op, select_op, group_op, final_op = ops
+        if not (
+            isinstance(raw_n0, ASTNode) and isinstance(raw_e1, ASTEdge) and isinstance(raw_n1, ASTNode)
+            and isinstance(raw_e2, ASTEdge) and isinstance(raw_n2, ASTNode)
+            and isinstance(rows_op, ASTCall) and isinstance(select_op, ASTCall)
+            and isinstance(group_op, ASTCall) and isinstance(final_op, ASTCall)
+        ):
+            return None
+        n0_op, e1_op, n1_op, e2_op, n2_op = raw_n0, raw_e1, raw_n1, raw_e2, raw_n2
+        if not (
+            rows_op.function == "rows" and select_op.function in ("with_", "select")
+            and group_op.function == "group_by" and final_op.function == "select"
+        ):
+            return None
+        rows_params = rows_op.params
+        if not isinstance(rows_params, dict) or not set(rows_params) <= {"table", "source"}:
+            return None
+        if rows_params.get("table", "nodes") != "nodes":
+            return None
+        names = _validate_pattern(n0_op, e1_op, n1_op, e2_op, n2_op)
+        if names is None:
+            return None
+        _, _, n2_name = names
+        if rows_params.get("source") != n2_name:
+            return None
     stat_prop = _parse_distinct_projection(select_op, n2_name)
     if stat_prop is None:
         return None
@@ -438,19 +493,7 @@ def _parse_grouped_rows(
         return None
     if rows_params.get("table", "nodes") != "nodes":
         return None
-    binding_ops = rows_params.get("binding_ops")
-    if not isinstance(binding_ops, list) or len(binding_ops) != 5:
-        return None
-    from graphistry.compute.ast import from_json as ast_from_json
-
-    parsed = [ast_from_json(op_json, validate=False) for op_json in binding_ops]
-    n0, e1, n1, e2, n2 = parsed
-    if not (
-        isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n1, ASTNode)
-        and isinstance(e2, ASTEdge) and isinstance(n2, ASTNode)
-    ):
-        return None
-    return (n0, e1, n1, e2, n2)
+    return _parse_binding_ops_five(rows_op)
 
 
 def _parse_grouped_select(
