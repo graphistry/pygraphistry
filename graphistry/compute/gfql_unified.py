@@ -974,6 +974,12 @@ def _trail_edge_identity_col(base_graph: Plottable) -> str:
     edges = base_graph._edges
     if edges is None:
         return generate_safe_column_name_from(EDGE_INDEX_BASE, ())
+    if _is_polars_frame(edges):
+        import polars as pl
+        if isinstance(edges, pl.LazyFrame):
+            return generate_safe_column_name_from(
+                EDGE_INDEX_BASE, edges.collect_schema().names()
+            )
     # The bound frame may still be arrow here (df_to_engine runs later in _with_edge_identity).
     return generate_safe_column_name(EDGE_INDEX_BASE, edges)
 
@@ -982,12 +988,24 @@ def _with_edge_identity(base_graph: Plottable, *, engine: Engine, identity_col: 
     edges_obj = base_graph._edges
     if edges_obj is None:
         return base_graph
+    if engine in POLARS_ENGINES and _is_polars_frame(edges_obj):
+        import polars as pl
+        if isinstance(edges_obj, pl.LazyFrame):
+            # Stay lazy: collecting here would precede the prechain policy denial.
+            if identity_col in edges_obj.collect_schema().names():
+                return base_graph
+            return base_graph.edges(
+                edges_obj.with_columns(pl.int_range(pl.len()).alias(identity_col))
+            )
     edges = df_to_engine(edges_obj, engine, warn=False)
     if identity_col in edges.columns:
         return base_graph
     if _is_polars_frame(edges):
         import polars as pl
-        return base_graph.edges(edges.with_columns(pl.int_range(pl.len()).alias(identity_col)))
+        # hstack: older Polars eager with_columns collects, preceding prechain denial.
+        return base_graph.edges(
+            edges.hstack([pl.Series(identity_col, range(edges.height))])
+        )
     return base_graph.edges(edges.assign(**{identity_col: range(len(edges))}))
 
 

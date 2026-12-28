@@ -159,3 +159,59 @@ def test_return_optional_relationship_exposes_no_internal_join_columns():
     records = frame.to_dict("records")
     assert [record["r.eid"] for record in records[:2]] == [10.0, 20.0]
     assert all(pd.isna(record["r.eid"]) for record in records[2:])
+
+
+def test_lazy_polars_optional_count_and_prechain_denial_collects_nothing(monkeypatch):
+    # Adding the relationship identity must not collect lazy input before the
+    # prechain policy hook can deny the chain (row-count collects for the
+    # hook's graph_stats aside, as in test_policy_polars_hooks).
+    from graphistry.compute.gfql.policy import PolicyException, stats
+
+    pl = pytest.importorskip("polars", reason="polars engine lane requires Polars")
+    nodes = pl.DataFrame({"id": [1, 2, 3]}).lazy()
+    edges = pl.DataFrame({"src": [1, 2], "dst": [2, 1], "w": [None, 5.0]}).lazy()
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN count(r) AS v"
+    assert g.gfql(query, engine="polars")._nodes.to_dicts() == [{"v": 2}]
+
+    collects, counting = [], []
+    count, collect = stats.frame_row_count, pl.LazyFrame.collect
+
+    def count_rows(frame):
+        counting.append(True)
+        try:
+            return count(frame)
+        finally:
+            counting.pop()
+
+    def spied(self, *args, **kwargs):
+        if not counting:
+            collects.append("collect")
+        return collect(self, *args, **kwargs)
+
+    monkeypatch.setattr(stats, "frame_row_count", count_rows)
+    monkeypatch.setattr(pl.LazyFrame, "collect", spied)
+
+    def deny(context):
+        raise PolicyException(context["phase"], "no")
+
+    with pytest.raises(PolicyException, match="no"):
+        g.gfql(query, engine="polars", policy={"prechain": deny})
+    assert collects == []
+
+
+def test_with_edge_identity_keeps_lazy_polars_lazy_and_is_idempotent():
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql_unified import _with_edge_identity
+
+    pl = pytest.importorskip("polars", reason="polars engine lane requires Polars")
+    edges = pl.DataFrame({"src": [1, 2], "dst": [2, 1]}).lazy()
+    g = graphistry.edges(edges, "src", "dst")
+    once = _with_edge_identity(g, engine=Engine.POLARS, identity_col="__edge_id__")
+    assert isinstance(once._edges, pl.LazyFrame)
+    assert once._edges.collect().to_dicts() == [
+        {"src": 1, "dst": 2, "__edge_id__": 0},
+        {"src": 2, "dst": 1, "__edge_id__": 1},
+    ]
+    twice = _with_edge_identity(once, engine=Engine.POLARS, identity_col="__edge_id__")
+    assert twice is once
