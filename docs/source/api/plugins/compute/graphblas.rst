@@ -345,6 +345,10 @@ before PageRank runs. Self-loops remain in the PageRank adjacency matrix.
 Triangle counts, ``total_triangles``, and square clustering reject weights and
 ``directed=True``. Invalid PageRank weights raise ``ValueError``.
 
+Shortest-path algorithms, weighted betweenness, weighted ``ego_graph``, and
+``negative_edge_cycle`` read weights as distances. When edges are parallel, only
+the lightest one counts, as in the SciPy shortest-path algorithms.
+
 The table records per-algorithm output shape and the semantics specific to this
 adapter. Parameter types, defaults, and additional validation are in the
 algorithm tables above.

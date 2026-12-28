@@ -24,6 +24,8 @@ IR boolean-tree migrations with minimal churn.
 """
 from __future__ import annotations
 
+import pandas as pd
+import graphistry
 import pytest
 
 from graphistry.compute.gfql.cypher.parser import parse_cypher
@@ -294,6 +296,27 @@ class TestPushdownExprShape:
             "z = 1",
         )
 
+    # AND binds tighter than OR and XOR, and an AND inside CASE belongs to the CASE
+    @pytest.mark.parametrize("expr", [
+        "n.a = 1 OR n.b = 1 AND n.c = 1",
+        "n.a = 1 AND n.b = 1 OR n.c = 1",
+        "n.a = 1 XOR n.b = 1 AND n.c = 1",
+        "n.a = 1 or(n.b = 1) AND n.c = 1",
+        "CASE WHEN n.a = 1 AND n.b = 1 AND n.c = 1 THEN false ELSE true END",
+    ])
+    def test_an_and_that_is_not_the_outermost_operator_does_not_split(self, expr: str) -> None:
+        assert split_top_level_and_conjuncts(expr) == (expr,)
+
+    def test_case_is_one_term_of_a_top_level_and(self) -> None:
+        case = "CASE WHEN n.b = 1 AND n.c = 1 THEN true ELSE n.a = 1 OR n.b = 1 END"
+        assert split_top_level_and_conjuncts(f"n.a = 1 AND {case} AND n.d = 1") == ("n.a = 1", case, "n.d = 1")
+
+    @pytest.mark.parametrize("term", [
+        "n.or = 1", "n:Or", "n.`a OR b` = 1", "n.name = 'a XOR b'", "order.x = 1", "n.end = 1", "n.case = 1", "xor1 = 1",
+    ])
+    def test_operator_words_inside_names_and_strings_do_not_stop_a_split(self, term: str) -> None:
+        assert split_top_level_and_conjuncts(f"{term} AND n.z = 1") == (term, "n.z = 1")
+
     # Null-rejection: plain comparison on optional alias is null-rejecting
     def test_plain_comparison_is_null_rejecting(self) -> None:
         pred = _pred("n.x = 1", frozenset({"n"}))
@@ -325,3 +348,19 @@ class TestPushdownExprShape:
     def test_xor_on_optional_alias_is_rejecting(self) -> None:
         pred = _pred("n:Admin XOR n:Active", frozenset({"n"}))
         assert is_null_rejecting(pred, frozenset({"n"}))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("where,expected", [
+    ("a.id IN [2, 3] AND CASE WHEN a.g = 2 AND a.f = 0 THEN true ELSE false END", [2, 3]),
+    ("CASE WHEN a.g = 2 AND a.id IN [2] AND a.g = 9 THEN false ELSE true END", [1, 2, 3, 4]),
+], ids=["in-beside-case", "in-inside-case"])
+def test_an_in_list_next_to_a_case_with_and_answers(engine: str, where: str, expected: list) -> None:
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4], "f": [1, 0, 0, 0], "g": [0, 2, 2, 0]})
+    edges = pd.DataFrame({"src": [1, 2, 3, 4], "dst": [2, 3, 4, 1]})
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    out = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(
+        f"MATCH (a) WHERE {where} RETURN a.id AS v", engine=engine)._nodes
+    assert sorted(out["v"].to_list()) == expected
