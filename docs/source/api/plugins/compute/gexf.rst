@@ -84,6 +84,12 @@ fields are bound to Graphistry encodings (unlisted fields still load as columns)
 After loading, you can apply Graphistry's declarative encodings (for example,
 ``encode_point_color`` or ``encode_point_size``) to override GEXF defaults.
 
+**Dynamic graphs**
+
+Time intervals (``start`` / ``end``) are not imported. When a node or edge holds several values for one attribute or viz
+field, the loader keeps the last supplied value per component and emits one ``UserWarning`` naming the affected fields.
+For example, a later color without an alpha value replaces the color but preserves the earlier opacity.
+
 **Validation**
 
 The loader raises ``ValueError`` for common errors such as missing nodes, missing node IDs, or edges that reference unknown nodes.

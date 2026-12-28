@@ -2,6 +2,7 @@ import importlib.util
 import io
 import os
 import tempfile
+import warnings
 import xml.etree.ElementTree as ET
 from numbers import Integral, Real
 from unittest.mock import patch
@@ -585,3 +586,82 @@ def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
     out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
     assert out._nodes[out._node].tolist() == ["a", "b"]
     assert out._edges[out._source].tolist() == ["a"]
+
+
+def _dynamic_gexf(node_content: str = "", edge_content: str = "") -> bytes:
+    return f"""<gexf xmlns="http://gexf.net/1.3" xmlns:viz="http://gexf.net/1.3/viz" version="1.3">
+    <graph mode="dynamic" timeformat="integer" defaultedgetype="directed">
+    <attributes class="node" mode="dynamic"><attribute id="0" title="phase" type="string"><default>none</default></attribute></attributes>
+    <attributes class="edge" mode="dynamic"><attribute id="0" title="load" type="integer"/></attributes>
+    <nodes><node id="x">{node_content}</node><node id="y"/></nodes>
+    <edges><edge id="e" source="x" target="y">{edge_content}</edge></edges></graph></gexf>""".encode("utf-8")
+
+
+def _attvalues(*entries: str) -> str:
+    return "<attvalues>" + "".join(f"<attvalue {entry}/>" for entry in entries) + "</attvalues>"
+
+
+_ONE = 'for="0" value="1" start="1" end="2"'
+_TWO = 'for="0" value="2" start="3" end="4"'
+
+
+@pytest.mark.parametrize("parse_engine", ["stdlib", "defused", "auto"])
+@pytest.mark.parametrize("entries,kept", [((_ONE, _TWO), 2), ((_TWO, _ONE), 1)])
+@pytest.mark.parametrize("kind", ["node", "edge"])
+def test_gexf_time_varying_attribute_warns(kind, entries, kept, parse_engine):
+    if parse_engine == "defused":
+        pytest.importorskip("defusedxml")
+    payload = _dynamic_gexf(**{f"{kind}_content": _attvalues(*entries)})
+    with pytest.warns(UserWarning, match="time-varying") as record:
+        g = graphistry.gexf(payload, parse_engine=parse_engine)
+
+    assert len(record) == 1
+    if kind == "node":
+        assert str(record[0].message).endswith("kept for: node phase")
+        assert g._nodes["phase"].tolist() == [str(kept), "none"]
+    else:
+        assert str(record[0].message).endswith("kept for: edge load")
+        assert g._edges["load"].tolist() == [kept]
+
+
+def test_gexf_time_varying_undeclared_and_viz_values_warn_once():
+    node_content = _attvalues('for="9" value="p" start="1"', 'for="9" value="q" start="2"') + (
+        '<viz:color hex="#111111" start="1" end="2"/><viz:color hex="#222222" start="3" end="4"/>'
+        '<viz:size value="1"/>'
+    )
+    edge_content = '<viz:thickness value="1" start="1"/><viz:thickness value="2" start="3"/>'
+    with pytest.warns(UserWarning, match="time-varying") as record:
+        g = graphistry.gexf(_dynamic_gexf(node_content, edge_content))
+
+    assert len(record) == 1
+    assert str(record[0].message).endswith("kept for: node attr_9, viz:color; edge viz:thickness")
+    assert g._nodes.loc[0, ["attr_9", "viz_color", "viz_size"]].tolist() == ["q", "#222222", 1.0]
+    assert g._edges["viz_thickness"].tolist() == [2.0]
+
+
+@pytest.mark.parametrize("source", [
+    _dynamic_gexf(),
+    _dynamic_gexf(_attvalues(_ONE) + '<viz:color hex="#111111"/><viz:size value="1"/>', _attvalues(_TWO)),
+    *(os.path.join(DATA_DIR, name) for name in sorted(os.listdir(DATA_DIR)) if name.startswith("sample-")),
+])
+def test_gexf_single_values_do_not_warn(source):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        g = graphistry.gexf(source)
+    assert len(g._nodes) > 0
+
+
+@pytest.mark.parametrize('kind', ['node', 'edge'])
+@pytest.mark.parametrize('first,second,opacity', [
+    (' a="0.4"', '', 0.4),
+    ('', ' a="0.4"', 0.4),
+    (' a="0.4"', ' a="0.8"', 0.8),
+])
+def test_gexf_repeated_color_keeps_last_supplied_component(kind, first, second, opacity):
+    colors = f'<viz:color hex="#111111"{first}/><viz:color hex="#222222"{second}/>'
+    with pytest.warns(UserWarning, match='last supplied value per component') as record:
+        g = graphistry.gexf(_dynamic_gexf(**{f'{kind}_content': colors}))
+    assert len(record) == 1
+    frame = g._nodes if kind == 'node' else g._edges
+    assert frame.loc[0, 'viz_color'] == '#222222'
+    assert frame.loc[0, 'viz_opacity'] == opacity
