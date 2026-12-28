@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Cypher `OPTIONAL MATCH` on pandas** keeps integers beyond 2**53 exact beside unmatched rows. In `MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN b.id`, an `int64` or `uint64` column became `float64` and could return a neighbouring number.
 - **GFQL Cypher `OPTIONAL MATCH` on a graph with no node table** returns its rows. For `graphistry.edges(df, 's', 'd')` and `MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id, b.id`, pandas returned no rows and Polars returned `null` for every `b.id`, without an error.
 - **GFQL Polars `MATCH` on a graph with no node table** no longer copies the edge table to pandas. Null endpoints keep integer ids and categorical ids answer instead of raising `NotImplementedError`; on Polars 2.2, `MATCH (a)-[]->(b) RETURN a.id, b.id` over mixed `Int64` / `UInt64` endpoints keeps the ids exact.
 - **GFQL Cypher `OR` across two aliases with a built index** keeps integer ids beyond 2**53 that share a list with a float. `MATCH (a)-[]->(b) WHERE a.id IN [9007199254740993, 1.0] OR b.id = 102 RETURN a.id, b.id` could silently drop the row of 9007199254740993.
