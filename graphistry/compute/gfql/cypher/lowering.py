@@ -525,8 +525,8 @@ class _BoundLoweringContext:
     entity_kinds: Mapping[str, Literal["node", "edge", "scalar"]]
 
 
-_CYPHER_PARAM_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
-_CYPHER_PARAM_TOKEN_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+_CYPHER_PARAM_RE = re.compile(r"^\$((?:`(?:[^`]|``)*`|\d+|[A-Za-z_][A-Za-z0-9_]*)$)")
+_CYPHER_PARAM_TOKEN_RE = re.compile(r"\$((?:`(?:[^`]|``)*`|\d+|[A-Za-z_][A-Za-z0-9_]*))")
 _CYPHER_ENTITY_KEYS_RE = re.compile(r"\bkeys\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 _CYPHER_ENTITY_METADATA_RE = re.compile(
     r"\b(?:keys|properties)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"
@@ -1529,7 +1529,7 @@ def _rewrite_param_expr(
         if not in_single and not in_double and ch == "$":
             match = _CYPHER_PARAM_TOKEN_RE.match(expr_text, idx)
             if match is not None:
-                name = match.group(1)
+                name = parse_cypher_backtick_identifier(match.group(1)) if match.group(1).startswith("`") else match.group(1)
                 if params is None or name not in params:
                     if allow_missing:
                         out.append("null")
@@ -1759,7 +1759,7 @@ def _whole_param_name(expr_text: str) -> Optional[str]:
     match = _CYPHER_PARAM_RE.match(expr_text.strip())
     if match is None:
         return None
-    return match.group(1)
+    return parse_cypher_backtick_identifier(match.group(1)) if match.group(1).startswith("`") else match.group(1)
 
 
 def _row_expr_arg(
