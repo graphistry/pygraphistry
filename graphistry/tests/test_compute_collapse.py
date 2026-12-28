@@ -1,6 +1,10 @@
+import threading
+
 import pandas as pd
+import pytest
 from common import NoAuthTestCase
 
+from graphistry.pygraphistry import GraphistryClient
 from graphistry.tests.test_compute import CGFull
 
 
@@ -430,6 +434,45 @@ def get_collapse_graph(as_string=False):
     else:
         g = CGFull().edges(edges, "src", "dst").nodes(nodes, "node")
     return g
+
+
+@pytest.mark.parametrize("driver_on", ["graph", "session", None])
+@pytest.mark.parametrize("indexed", [False, True])
+def test_collapse_preserves_client_and_inputs(driver_on, indexed):
+    client = GraphistryClient()
+    nodes = pd.DataFrame({"id": ["a", "b"], "k": ["T", "T"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"]})
+    g = client.nodes(nodes.copy(), "id").edges(edges.copy(), "s", "d")
+    if indexed:
+        g = g.create_index("edge_out_adj")
+
+    # Stand in for a live driver that cannot be deep-copied.
+    handle = threading.Lock()
+    if driver_on == "graph":
+        g._bolt_driver = handle
+    elif driver_on == "session":
+        client.session._bolt_driver = handle
+
+    out = g.collapse(node="a", attribute="T", column="k", self_edges=True)
+
+    assert out._pygraphistry is client
+    assert out.session is client.session
+    if driver_on == "graph":
+        assert out._bolt_driver is handle
+    elif driver_on == "session":
+        assert out.session._bolt_driver is handle
+    assert out._nodes[out._node].tolist() == ["~a~ ~b~", "~a~ ~b~"]
+    assert out._edges[out._source].tolist() == ["~a~ ~b~"]
+    assert out._edges[out._destination].tolist() == ["~a~ ~b~"]
+    assert out.show_indexes().empty
+    if indexed:
+        assert g.show_indexes()["usable"].tolist() == [True]
+
+    out._nodes.loc[0, "k"] = "changed"
+    out._edges.loc[0, "s"] = "changed"
+    assert (g._node, g._source, g._destination) == ("id", "s", "d")
+    pd.testing.assert_frame_equal(g._nodes, nodes)
+    pd.testing.assert_frame_equal(g._edges, edges)
 
 
 class TestCollapse(NoAuthTestCase):
