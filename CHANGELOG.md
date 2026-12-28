@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL Cypher projection that reuses a name** (#3021): `MATCH (n) WITH n.team AS team, n.age AS age RETURN team, count(age) AS age` failed with `LogicalPlan verification failed`, as did any `WITH` or `RETURN` that gave the name of an incoming column to a count, a constant or another value that is never null. These queries now return their result.
 
+### Docs
+
+- Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues

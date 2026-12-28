@@ -34,6 +34,9 @@ from sphinx.util import logging as sphinx_logging
 
 from gfql_bench_data import (
     BenchDataError,
+    CONTRACT_JSON,
+    gplus_elapsed_time,
+    load,
     format_tally,
     tally,
     JSONObject,
@@ -82,14 +85,23 @@ def _bench_role(diagnostic: bool):
         if cell is None:
             return [nodes.strong(rawtext, '[MISSING BENCHMARK NUMBER: {}]'.format(key))], []
         text = format_cell(cell)
-        if diagnostic:
-            text = '{} (diagnostic)'.format(text)
         result: List[nodes.Node] = [nodes.literal(rawtext, text)]
+        if diagnostic:
+            result = [nodes.abbreviation(rawtext, text, explanation='Diagnostic timing. See Benchmark details.')]
         if key in state.stale_keys:
             _log_stale(state, str(cell['run']))
         return result, []
 
     return role
+
+
+def _elapsed_role(name: str, rawtext: str, key: str, lineno: int, inliner: Inliner,
+                  options=None, content=None) -> RoleResult:
+    if key != 'gplus':
+        raise BenchNumberError(f'Unknown pipeline timing: {key}')
+    docname = inliner.document.settings.env.docname
+    text = gplus_elapsed_time(_state(), load(CONTRACT_JSON), docname, lineno)
+    return [nodes.abbreviation(rawtext, text, explanation='CPU time divided by GPU time. Selected nodes differ.')], []
 
 
 def _tally_role(name: str, rawtext: str, text: str, lineno: int, inliner: Inliner,
@@ -229,7 +241,7 @@ class BenchBoard(Directive):
             if key.strip():
                 labels[key.strip()] = label.strip()
         before = len(state.problems)
-        table = nodes.table()
+        table = nodes.table(classes=['gfql-bench-board'])
         tgroup = nodes.tgroup(cols=len(columns) + 2)
         table += tgroup
         for _ in range(len(columns) + 2):
@@ -413,6 +425,7 @@ def _on_build_finished(app: Sphinx, exception: Optional[Exception]) -> None:
 def setup(app: Sphinx) -> Dict[str, object]:
     app.add_role('bench', _bench_role(diagnostic=False))
     app.add_role('bench-diag', _bench_role(diagnostic=True))
+    app.add_role('bench-elapsed', _elapsed_role)
     app.add_role('bench-tally', _tally_role)
     app.add_directive('bench-provenance', BenchProvenance)
     app.add_directive('bench-disclosures', BenchDisclosures)
