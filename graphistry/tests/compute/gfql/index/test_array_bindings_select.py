@@ -492,3 +492,67 @@ def test_the_property_index_seed_seam_is_the_one_that_runs():
         frame_bindings._seed_rows_via_property_index = original
     assert seen["n"], "the property-index seed seam was not the one that ran"
     assert sorted(out._nodes.rows()) == [(2,), (3,)]
+
+
+def test_trace_does_not_change_the_served_path_under_force():
+    """index_trace() must observe the route choice under ``force``, not change it (#3201).
+
+    Under ``index_policy="force"`` the array bindings path skips its cost gates. The
+    gates used to sit inside ``if trace_active or policy != "force"``, so turning a
+    trace on made a small graph look over-budget and fell back to the general path.
+    """
+    from graphistry.compute.gfql.index import index_trace
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import bindings_select
+
+    nodes = pl.DataFrame({"id": list(range(10))})
+    edges = pl.DataFrame({"s": [1, 2, 3], "d": [2, 3, 4], "type": ["T", "T", "T"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql_index_all(engine="polars")
+    query = "MATCH (a {id: 1})-[:T]->(b)-[:T]->(c) RETURN b.id AS b, c.id AS c"
+
+    real = bindings_select.try_array_path_bag
+    paths = []
+
+    def spy(*args, **kwargs):
+        bag = real(*args, **kwargs)
+        paths.append("array" if bag is not None else "general")
+        return bag
+
+    def run(*, trace, policy="force"):
+        paths.clear()
+        with routes_off(["polars-point-rows", "point-rows"]):
+            if trace:
+                with index_trace() as steps:
+                    out = g.gfql(query, engine="polars", index_policy=policy)
+                return out, steps
+            out = g.gfql(query, engine="polars", index_policy=policy)
+        return out, []
+
+    bindings_select.try_array_path_bag = spy
+    try:
+        untraced, _ = run(trace=False)
+        untraced_paths = list(paths)
+        traced, steps = run(trace=True)
+        traced_paths = list(paths)
+        gated, _ = run(trace=True, policy="use")
+        gated_paths = list(paths)
+    finally:
+        bindings_select.try_array_path_bag = real
+
+    assert untraced_paths and untraced_paths[-1] == "array", "the case did not serve the array route"
+    assert traced_paths == untraced_paths, "tracing changed the path under force"
+    _assert_identical(untraced._nodes, traced._nodes)
+    assert sorted(traced._nodes.rows()) == [(2, 3)]
+
+    served_steps = [
+        step for step in steps
+        if step.get("op") == "indexed_traversal" and step.get("served")
+    ]
+    assert served_steps, "the trace did not record the served traversal"
+    hop_details = served_steps[-1]["hop_details"]
+    assert len(hop_details) == 2
+    assert all("gather_estimate" in hop for hop in hop_details)
+
+    # Moving the gates must not disable them: a gated policy still declines this
+    # tiny graph inside a trace, exactly as it does outside one.
+    assert gated_paths and gated_paths[-1] == "general"
+    _assert_identical(untraced._nodes, gated._nodes)
