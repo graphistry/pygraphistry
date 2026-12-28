@@ -2091,7 +2091,7 @@ def _destination_first_id_cap(edge_rows: int) -> int:
 def _destination_first_restrict(
     oriented: "pl.LazyFrame", next_nodes: "pl.LazyFrame", node_id: str, edge_rows: int,
 ) -> "Optional[pl.LazyFrame]":
-    """Keep the edges ending on the filtered destination ids with a membership filter; None to decline.
+    """Keep the edges ending on the filtered destination ids with a filter on that column; None to decline.
 
     Same rows as the semi join it replaces: a filter tests one column, where the join hashes every edge row."""
     import polars as pl

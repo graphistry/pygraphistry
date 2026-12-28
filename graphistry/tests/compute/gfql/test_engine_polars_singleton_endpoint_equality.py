@@ -1,7 +1,8 @@
 """One typed endpoint id in the Polars seed-first and destination-first restrictions is a scalar comparison;
 every other id set keeps the membership filter."""
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import patch
 
@@ -87,6 +88,26 @@ def test_dictionary_ids_keep_the_membership_filter(dtype: Any) -> None:
     assert frame.filter(expr)["v"].to_list() == ["7", "7"]
 
 
+#: More types a node id can have that are outside the equality list; adding any of them to the list fails here.
+MORE_MEMBERSHIP_ONLY: Dict[Any, List[Any]] = {
+    pl.Datetime: [datetime(2020, 1, 1), datetime(2020, 1, 2)],
+    pl.Duration: [timedelta(days=1), timedelta(days=2)],
+    pl.Decimal(10, 2): [Decimal("7.00"), Decimal("7.50")],
+    pl.Binary: [b"7", b"x"],
+}
+
+
+@pytest.mark.parametrize("dtype", list(MORE_MEMBERSHIP_ONLY), ids=str)
+def test_more_id_types_keep_the_membership_filter(dtype: Any) -> None:
+    values = MORE_MEMBERSHIP_ONLY[dtype]
+    frame = pl.Series("v", values + [None, values[0]], dtype=dtype).to_frame()
+    ids = pl.Series("id", values[:1], dtype=dtype)
+    expr, membership_calls = _endpoint_filter(ids)
+    assert membership_calls == 1
+    assert frame.filter(expr).equals(frame.filter(row_pipeline.is_in_ids(pl.col("v"), ids)))
+    assert frame.filter(expr)["v"].to_list() == [values[0]] * 2
+
+
 @pytest.mark.parametrize("dtype, value, neighbours", [
     (pl.Int64, 2**53 + 1, [2**53, 2**53 + 2]), (pl.UInt64, 2**64 - 1, [2**64 - 2]), (pl.Int64, -2**63, [-2**63 + 1]),
 ], ids=["above 2**53", "uint64 top", "int64 bottom"])
@@ -151,6 +172,19 @@ def test_both_restrictions_keep_membership_for_other_id_sets(cut: Any, dtype: An
 ], ids=str)
 def test_both_restrictions_decline_an_endpoint_of_another_dtype(cut: Any, id_dtype: Any, endpoint_dtype: Any) -> None:
     assert cut(id_dtype, SAMPLES[id_dtype][:1], endpoint_dtype) is None
+
+
+@pytest.mark.parametrize("cut", CUTS)
+@pytest.mark.parametrize("id_dtype, endpoint_dtype", [(pl.String, pl.Categorical), (pl.Categorical, pl.String)], ids=str)
+def test_both_restrictions_decline_text_against_categorical(cut: Any, id_dtype: Any, endpoint_dtype: Any) -> None:
+    ids = pl.Series(["7"], dtype=id_dtype)
+    frame = pl.Series(["7", "x", None], dtype=endpoint_dtype)
+    if cut is _seed_cut:
+        state = pl.LazyFrame({row_pipeline.WALK_CURRENT_COL: ids})
+        assert row_pipeline._seed_first_restrict(frame.alias("end").to_frame().lazy(), state, state, "end", 100, 10**9, False) is None
+    else:
+        oriented = frame.alias(row_pipeline.WALK_TO_COL).to_frame().lazy()
+        assert row_pipeline._destination_first_restrict(oriented, pl.LazyFrame({"id": ids}), "id", 10**9) is None
 
 
 EDGE_ROWS = {
@@ -253,6 +287,27 @@ def test_other_two_hops_keep_the_membership_filter(dtype: Any, seed: str, end: s
     graph, text = _graph(dtype), _text(dtype, seed, end)
     assert _restrictions(graph, text) == taken
     assert _run(graph, text)[0] == _general_rows(graph, text) == _pandas_rows(dtype, text) != []
+
+
+@pytest.mark.parametrize("dtype, seed, end", [
+    (pl.Int32, "a.id = {}", "c.id = {}"), (pl.Int16, "a.id = {}", "c.id = {}"),
+    (pl.Int64, "a.id IN [{}, 3]", "c.id = {}"), (pl.Int64, "a.id = {}", "c.id IN [{}, 5]"),
+    (pl.String, "a.id IN [{}, '3']", "c.id IN [{}, '5']"),
+], ids=["int32", "int16", "two seeds", "two destinations", "two text ids each side"])
+def test_two_hop_rows_match_the_general_path_and_pandas(dtype: Any, seed: str, end: str) -> None:
+    graph, text = _graph(dtype), _text(dtype, seed, end)
+    assert _run(graph, text)[0] == _general_rows(graph, text) == _pandas_rows(dtype, text) != []
+
+
+@pytest.mark.route_engaged(*ROUTES)
+def test_a_two_hop_over_categorical_ids_keeps_the_membership_filter_and_the_rows() -> None:
+    edges = pl.DataFrame(EDGE_ROWS).with_columns(pl.col("s").cast(pl.String).cast(pl.Categorical), pl.col("d").cast(pl.String).cast(pl.Categorical))
+    nodes = pl.DataFrame({"id": [str(i) for i in range(1, 8)]}).with_columns(pl.col("id").cast(pl.Categorical))
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    text = _text(pl.String)
+    taken = _restrictions(graph, text)
+    assert taken != [] and all(used_membership for _, used_membership in taken)
+    assert _run(graph, text)[0] == _general_rows(graph, text) == [(1, 3), (2, 1)]
 
 
 def _endpoint(dtype: Any, alias: str, value: Optional[int]) -> str:
