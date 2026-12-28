@@ -24,6 +24,10 @@ def _mermaid_escape(value: str) -> str:
     return value.replace("#", "#35;").replace("<", "#60;").replace(">", "#62;").replace('"', "#quot;").replace("\n", "<br/>")
 
 
+def _column_names(df: "DataFrameT") -> List[str]:
+    return df.collect_schema().names() if is_polars_df(df) else list(df.columns)
+
+
 def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int) -> List[str]:
     if column is None:
         if not is_polars_df(nodes):
@@ -33,7 +37,7 @@ def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int)
     if is_polars_df(nodes):
         import polars as pl
 
-        dtype = nodes.schema[column]
+        dtype = nodes.collect_schema()[column]
         expression = (
             pl.col(column).cast(pl.String).str.to_titlecase()
             if isinstance(dtype, pl.Boolean)
@@ -66,9 +70,10 @@ def _reduce_edges(edges: "DataFrameT", columns: Tuple[str, str], node_ids: List[
 
         source, destination = columns
         unique_columns = list(dict.fromkeys(columns))
+        schema = edges.collect_schema()
 
         def text_expression(name: str) -> "pl.Expr":
-            dtype = edges.schema[name]
+            dtype = schema[name]
             if isinstance(dtype, pl.Boolean):
                 return pl.col(name).cast(pl.String).str.to_titlecase()
             return pl.col(name).cast(pl.String)
@@ -79,8 +84,9 @@ def _reduce_edges(edges: "DataFrameT", columns: Tuple[str, str], node_ids: List[
             if destination == source
             else pl.col(source).is_in(node_ids) & pl.col(destination).is_in(node_ids)
         )
-        reduced = ensure_eager_df(selected.filter(masks).drop_nulls(unique_columns))
-        return reduced.unique(subset=unique_columns, keep="first", maintain_order=True).sort(unique_columns).head(max_edges)
+        present = selected.filter(masks).drop_nulls(unique_columns)
+        ordered = present.unique(subset=unique_columns, keep="first", maintain_order=True).sort(unique_columns)
+        return ensure_eager_df(ordered.head(max_edges))
     unique_columns = list(dict.fromkeys(columns))
     reduced = edges[unique_columns].dropna(subset=unique_columns).astype(str)
     masks = reduced[unique_columns[0]].isin(node_ids)
@@ -105,14 +111,15 @@ def _nodes_and_links(g: "Plottable", max_nodes: int, max_edges: int) -> Tuple[Li
         graph = graph.materialize_nodes()
     nodes = graph._nodes
     node_column = graph._node
-    if node_column is None and "id" in nodes.columns:
+    if node_column is None and "id" in _column_names(nodes):
         node_column = "id"
     node_ids = _reduce_node_ids(nodes, node_column, max_nodes)
     src_col = graph._source if graph._source is not None else "s"
     dst_col = graph._destination if graph._destination is not None else "d"
     links: List[Tuple[str, str]] = []
     edges = graph._edges
-    if edges is not None and len(edges) > 0 and src_col in edges.columns and dst_col in edges.columns:
+    has_edges = edges is not None and (is_polars_df(edges) or len(edges) > 0)
+    if has_edges and {src_col, dst_col} <= set(_column_names(edges)):
         reduced_edges = _reduce_edges(edges, (src_col, dst_col), node_ids, max_edges)
         sources = series_to_pylist(reduced_edges[src_col])
         destinations = series_to_pylist(reduced_edges[dst_col])

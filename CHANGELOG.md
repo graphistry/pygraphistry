@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
 
+### Fixed
+
+- **DOT and Mermaid export of Polars `LazyFrame` graphs** (#3279): `to_dot(g)` and `to_mermaid(g)` raised `TypeError: object of type 'LazyFrame' has no len()` when the edges were lazy. They now return the same text as eager frames, and the edge limit is applied before the edges are collected.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues

@@ -340,3 +340,47 @@ def test_pandas_and_polars_graphs_export_identical_text(exporter):
     pandas_g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     polars_g = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
     assert exporter(pandas_g) == exporter(polars_g)
+
+
+@pytest.mark.parametrize("lazy_side", ["both", "nodes", "edges", "edges_only"])
+@pytest.mark.parametrize("limits", [{}, {"max_edges": 2}, {"max_edges": 0}, {"max_nodes": 0}, {"max_nodes": 2}], ids=str)
+@pytest.mark.parametrize("empty_edges", [False, True], ids=["edges", "empty_edges"])
+def test_lazy_polars_frames_export_like_eager_ones(lazy_side, limits, empty_edges):
+    pl = pytest.importorskip("polars")
+    big = 2**53 + 1
+    nodes = pl.DataFrame({"id": [big, 3, None, 1, 2]})
+    edges = pl.DataFrame({"s": [big, 1, 1, 2, None, 3], "d": [1, 2, 2, 2, 1, big]})
+    if empty_edges:
+        edges = edges.clear()
+
+    def graph(node_table, edge_table):
+        bound = graphistry.edges(edge_table, "s", "d")
+        return bound if lazy_side == "edges_only" else bound.nodes(node_table, "id")
+
+    node_table = nodes.lazy() if lazy_side in ("both", "nodes") else nodes
+    edge_table = edges if lazy_side == "nodes" else edges.lazy()
+    g = graph(node_table, edge_table)
+    for exporter in (to_dot, to_mermaid):
+        assert exporter(g, **limits) == exporter(graph(nodes, edges), **limits)
+    assert g._edges is edge_table and (lazy_side == "edges_only" or g._nodes is node_table)
+    if not limits and not empty_edges:
+        assert f'"{big}" -> "1"' in to_dot(g)
+
+
+def test_lazy_edges_are_limited_before_they_are_collected(monkeypatch):
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": range(100)})
+    edges = pl.DataFrame({"s": range(99), "d": range(1, 100)})
+    g = graphistry.nodes(nodes, "id").edges(edges.lazy(), "s", "d")
+    heights = []
+    original = dot_export.ensure_eager_df
+
+    def track_collect(frame):
+        result = original(frame)
+        if isinstance(frame, pl.LazyFrame):
+            heights.append(result.height)
+        return result
+
+    monkeypatch.setattr(dot_export, "ensure_eager_df", track_collect)
+    assert to_dot(g, max_nodes=100, max_edges=5).count("->") == 5
+    assert heights == [5]
