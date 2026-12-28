@@ -332,6 +332,10 @@ python -m pytest -q [targeted_test]
   before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
   workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
   the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Time new routes with a resident index too.** A fused or fast-path entry that runs before the
+  index policy is consulted can pre-empt a cheaper index-served path: #3035 was level on plain frames
+  and 3-10x slower once `gfql_index_all()` had been called. Include an indexed arm and compare the
+  served route on both sides.
 - **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
   per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
   choke-point or single-pass structure achieves the same invariant with lower overhead.
