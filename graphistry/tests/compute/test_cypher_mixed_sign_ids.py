@@ -11,7 +11,7 @@ B = 2 ** 53
 MATCHES = ["MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b", "MATCH (a)-[]->(b) WHERE a.id > 0 RETURN a.id AS a, b.id AS b"]
 ROUNDED = {"signed above 2**53": ([B + 1], [B + 3]), "unsigned above 2**63": ([3], [2 ** 63 + 1]), "uint64 top": ([3], [2 ** 64 - 1])}
 EXACT = {"small": ([1, 2], [2, 3]), "large but exact in float64": ([2 ** 54], [2 ** 54 + 4])}
-ENGINES = ["pandas", "cudf"]
+ENGINES = ["pandas", "cudf", "polars"]
 
 
 def graph(engine: str, src: List[int], dst: List[int], dst_dtype: str = "uint64") -> Any:
@@ -19,6 +19,9 @@ def graph(engine: str, src: List[int], dst: List[int], dst_dtype: str = "uint64"
     if engine == "cudf":
         cudf = pytest.importorskip("cudf")
         return graphistry.edges(cudf.from_pandas(edges), "s", "d")
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        return graphistry.edges(pl.from_pandas(edges), "s", "d")
     return graphistry.edges(edges, "s", "d")
 
 
@@ -87,7 +90,8 @@ def test_bounds_within_2_53_never_look_at_each_value(monkeypatch: Any, engine: s
 def test_a_bound_past_2_53_checks_the_values(monkeypatch: Any, engine: str) -> None:
     g = graph(engine, [2 ** 54], [2 ** 54 + 4])
     seen = count_value_checks(monkeypatch)
-    assert pairs(g.gfql(MATCHES[0], engine=engine)) == [(2 ** 54, 2 ** 54 + 4)] and seen == [1, 1]
+    assert pairs(g.gfql(MATCHES[0], engine=engine)) == [(2 ** 54, 2 ** 54 + 4)]
+    assert set(seen) == {1} and len(seen) >= 2  # the Polars chain and rows paths each check
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -103,6 +107,12 @@ def test_stored_column_facts_are_used_instead_of_a_reduction(monkeypatch: Any, e
         return real(end, fact)
 
     monkeypatch.setattr(endpoint_utils, "_within_float64_exact", counted)
+    if engine == "polars":  # the Polars check takes its bounds from the facts, so it selects nothing
+        from graphistry.compute.gfql import lazy
+
+        monkeypatch.setattr(lazy, "collect_cpu", never)
+        endpoint_utils.check_mixed_sign_ids_exact_polars(g)
+        return
     assert pairs(g.gfql(MATCHES[0], engine=engine)) == [(1, 2), (2, 3)] and used == [True, True]
 
 
@@ -187,3 +197,60 @@ def test_a_fact_from_another_frame_object_is_not_used() -> None:
     g = graph("pandas", [1], [2]).gfql_index_col_stats(edge_columns=["s", "d"], engine="pandas")
     assert get_registry(g).get_col_stats_valid("edges", "s", g._edges, Engine.PANDAS) is not None
     assert get_registry(g).get_col_stats_valid("edges", "s", g._edges.copy(), Engine.PANDAS) is None
+
+
+SHAPES = {
+    "group-by-id": "MATCH (a)-[]->(b) RETURN a.id AS k, count(b) AS c ORDER BY k",
+    "or-ids": "MATCH (a)-[]->(b) WHERE a.id IN [1, 2] OR b.g = 'a' RETURN a.id AS p",
+    "or-props": "MATCH (a)-[r]->(b) WHERE a.g = 'a' OR r.t = 'B' RETURN a.id AS p",
+    "two-hop-group": "MATCH (a)-[]->(m)-[]->() WITH m.s AS k, count(a.id) AS c RETURN k, c ORDER BY k",
+    "node-only": "MATCH (n) RETURN n.id AS p",
+}
+
+
+def polars_graph(src: int, dst: int) -> Any:
+    pl = pytest.importorskip("polars")
+    return graphistry.edges(pl.DataFrame({"s": pl.Series([src], dtype=pl.Int64), "d": pl.Series([dst], dtype=pl.UInt64), "t": ["B"]}), "s", "d")
+
+
+@pytest.mark.parametrize("ids", [(B + 1, B + 3), (3, 2 ** 64 - 1)], ids=["past-2**53", "uint64-top"])
+@pytest.mark.parametrize("name", list(SHAPES))
+def test_polars_refuses_cypher_shapes(name: str, ids: tuple) -> None:
+    with pytest.raises(Exception, match="cannot be held exactly"):
+        polars_graph(*ids).gfql(SHAPES[name], engine="polars")
+
+
+@pytest.mark.parametrize("route", ["chain", "chain-two-hops", "hop", "call-degree"])
+def test_polars_refuses_native_traversals(route: str) -> None:
+    from graphistry.compute import e_forward, e_undirected, n
+
+    g = polars_graph(B + 1, B + 3)
+    run = {
+        "chain": lambda: g.gfql([n(), e_forward(), n()], engine="polars"),
+        "chain-two-hops": lambda: g.gfql([n(), e_undirected(), n(), e_forward(), n()], engine="polars"),
+        "hop": lambda: g.hop(engine="polars", hops=1),
+        "call-degree": lambda: g.gfql("CALL graphistry.degree()", engine="polars"),
+    }[route]
+    with pytest.raises(Exception, match="cannot be held exactly"):
+        run()
+
+
+@pytest.mark.parametrize("src_dtype, dst_dtype", [("Int64", "Int64"), ("UInt64", "UInt64"), ("Int64", "UInt32"), ("Utf8", "Utf8")])
+def test_polars_pairs_with_an_exact_common_type_are_not_read(monkeypatch: Any, src_dtype: str, dst_dtype: str) -> None:
+    pl = pytest.importorskip("polars")
+    from graphistry.compute import endpoint_utils
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "collect_cpu", never)
+    edges = pl.LazyFrame(schema={"s": getattr(pl, src_dtype), "d": getattr(pl, dst_dtype)})
+    endpoint_utils.check_mixed_sign_ids_exact_polars(graphistry.edges(edges, "s", "d"))
+
+
+@pytest.mark.parametrize("dst_dtype", ["Int64", "UInt32"])
+def test_polars_match_on_an_exact_pair_never_consults_the_registry(monkeypatch: Any, dst_dtype: str) -> None:
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.index.registry import GfqlIndexRegistry
+
+    g = graphistry.edges(pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.Int64), "d": pl.Series([2, 3], dtype=getattr(pl, dst_dtype))}), "s", "d")
+    monkeypatch.setattr(GfqlIndexRegistry, "get_col_stats_valid", never)
+    assert pairs(g.gfql(MATCHES[0], engine="polars")) == [(1, 2), (2, 3)]

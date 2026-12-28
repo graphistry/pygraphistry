@@ -6,11 +6,13 @@ import numpy as np
 import pandas as pd
 from typing_extensions import Protocol
 
-from graphistry.Engine import Engine, EngineAbstract, is_cudf_series, is_polars_df
+from graphistry.Engine import Engine, EngineAbstract, is_cudf_series, is_polars_df, resolve_engine
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.gfql.cudf_compat import uses_cudf_nullable_integer_isin_workaround
 
 if typing.TYPE_CHECKING:
+    from graphistry.Plottable import Plottable
+    import polars as pl
     from graphistry.compute.gfql.index.registry import ColStatsFact
 
 # Preserve the caller's pandas/cuDF/Polars frame flavor; DataFrameT is pandas-only in type checks.
@@ -62,6 +64,11 @@ def drop_null_endpoint_edges(
         return result
     result = _drop_null_endpoint_edges_pandas_cudf(frame, source, destination)
     return result
+
+
+_ROUNDED_IDS_MESSAGE = (
+    "cannot match on an edges-only graph whose source and destination mix signed and unsigned integers with ids that "
+    "cannot be held exactly; cast both columns to one integer type")
 
 
 def _float64_rounds_some(values: np.ndarray) -> bool:
@@ -117,6 +124,36 @@ def check_mixed_sign_ids_exact(
         return
     columns = [end.dropna().to_numpy(dtype="int64" if kind == "i" else "uint64") for end, kind in zip(ends, kinds)]
     if any(_float64_rounds_some(values) for values in columns):
-        raise ValueError(
-            "cannot match on an edges-only graph whose source and destination mix signed and unsigned integers with ids that "
-            "cannot be held exactly; cast both columns to one integer type")
+        raise ValueError(_ROUNDED_IDS_MESSAGE)
+
+
+def check_mixed_sign_ids_exact_polars(g: "Plottable") -> None:
+    """The same refusal for a Polars edges-only graph: the schema, then column facts or one min/max select, then the values."""
+    edges, src, dst = g._edges, g._source, g._destination
+    if src is None or dst is None or not is_polars_df(edges):
+        return
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect_cpu
+
+    lazy = typing.cast("pl.DataFrame", edges).lazy()  # hygiene-ok: explicit-cast -- is_polars_df: DataFrame and LazyFrame both have lazy()
+    schema = lazy.collect_schema()
+    dtypes = [schema[src], schema[dst]]
+    if pl.UInt64 not in dtypes or not any(dtype.is_signed_integer() for dtype in dtypes):
+        return
+    bounds: typing.Dict[str, typing.Tuple[typing.Any, typing.Any]] = {}
+    if isinstance(edges, pl.DataFrame):  # facts describe an eager frame
+        from graphistry.compute.gfql.index.api import get_registry
+
+        registry, edges_engine = get_registry(g), resolve_engine(EngineAbstract.AUTO, edges)
+        for column in (src, dst):
+            fact = registry.get_col_stats_valid("edges", column, g._edges, edges_engine)
+            if fact is not None and fact.null_count == 0 and fact.min_val is not None:
+                bounds[column] = (fact.min_val, fact.max_val)
+    unknown = [column for column in (src, dst) if column not in bounds]
+    if unknown:
+        row = collect_cpu(lazy.select([e for c in unknown for e in (pl.col(c).min().alias("min " + c), pl.col(c).max().alias("max " + c))]))
+        bounds.update({c: (row["min " + c][0], row["max " + c][0]) for c in unknown})
+    if all(low is None or -_FLOAT64_EXACT_INT <= int(low) and int(high) <= _FLOAT64_EXACT_INT for low, high in bounds.values()):
+        return
+    if any(_float64_rounds_some(end.drop_nulls().to_numpy()) for end in collect_cpu(lazy.select(src, dst)).get_columns()):
+        raise ValueError(_ROUNDED_IDS_MESSAGE)

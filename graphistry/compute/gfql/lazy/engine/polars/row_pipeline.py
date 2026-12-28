@@ -3223,6 +3223,7 @@ def _binding_rows_polars_outcome(
     from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from .predicates import filter_by_dict_polars
+    from graphistry.compute.endpoint_utils import check_mixed_sign_ids_exact_polars
 
     def _names(lf: pl.LazyFrame) -> List[str]:
         # LazyFrame column names WITHOUT collecting data (schema-only resolve).
@@ -3246,6 +3247,7 @@ def _binding_rows_polars_outcome(
     src = base_graph._source
     dst = base_graph._destination
     if (nodes is None or node_id is None) and edges is not None:
+        check_mixed_sign_ids_exact_polars(base_graph)  # outside the try: a refusal, not a decline
         try:
             base_graph = base_graph.materialize_nodes()
         except Exception:
