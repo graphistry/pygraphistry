@@ -41,7 +41,7 @@ errors reach the caller. Include a failing case and a successful control.
 3. **Set up.** From a clone: `pip install -e ".[test,polars]"`, then check it worked: `python -c "import graphistry, polars, pytest"`. More detail, Docker and GPU setup are in [DEVELOP.md](DEVELOP.md).
 4. **Check before you push.** `./bin/lint.sh` is the whole lint gate: ruff, the type-hygiene and comment-density ratchets, relative imports, and the quick CI guards `ci_gpu_gate_audit.py` and `ci_cypher_surface_guard.py` (on by default with `LINT_QUICK_GUARDS=1`; set it to `0` to skip those two). On Windows or without Bash, run `ruff check graphistry` and `python bin/ci/ci_type_hygiene_guard.py`, `python bin/ci/ci_comment_density_guard.py`, `python bin/ci/ci_gpu_gate_audit.py`, and `python bin/ci/ci_cypher_surface_guard.py` from the repository root. `./bin/typecheck.sh` runs mypy, and `./bin/check-gfql.sh` runs lint, types and the GFQL tests on pandas and Polars in one go. While you work, run just your test file (`./bin/pytest.sh path/to/test_file.py`); before you push, run `./bin/check-gfql.sh` for a GFQL change (`--changed` is the fast version: it narrows only the pandas step to the test files you added or changed, and runs the whole GFQL test tree when you changed no test file; the Polars lane always runs in full). Tests are exempt from the type-hygiene rules, not from review.
 5. **Open the pull request.** Please use English, our shared working language, so everyone can follow along; machine translation is fine. Open it as a **draft** and fill in the template (the issue it closes, exact commands/test files run, cross-engine/cross-platform matrix, conformance/`tck-gfql` xfail-flip and missing-case check for GFQL, performance assessment, and proof that the named test failed before your change and passes after it — especially important for agent-assisted PRs). Mark it ready when you want review; you can still get feedback while it is a draft. Add a line to `CHANGELOG.md` under `Development`, under the heading that fits: `Added`, `Fixed`, `Changed`, `Docs`, `Tests`, `Infra`, `Performance` or `Breaking`. For a GFQL query change, include a short concrete query example of the impacted shape in both the pull request description and `CHANGELOG.md`.
-6. **Reviewers amplify.** Once your baseline is shown, maintainers run the wider matrix (more Python versions, GPU engines) and review.
+6. **Reviewers amplify.** Maintainers expand version and workload coverage after you demonstrate the affected backend.
 
 ### GFQL changes: engines
 
@@ -51,10 +51,14 @@ GFQL runs on several dataframe engines. For a change under `graphistry/compute/`
 |---|---|---|
 | pandas | yes | `./bin/check-gfql.sh` |
 | Polars (CPU) | yes | `./bin/check-gfql.sh` (it runs `./bin/test-polars.sh`) |
-| cuDF | recommended | needs a GPU: `./bin/check-gfql.sh --cudf` |
-| polars-gpu | recommended | needs a GPU: `./bin/check-gfql.sh --polars-gpu` |
+| cuDF | required for changes to this backend | needs a GPU: `./bin/check-gfql.sh --cudf` |
+| polars-gpu | required for changes to this backend | needs a GPU: `./bin/check-gfql.sh --polars-gpu` |
 
-No GPU? A free Colab T4 runs the GPU engines: see [the GPU notebook path](https://github.com/graphistry/pygraphistry/blob/develop/docs/contributing/gfql-gpu-colab.md). If you cannot run the GPU engines, say so in the pull request; CI and maintainers cover them. New tests should run on every engine the change can affect. Copy the pattern of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py` (`ALL_ENGINES`, `_require_engine`, `_frame`): it parametrizes over `pandas`, `polars`, `cudf` and `polars-gpu` and skips the GPU engines when they are not available.
+**GPU-specific changes, including cuGraph plugins.** Before opening even a draft that changes GPU behavior, run the changed path on a compatible GPU. Include the tested commit, GPU model, runtime and library versions, commands, expected and actual results on base and head, a nearby control and skip counts. A mock, import, CPU fallback or skipped GPU test cannot establish GPU behavior. Without GPU access, contribute a separate CPU reproducer, pandas or Polars reference, fixture or independent expected results. Leave GPU implementation to someone who can run it. See the [GPU notebook and evidence guide](https://github.com/graphistry/pygraphistry/blob/develop/docs/contributing/gfql-gpu-colab.md).
+
+Please leave a short setup tip in the PR or issue for the next GPU contributor. Share what worked or blocked you, including versions and a sanitized command. Reusable tips are welcome in [#3165](https://github.com/graphistry/pygraphistry/issues/3165).
+
+New tests should run on every engine the change can affect. Copy the pattern of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py` (`ALL_ENGINES`, `_require_engine`, `_frame`): it parametrizes over `pandas`, `polars`, `cudf` and `polars-gpu` and skips the GPU engines when they are not available.
 
 ### GFQL changes that can affect performance
 
@@ -71,6 +75,15 @@ Mark a pull request ready when you want review. You can ask questions and get fe
 ### What CI does on a fork pull request
 
 Workflows on a pull request from a fork wait for a maintainer to approve them, so at first you will see little or nothing run: that is expected, not a failure. Before approving, a maintainer reads the diff. Changes to dependencies (`setup.py`, requirement and lock files), CI (`.github/`), scripts (`bin/`) and agent instruction files (`AGENTS.md`, `.agents/`, `.claude/`, `ai/`) need a stated reason in the description and are reviewed first. Run the local checks above so the first CI run is green.
+
+### Who reviewed my contribution?
+
+An AI agent may post from a maintainer’s account. Look at the first line of the reply.
+
+- **Automated review or action** means an agent performed a first pass or acted under standing instructions.
+- **Personal maintainer decision** names the person and what they personally decided. For example, a maintainer can authorize a merge once checks pass while an agent runs the checks and merges. Look for “personally reviewed” to see whether the maintainer inspected the code.
+
+If feedback seems wrong or you want a human review, reply in the same thread. A small example showing what you expected and what happened helps us investigate.
 
 ### What gets reviewed
 

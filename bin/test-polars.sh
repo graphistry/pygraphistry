@@ -34,6 +34,10 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_where_bool_conformance.py
     graphistry/tests/compute/gfql/test_date_predicates_date32_and_params.py
     graphistry/tests/compute/gfql/cypher/test_relationship_projection_multiplicity.py
+    graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
+    graphistry/tests/compute/gfql/index/test_pandas_csr_no_polars.py
+    graphistry/tests/compute/gfql/index/test_explain_engine_plans.py
+
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
     graphistry/tests/compute/gfql/index/test_single_index_decision.py
@@ -83,6 +87,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_fused_row_finish_aggregate.py
     graphistry/tests/compute/gfql/test_q2_scheduled_precollect.py
     graphistry/tests/compute/gfql/test_engine_polars_semi_join_dedupe.py
+    graphistry/tests/compute/gfql/test_engine_polars_destination_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_seed_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
@@ -111,6 +116,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
     graphistry/tests/compute/gfql/test_polars_constant_in.py
     graphistry/tests/compute/gfql/test_polars_seeded_three_hop.py
+    graphistry/tests/compute/gfql/test_polars_lazy_hop_rows.py
     graphistry/tests/compute/gfql/test_polars_converging_row_order.py
     graphistry/tests/compute/gfql/test_polars_seeded_shared_count.py
     graphistry/tests/compute/gfql/test_polars_seeded_small_inputs.py
@@ -254,6 +260,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_fast_routes_missing_values.py
     graphistry/tests/compute/gfql/test_polars_seeded_lazy_missing_values.py
     graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass_cases.py
+    graphistry/tests/compute/gfql/test_polars_binding_open_node.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
     graphistry/tests/compute/gfql/test_searchany_float_categorical_2422.py
@@ -266,6 +275,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_shortest_path_backend_graph_context.py
     graphistry/tests/compute/gfql/test_polars_dtype_classifier_contracts.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_fused_polars.py
+    graphistry/tests/compute/gfql/cypher/test_seeded_two_hop_aggregate_fused_polars.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
@@ -282,6 +292,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_chain_duplicate_node_rows_2051.py
     graphistry/tests/compute/gfql/cypher/test_variable_column_collision.py
     graphistry/tests/compute/test_chain_alias_column_collision.py
+    graphistry/tests/compute/test_same_path_explicit_pandas_polars_input_2758.py
     graphistry/tests/plugins/test_networkx_missing_endpoint_ids.py
     graphistry/tests/compute/test_gfql_op_list_hides_internal_columns.py
     graphistry/tests/compute/gfql/routes/test_route_harness.py
@@ -390,6 +401,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_bridge_polars_graph.py
     graphistry/tests/plugins/test_polars_graph_bridge.py
     graphistry/tests/layout/test_polars_layouts.py
+    graphistry/tests/layout/modularity_weighted/test_modularity_weighted.py
     # These modules were added by WS1a and are otherwise collection-skipped when Polars
     # is absent from the core lane.
     graphistry/tests/compute/test_igraph_polars_amplification.py
