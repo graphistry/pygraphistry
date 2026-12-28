@@ -4,11 +4,13 @@ A relationship MATCH can bind the same node into many rows; the per-alias node
 table collapses that multiplicity, so an aggregate whose value depends on row
 multiplicity (sum/avg/collect/plain count) must run on binding rows instead.
 ``requires_aggregate_bindings`` is the one gate the lowering asks: it covers the
-multiplicity-sensitive family AND the cross-alias shape -- a sole
-multiplicity-INSENSITIVE aggregate (min/max/count DISTINCT) whose clause spans
-two MATCH aliases has no single source table to lower onto at all, and binding
-rows are sound for it because its value is multiplicity-invariant. The lowering's
-force-bindings block still vets each spec before actually engaging.
+multiplicity-sensitive family, multi-hop ``MATCH`` clauses where per-alias tables
+do not enforce Cypher relationship uniqueness across hops, AND the single-hop
+cross-alias shape -- a sole multiplicity-INSENSITIVE aggregate (min/max/count
+DISTINCT) whose clause spans two MATCH aliases has no single source table to lower
+onto at all, and binding rows are sound for it because its value is
+multiplicity-invariant. The lowering's force-bindings block still vets each spec
+before actually engaging.
 """
 from __future__ import annotations
 
@@ -83,6 +85,68 @@ def _clause_spans_multiple_match_aliases(
     return False
 
 
+def max_match_clause_relationship_count(query: "CypherQuery") -> int:
+    """Maximum relationship count inside any single MATCH clause of ``query``."""
+    from graphistry.compute.gfql.cypher.lowering import _match_relationship_count
+
+    return max((_match_relationship_count(clause) for clause in query.matches), default=0)
+
+
+def should_force_with_aggregate_bindings(
+    query: "CypherQuery",
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    max_clause_relationships: int,
+) -> bool:
+    """True when a WITH-stage aggregate should run on binding rows without whole-row collisions."""
+    if not query.with_stages:
+        return False
+    carried_whole_row_aliases = {
+        (item.alias or item.expression.text)
+        for item in query.with_stages[0].clause.items
+        if item.expression.text in alias_targets
+    }
+    return_has_whole_row_alias = any(
+        item.expression.text in carried_whole_row_aliases
+        for item in query.return_.items
+    )
+    return not return_has_whole_row_alias and (
+        len(query.with_stages) == 1
+        or (max_clause_relationships >= 2 and not carried_whole_row_aliases)
+    )
+
+
+def unsound_relationship_aggregate_error(
+    *,
+    aggregate_specs: Sequence["_AggregateSpec"],
+    alias_targets: Mapping[str, ASTObject],
+    active_match_alias: Optional[str],
+    relationship_count: int,
+    max_clause_relationships: Optional[int] = None,
+) -> Optional[str]:
+    """Error message when an aggregate falls off binding rows onto an unsound per-alias table."""
+    if not any(is_multiplicity_sensitive_aggregate(spec) for spec in aggregate_specs):
+        clause_rels = relationship_count if max_clause_relationships is None else max_clause_relationships
+        if aggregate_specs and clause_rels >= 2:
+            return (
+                "This Cypher aggregate over a multi-hop relationship pattern requires per-path "
+                "binding rows to enforce relationship uniqueness, which is not yet supported for "
+                "this query shape."
+            )
+        return None
+    if relationship_count == 0:
+        return None
+    if active_match_alias is not None:
+        active_target = alias_targets.get(active_match_alias)
+        if isinstance(active_target, ASTEdge) and relationship_count == 1:
+            return None
+    return (
+        "This Cypher aggregate would need repeated MATCH rows from a relationship pattern, "
+        "but the current runtime collapses those rows before aggregation. Queries like "
+        "MATCH (a)-[r]->(b) RETURN a, count(*) are not supported yet."
+    )
+
+
 def requires_aggregate_bindings(
     *,
     aggregate_specs: Sequence["_AggregateSpec"],
@@ -90,6 +154,7 @@ def requires_aggregate_bindings(
     clause: "ReturnClause",
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- untyped Cypher query-params mapping
+    max_clause_relationships: Optional[int] = None,
 ) -> bool:
     """True when this clause's aggregates must route to the binding-rows table."""
     if requires_relationship_multiplicity_bindings(
@@ -97,7 +162,12 @@ def requires_aggregate_bindings(
         relationship_count=relationship_count,
     ):
         return True
-    if relationship_count <= 0 or not aggregate_specs or len(alias_targets) < 2:
+    if relationship_count <= 0 or not aggregate_specs:
+        return False
+    clause_rels = relationship_count if max_clause_relationships is None else max_clause_relationships
+    if clause_rels >= 2:
+        return True
+    if len(alias_targets) < 2:
         return False
     return _clause_spans_multiple_match_aliases(
         clause,

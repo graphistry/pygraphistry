@@ -73,8 +73,11 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
     distinct_aggregate_expr_text as _distinct_aggregate_expr_text,
     is_anonymous_endpoint_count as _is_anonymous_endpoint_count,
     is_multiplicity_sensitive_aggregate as _is_multiplicity_sensitive_aggregate,
+    max_match_clause_relationship_count as _max_match_clause_relationship_count,
     per_path_aggregate_bindings_apply as _per_path_aggregate_bindings_apply,
     requires_aggregate_bindings as _requires_aggregate_bindings,
+    should_force_with_aggregate_bindings as _should_force_with_aggregate_bindings,
+    unsound_relationship_aggregate_error as _unsound_relationship_aggregate_error,
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import (
     aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
@@ -515,6 +518,7 @@ class _StageScope:
     relationship_count: int
     allowed_match_aliases: Set[str] = field(default_factory=set)
     node_entity_columns: Set[str] = field(default_factory=set)
+    max_clause_relationships: int = 0
 
 
 @dataclass(frozen=True)
@@ -2655,26 +2659,21 @@ def _reject_unsound_relationship_multiplicity_aggregates_common(
     alias_targets: Mapping[str, ASTObject],
     active_match_alias: Optional[str],
     relationship_count: int,
+    max_clause_relationships: Optional[int] = None,
     field: str,
     value: Any,
     line: int,
     column: int,
 ) -> None:
-    if not any(_is_multiplicity_sensitive_aggregate(spec) for spec in aggregate_specs):
-        return
-    if relationship_count == 0:
-        return
-    if active_match_alias is not None:
-        active_target = alias_targets.get(active_match_alias)
-        if isinstance(active_target, ASTEdge) and relationship_count == 1:
-            return
-    raise _unsupported(
-        "This Cypher aggregate would need repeated MATCH rows from a relationship pattern, but the current runtime collapses those rows before aggregation. Queries like MATCH (a)-[r]->(b) RETURN a, count(*) are not supported yet.",
-        field=field,
-        value=value,
-        line=line,
-        column=column,
+    msg = _unsound_relationship_aggregate_error(
+        aggregate_specs=aggregate_specs,
+        alias_targets=alias_targets,
+        active_match_alias=active_match_alias,
+        relationship_count=relationship_count,
+        max_clause_relationships=max_clause_relationships,
     )
+    if msg is not None:
+        raise _unsupported(msg, field=field, value=value, line=line, column=column)
 
 
 def _reject_unsound_relationship_multiplicity_aggregates(
@@ -2692,6 +2691,7 @@ def _reject_unsound_relationship_multiplicity_aggregates(
         alias_targets=alias_targets,
         active_match_alias=active_match_alias,
         relationship_count=_match_relationship_count(merged_match),
+        max_clause_relationships=_max_match_clause_relationship_count(query),
         field=query.return_.kind,
         value=[item.expression.text for item in query.return_.items],
         line=query.return_.span.line,
@@ -4678,19 +4678,20 @@ def _build_initial_row_scope(
         )
     ):
         binding_row_aliases = set(alias_targets.keys())
+    max_clause_relationships = _max_match_clause_relationship_count(query)
     if _requires_aggregate_bindings(
         aggregate_specs=stage_aggregate_specs,
         relationship_count=relationship_count,
         clause=stage_clause,
         alias_targets=alias_targets,
         params=params,
+        max_clause_relationships=max_clause_relationships,
+    ) and _should_force_with_aggregate_bindings(
+        query,
+        alias_targets=alias_targets,
+        max_clause_relationships=max_clause_relationships,
     ):
-        return_has_whole_row_alias = any(
-            item.expression.text in alias_targets
-            for item in query.return_.items
-        )
-        if len(query.with_stages) == 1 and not return_has_whole_row_alias:
-            binding_row_aliases = set(alias_targets.keys())
+        binding_row_aliases = set(alias_targets.keys())
     binding_row_aliases.update(
         _binding_row_aliases_for_row_where(
             lowered.row_where,
@@ -4824,6 +4825,7 @@ def _build_initial_row_scope(
             projected_columns={},
             seed_rows=seed_rows,
             relationship_count=relationship_count,
+            max_clause_relationships=max_clause_relationships,
         )
 
 
@@ -5060,6 +5062,7 @@ def _lower_match_alias_aggregate_stage(
             alias_targets=scope.alias_targets,
             active_match_alias=active_alias,
             relationship_count=scope.relationship_count,
+            max_clause_relationships=scope.max_clause_relationships,
             field=stage.clause.kind,
             value=[item.expression.text for item in stage.clause.items],
             line=stage.clause.span.line,
@@ -7145,12 +7148,14 @@ def _lower_general_row_projection(
         )
     )
     forced_binding_row_aliases = False
+    max_clause_relationships = _max_match_clause_relationship_count(query)
     requires_bindings = _requires_aggregate_bindings(
         aggregate_specs=aggregate_specs,
         relationship_count=relationship_count,
         clause=query.return_,
         alias_targets=alias_targets,
         params=params,
+        max_clause_relationships=max_clause_relationships,
     )
     if requires_bindings and _per_path_aggregate_bindings_apply(
         query,
@@ -7212,7 +7217,7 @@ def _lower_general_row_projection(
             except GFQLValidationError:
                 can_force_bindings = False
         if can_force_bindings and base_active_alias is not None:
-            if isinstance(alias_targets.get(base_active_alias), ASTEdge):
+            if isinstance(alias_targets.get(base_active_alias), ASTEdge) and max_clause_relationships < 2:
                 can_force_bindings = False
         if can_force_bindings and base_active_alias is not None:
             for agg_spec in aggregate_specs:

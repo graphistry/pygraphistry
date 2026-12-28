@@ -287,3 +287,204 @@ def test_variable_length_and_filtered_relationship_aggregates(query: str, expect
     nodes = pd.DataFrame({"id": ["a", "b", "c", "d"], "k": ["X", "Y", "X", "Y"]})
     edges = pd.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "c", "d", "a"], "w": [1.0, 2.0, 4.0, 8.0, 16.0]})
     assert _rows(_run(nodes, edges, query, "pandas")) == sorted(expected, key=repr)
+
+
+TWO_HOP_DIRECTIONS: List[Tuple[str, str, str, str]] = [
+    ("fwd_fwd", "-[r1]->", "-[r2]->", "MATCH (a)-[]->(b)-[]->(c)"),
+    ("rev_rev", "<-[r1]-", "<-[r2]-", "MATCH (a)<-[]-(b)<-[]-(c)"),
+    ("fwd_rev", "-[r1]->", "<-[r2]-", "MATCH (a)-[]->(b)<-[]-(c)"),
+    ("rev_fwd", "<-[r1]-", "-[r2]->", "MATCH (a)<-[]-(b)-[]->(c)"),
+    ("fwd_undir", "-[r1]->", "-[r2]-", "MATCH (a)-[]->(b)-[]-(c)"),
+    ("rev_undir", "<-[r1]-", "-[r2]-", "MATCH (a)<-[]-(b)-[]-(c)"),
+    ("undir_undir", "-[r1]-", "-[r2]-", "MATCH (a)-[]-(b)-[]-(c)"),
+]
+
+
+def _hop_steps(edges: pd.DataFrame, direction: str) -> List[Tuple[Any, Any, Dict[Any, Any]]]:
+    steps: List[Tuple[Any, Any, Dict[Any, Any]]] = []
+    for e in edges.to_dict("records"):
+        if "->" in direction:
+            steps.append((e["s"], e["d"], e))
+        elif "<-" in direction:
+            steps.append((e["d"], e["s"], e))
+        else:
+            steps.append((e["s"], e["d"], e))
+            if e["s"] != e["d"]:
+                steps.append((e["d"], e["s"], e))
+    return steps
+
+
+def _two_hop_trails(
+    nodes: pd.DataFrame,
+    edges: pd.DataFrame,
+    dir1: str,
+    dir2: str,
+) -> List[Path]:
+    by_id = {r["id"]: r for r in nodes.to_dict("records")}
+    first = _hop_steps(edges, dir1)
+    second_by_src: Dict[Any, List[Tuple[Any, Dict[Any, Any]]]] = defaultdict(list)
+    for u, v, e in _hop_steps(edges, dir2):
+        second_by_src[u].append((v, e))
+    out: List[Path] = []
+    for a_id, b_id, e1 in first:
+        for c_id, e2 in second_by_src.get(b_id, ()):
+            if e1["eid"] == e2["eid"]:
+                continue
+            out.append({"a": by_id[a_id], "r1": e1, "b": by_id[b_id], "r2": e2, "c": by_id[c_id]})
+    return out
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name, dir1, dir2, match_clause", TWO_HOP_DIRECTIONS, ids=[d[0] for d in TWO_HOP_DIRECTIONS])
+def test_multihop_insensitive_aggregates_exclude_reused_edge_all_directions(
+    engine: str,
+    name: str,
+    dir1: str,
+    dir2: str,
+    match_clause: str,
+) -> None:
+    if name in ("fwd_fwd", "rev_rev"):
+        nodes = pd.DataFrame({"id": ["a"], "score": pd.Series([10.0], dtype="float64")})
+        edges = pd.DataFrame({"s": ["a"], "d": ["a"], "eid": [0]})
+    else:
+        nodes = pd.DataFrame({"id": ["a", "b"], "score": pd.Series([10.0, 20.0], dtype="float64")})
+        edges = pd.DataFrame({"s": ["a"], "d": ["b"], "eid": [0]})
+    assert _two_hop_trails(nodes, edges, dir1, dir2) == []
+    agg = _run(
+        nodes,
+        edges,
+        f"{match_clause} RETURN count(DISTINCT c.id) AS cnt, min(c.score) AS lo, max(c.score) AS hi",
+        engine,
+    )
+    distinct_rows = _run(nodes, edges, f"{match_clause} RETURN DISTINCT c.id AS cid", engine)
+    assert _rows(agg) == [(0, None, None)]
+    assert int(_rows(agg)[0][0]) == len(distinct_rows) == 0
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name, dir1, dir2, match_clause", TWO_HOP_DIRECTIONS, ids=[d[0] for d in TWO_HOP_DIRECTIONS])
+def test_multihop_insensitive_aggregates_match_trail_oracle_and_return_distinct(
+    engine: str,
+    name: str,
+    dir1: str,
+    dir2: str,
+    match_clause: str,
+) -> None:
+    for seed in (3, 11, 29):
+        nodes, edges = _graph(seed)
+        trails = _two_hop_trails(nodes, edges, dir1, dir2)
+        c_ids = {p["c"]["id"] for p in trails}
+        c_scores = _vals(trails, "c", "score")
+        expected = [(len(c_ids), min(c_scores) if c_scores else None, max(c_scores) if c_scores else None)]
+        agg = _run(
+            nodes,
+            edges,
+            f"{match_clause} RETURN count(DISTINCT c.id) AS cnt, min(c.score) AS lo, max(c.score) AS hi",
+            engine,
+        )
+        distinct_rows = _run(nodes, edges, f"{match_clause} RETURN DISTINCT c.id AS cid", engine)
+        assert _rows(agg) == expected
+        assert int(_rows(agg)[0][0]) == len(distinct_rows)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_multihop_insensitive_aggregates_edge_props_anonymous_with_and_separate_match(engine: str) -> None:
+    nodes = pd.DataFrame({"id": ["a", "b"], "score": pd.Series([10.0, 20.0], dtype="float64")})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"], "w": pd.Series([7.0], dtype="float64"), "eid": [0]})
+    assert _rows(_run(nodes, edges, "MATCH ()-[]->()-[]-(c) RETURN count(DISTINCT c.id) AS cnt", engine)) == [(0,)]
+    assert _rows(_run(
+        nodes, edges,
+        "MATCH (a)-[r1]->(b)<-[r2]-(c) RETURN count(DISTINCT r2.w) AS cnt, min(r2.w) AS lo, max(r2.w) AS hi",
+        engine,
+    )) == [(0, None, None)]
+    assert _rows(_run(
+        nodes, edges,
+        "MATCH (a {id: 'b'}) MATCH (a)<-[r1]-(b)-[r2]->(c) RETURN min(r2.w) AS lo",
+        engine,
+    )) == [(None,)]
+    assert _rows(_run(
+        nodes, edges,
+        "MATCH (a)-[]->(b)<-[]-(c) WITH count(DISTINCT c.id) AS n RETURN n",
+        engine,
+    )) == [(0,)]
+    assert _rows(_run(
+        nodes, edges,
+        "MATCH (a)-[]->(b)<-[]-(c) WITH count(DISTINCT c.id) AS n WITH n RETURN n",
+        engine,
+    )) == [(0,)]
+    assert _rows(_run(
+        nodes, edges,
+        "MATCH (a)-[]->(b)<-[]-(c) WITH c.id AS a, count(DISTINCT c.id) AS n RETURN a, n",
+        engine,
+    )) == []
+    # Separate single-hop MATCH clauses may bind the same relationship independently.
+    assert _rows(_run(
+        nodes, edges,
+        "MATCH (a)-[]->(b) MATCH (b)<-[]-(c) RETURN count(DISTINCT c.id) AS cnt",
+        engine,
+    )) == [(1,)]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_multihop_insensitive_aggregates_fixed_point_and_whole_row_failfast(engine: str) -> None:
+    nodes = pd.DataFrame({"id": ["a", "b", "d"], "score": pd.Series([10.0, 20.0, 30.0], dtype="float64")})
+    edges = pd.DataFrame({"s": ["b", "b"], "d": ["a", "d"], "w": pd.Series([1.0, 2.0], dtype="float64"), "eid": [0, 1]})
+    out = _run(
+        nodes,
+        edges,
+        "MATCH (a {id: 'a'})<-[*]-(b)-[]->(c) RETURN count(DISTINCT c.id) AS cnt, min(c.score) AS lo",
+        engine,
+    )
+    assert _rows(out) == [(1, 30.0)]
+    with pytest.raises(GFQLValidationError):
+        _run(nodes, edges, "MATCH (a)-[]->(b)<-[]-(c) WITH a, count(DISTINCT c.id) AS n RETURN a, n", engine)
+    with pytest.raises(GFQLValidationError):
+        _run(nodes, edges, "MATCH (a)-[r1]->(b)<-[r2]-(c) RETURN r2, min(r2.w) AS lo", engine)
+
+
+def test_requires_aggregate_bindings_pins_max_clause_relationships() -> None:
+    from graphistry.compute.gfql.cypher.aggregate_bindings import requires_aggregate_bindings
+
+    query, specs, _, targets = _gate_inputs("a.id", "a.id", "min")
+    assert requires_aggregate_bindings(
+        aggregate_specs=specs,
+        relationship_count=2,
+        clause=query.return_,
+        alias_targets=targets,
+        params=None,
+        max_clause_relationships=1,
+    ) is False
+    assert requires_aggregate_bindings(
+        aggregate_specs=specs,
+        relationship_count=2,
+        clause=query.return_,
+        alias_targets=targets,
+        params=None,
+        max_clause_relationships=2,
+    ) is True
+    nodes = pd.DataFrame({"id": ["a", "b", "c", "d"]})
+    edges = pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "d"]})
+    out = _run(nodes, edges, "MATCH (a)-[r*1..2]->(b) MATCH (b)-[]->(c) RETURN count(DISTINCT c.id) AS cnt", "pandas")
+    assert _rows(out) == [(2,)]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_multihop_insensitive_aggregates_preserve_int64_precision_and_nan_null_rules(engine: str) -> None:
+    big1 = 9007199254740993
+    big2 = 9007199254740995
+    nodes = pd.DataFrame({
+        "id": pd.Series([1, 2, big1, big2], dtype="int64"),
+        "score": pd.Series([1.0, float("nan"), float("nan"), 4.5], dtype="float64"),
+    })
+    edges = pd.DataFrame({
+        "s": pd.Series([1, 2, 2], dtype="int64"),
+        "d": pd.Series([2, big1, big2], dtype="int64"),
+    })
+    out = _run(
+        nodes,
+        edges,
+        "MATCH (a)-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS cnt, min(c.score) AS lo, max(c.score) AS hi",
+        engine,
+    )
+    assert _rows(out) == [(2, 4.5, 4.5)]
+
