@@ -1750,9 +1750,11 @@ def _execute_compiled_query_via_physical_plan(
         joined_result = _apply_connected_optional_match(
             base_graph,
             connected_optional_match,
+            # Whole-entity projection consumes intermediate bindings, not final RETURN names.
             output_columns=(
-                () if compiled_extras is None or not compiled_extras.scope_stack
-                else tuple(compiled_extras.scope_stack[-1].schema.columns)
+                tuple(compiled_extras.scope_stack[-1].schema.columns)
+                if compiled_query.result_projection is None and compiled_extras is not None and compiled_extras.scope_stack
+                else ()
             ),
             engine=engine,
             policy=policy,

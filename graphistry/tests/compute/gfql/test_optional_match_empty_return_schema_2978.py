@@ -59,3 +59,17 @@ def test_nonempty_required_match_keeps_rows(graph_and_engine, seed, expected):
     assert list(out.columns) == ["last", "first", "b.id"]
     records = out.astype(object).where(out.notna(), None).to_dict("records")
     assert records == expected
+
+
+@pytest.mark.parametrize("projection", [
+    "a, b.id AS related",
+    "DISTINCT a AS first, b.id AS related ORDER BY related",
+    "b.id AS related, b AS second, a AS first",
+])
+def test_empty_required_match_with_whole_node(graph_and_engine, projection):
+    g, engine = graph_and_engine
+    query = f"MATCH (a {{id: 99}})-[:F]->(b) OPTIONAL MATCH (b)-[:F]->(c) RETURN {projection}"
+    out = g.gfql(query, engine=engine)._nodes
+
+    assert out is not None
+    assert len(out) == 0
