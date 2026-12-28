@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `time_ring_layout()` accepts a time zone aware column, such as the result of `pd.to_datetime(..., utc=True)`. It raised `TypeError`, also when it had picked the column itself. Rings and labels use the column's local time.
 
+### Docs
+
+- Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues
