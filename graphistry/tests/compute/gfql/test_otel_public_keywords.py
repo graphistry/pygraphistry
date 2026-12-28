@@ -1,7 +1,9 @@
 """With tracing on, every keyword of a traced function reaches its span-attribute callback."""
+import ast
 import importlib
 import inspect
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import pandas as pd
@@ -27,6 +29,8 @@ TRACED: Dict[str, Tuple[Callable[..., Any], Callable[..., Any]]] = {
     "plot": (PlotterBase.plot, _plot_otel_attrs),
     "featurize": (FeatureMixin.featurize, _featurize_otel_attrs),
 }
+#: Decorated in source but not wrapped at run time: the decorator sits on an ``@overload`` (#3170 moves it).
+DECORATED_ON_AN_OVERLOAD = {"umap"}
 
 
 @pytest.fixture
@@ -57,6 +61,36 @@ def test_the_attribute_callback_accepts_every_parameter_of_its_traced_function(n
     assert missing == []
 
 
+def test_every_traced_function_is_listed() -> None:
+    root = Path(graphistry.__file__).resolve().parent
+    found = set()
+    for path in root.rglob("*.py"):
+        if "tests" in path.relative_to(root).parts or path.name == "otel.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_bytes(), str(path))):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if (isinstance(target, ast.Name) and target.id == "otel_traced") or (
+                        isinstance(target, ast.Attribute) and target.attr == "otel_traced"):
+                    found.add(node.name)
+    assert found == set(TRACED) | DECORATED_ON_AN_OVERLOAD
+
+
+@pytest.mark.parametrize("name", list(TRACED))
+def test_the_attribute_callback_binds_positional_arguments_to_the_same_names(name: str) -> None:
+    traced, callback = TRACED[name]
+    accepted = inspect.signature(callback).parameters.values()
+    wanted = inspect.signature(traced).parameters
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    if not any(param.kind is param.VAR_POSITIONAL for param in accepted):
+        passed = [key for key, param in wanted.items() if param.kind in positional]
+        assert [param.name for param in accepted if param.kind in positional][:len(passed)] == passed
+    required = [param.name for param in accepted if param.kind in positional and param.default is param.empty]
+    assert all(key in wanted and wanted[key].default is inspect.Parameter.empty for key in required)
+
+
 @pytest.mark.parametrize("method, span, kwargs", [
     ("gfql", "gfql.run", {"validate": True}),
     ("gfql", "gfql.run", {"shortest_path_backend": "auto"}),
@@ -80,5 +114,7 @@ def test_a_traced_gfql_call_on_polars_frames_runs_without_any_keyword(spans: Spa
     pl = pytest.importorskip("polars")
     graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}), "id").edges(pl.DataFrame({"src": [0], "dst": [1]}), "src", "dst")
     assert graph.gfql("MATCH (a) RETURN a.id AS x ORDER BY x")._nodes.rows() == [(0,), (1,)]
+    assert "gfql.run" in [name for name, _ in spans]
+    spans.clear()
     assert graph.gfql([n()])._nodes.height == 2
-    assert [name for name, _ in spans].count("gfql.run") >= 2
+    assert "gfql.run" in [name for name, _ in spans]
