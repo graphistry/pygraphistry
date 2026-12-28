@@ -1481,3 +1481,31 @@ def test_two_hop_edge_match_admission_declines_unsafe_shapes(case):
         ) is None
         return
     assert _two_hop_edge_matches(rows, None, "e1", "e2") is None
+
+
+@pytest.mark.parametrize("tail, expected", [
+    ("ORDER BY target_id", [2, 3, 5, 6, 7]),
+    ("ORDER BY target_id DESC LIMIT 2", [7, 6]),
+    ("ORDER BY target_id SKIP 1 LIMIT 3", [3, 5, 6]),
+])
+def test_eager_seeded_two_hop_distinct_end_to_end(tail, expected):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.index import index_trace
+
+    nodes = pl.DataFrame({"id": list(range(12))})
+    edges = pl.DataFrame({
+        "src": [0, 0, 1, 4, 4, 8, 9, 9, 10, 0],
+        "dst": [4, 8, 9, 5, 6, 7, 2, 3, 11, 4],
+        "edge_type": ["T"] * 10,
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) WHERE a.id IN [0, 1] "
+        "RETURN DISTINCT c.id AS target_id " + tail
+    )
+    with index_trace() as trace:
+        out = g.gfql(query, engine="polars")._nodes
+    assert isinstance(out, pl.DataFrame)
+    assert out["target_id"].to_list() == expected
+    assert any(dict(step).get("seam") == "seeded_lazy_two_hop" and dict(step).get("served") for step in trace)
+    assert g._nodes is nodes and g._edges is edges  # the caller's graph keeps its eager frames
