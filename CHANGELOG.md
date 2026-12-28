@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- Added a private CPU forward adjacency adapter for the candidate step in queries such as `g.hop(seeds, hops=1, limits=HopLimits(), engine="polars")`. It checks the candidate count and remaining workspace before returning physical positions. Public dispatch is unchanged.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
