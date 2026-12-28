@@ -3287,7 +3287,10 @@ def _execute_two_hop_count_fast_path(
     engine: Union[EngineAbstract, str],
     reentry_start_nodes: Optional[DataFrameT] = None,
     unique_seeds: Optional[Tuple[str, DataFrameT]] = None,
+    policy: Optional[PolicyDict] = None,
 ) -> Optional[Plottable]:
+    if policy:
+        return None  # the chain hooks fire only on the full path
     if reentry_start_nodes is not None and unique_seeds is None:
         # same seed-blindness as the grouped-aggregate path above
         return None

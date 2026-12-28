@@ -25,6 +25,9 @@ SHAPES = [
     ("named-rows-where", NAMED + [call("rows"), call("where_rows", {"expr": "a.p > 1"})], {}),
     ("cypher-match", "MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
     ("cypher-count", "MATCH (a)-[r]->(b) RETURN count(*) AS c", {}),
+    ("cypher-two-hop-count", "MATCH (a)-[]->(b)-[]->(c) RETURN count(*) AS c", {}),
+    ("cypher-two-hop-count-seeded", "MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(*) AS c", {}),
+    ("cypher-two-hop-distinct", "MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS c", {}),
     ("cypher-group", "MATCH (a)-[r]->(b) RETURN a.id AS a, count(*) AS c ORDER BY a", {}),
     ("cypher-optional", "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
     ("cypher-union", "MATCH (a) RETURN a.id AS a UNION MATCH (b) RETURN b.id AS a", {}),
@@ -125,6 +128,15 @@ def test_denial_outcome_and_later_events_match_pandas(name, query, extra):
     fired = {event[0] for event in _run("pandas", query, extra)[1]}
     for hook in sorted(fired):
         assert _run("polars", query, extra, deny=(hook,)) == _run("pandas", query, extra, deny=(hook,)), hook
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("name", ["cypher-two-hop-count", "cypher-two-hop-count-seeded", "cypher-two-hop-distinct"])
+def test_a_two_hop_count_runs_the_chain_hooks_and_a_denial_stops_it(name, engine):
+    query = dict((shape, text) for shape, text, _ in SHAPES)[name]
+    fired = [event[0] for event in _run(engine, query, {})[1]]
+    assert "prechain" in fired and "postchain" in fired
+    assert _run(engine, query, {}, deny=("prechain",))[0][:2] == ("prechain", "no prechain")
 
 
 def _serialized(value):

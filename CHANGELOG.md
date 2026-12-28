@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL policy hooks on two-hop counts**: `MATCH (a)-[]->(b)-[]->(c) RETURN count(*)` and the seeded `count(DISTINCT c.prop)` form were answered by a shortcut that never ran the chain policy hooks, so a `prechain` denial did not stop them (pandas and Polars for `count(*)`; Polars for the distinct count). With a policy the query now takes the full path, and the hooks fire and can deny as for any other chain.
 - **GFQL two-hop path counts** (#3083): Polars now widens degree counters before multiplication and summation for queries such as `MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) RETURN count(*) AS paths`, preventing silent UInt32 overflow on high-degree sparse graphs.
 
 - **GFQL Cypher `OR` across two aliases with a built index** keeps integer ids beyond 2**53 that share a list with a float. `MATCH (a)-[]->(b) WHERE a.id IN [9007199254740993, 1.0] OR b.id = 102 RETURN a.id, b.id` could silently drop the row of 9007199254740993.

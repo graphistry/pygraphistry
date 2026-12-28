@@ -1859,7 +1859,7 @@ def _execute_compiled_query_via_physical_plan(
             "two_hop_count",
             lambda: _execute_two_hop_count_fast_path(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes,
-                unique_seeds=unique_seeds))
+                unique_seeds=unique_seeds, policy=policy))
         if fast_count is not None:
             return _count_the_null_row(fast_count, compiled_query.empty_result_row, engine=engine)
         fast_hop = _try_fast(
