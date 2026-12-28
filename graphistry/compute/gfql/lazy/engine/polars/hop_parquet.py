@@ -146,8 +146,9 @@ def _visit(
             break
         sources = pl.concat([sources, frontier])
         if step + 1 == hops and stop > len(edge_ids) + 1:
-            # Read all expanded sources in file order, then advance only the current frontier.
-            key_rows = _last_key_rows(edges, src, sources, stop, limits, deadline)
+            # Prior matches cannot rejoin the frontier, so n scan rows need at most 2*n - len(edge_ids) slots.
+            probe = min(limits.max_edges + 1, stop + len(edge_ids) // 2)
+            key_rows = _last_key_rows(edges, src, sources, probe, limits, deadline)
         if key_rows is None:
             candidates = _bounded_scan(
                 _filter_ids(edges, src, frontier, sparse=True).filter(pl.col(dst).is_not_null()).select(src, dst, edge),

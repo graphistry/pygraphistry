@@ -191,3 +191,45 @@ def test_known_dangling_row_skips_later_speculation(tmp_path: Path) -> None:
     with patch.object(hp, "_last_key_rows", side_effect=AssertionError("ineligible")):
         out = g.hop(nodes.head(1), hops=2, limits=HopLimits())
     assert out._edges["rid"].to_list() == [7, 9]
+
+
+@pytest.mark.parametrize("budget,size,rehydrations", [
+    (323, 6, 2), (324, 6, 1), (324, 7, 2), (324, 8, 2), (377, 7, 2), (378, 7, 1),
+])
+def test_last_frontier_uses_only_its_share_of_key_workspace(
+    tmp_path: Path, budget: int, size: int, rehydrations: int,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    # Three earlier matches leave one extra probe slot. At 324 bytes, only <7 rows prove completeness.
+    nodes = pl.DataFrame({"id": [5, 3, 1, 2, 4]})
+    edges = pl.DataFrame({
+        "s": [2, 1, 2, 1, 1, 3, 3, 2], "d": [4, 2, 4, 2, 3, 5, 4, 5], "eid": list(range(11, 19)),
+    }).head(size)
+    nodes.write_parquet(tmp_path / "n")
+    edges.write_parquet(tmp_path / "e", row_group_size=2)
+    graph = graphistry.nodes(pl.scan_parquet(tmp_path / "n"), "id").edges(
+        pl.scan_parquet(tmp_path / "e"), "s", "d", "eid",
+    )
+    with patch.object(hp, "_rehydrate", wraps=hp._rehydrate) as reads:
+        result = _run(graph, limits=HopLimits(max_edges=8, max_result_bytes=budget))
+    assert_frame_equal(result._nodes, nodes)
+    assert_frame_equal(result._edges, edges)
+    assert reads.call_count == rehydrations
+
+
+@pytest.mark.parametrize("last", [None, 99])
+def test_full_key_prefix_can_hide_a_duplicate_on_an_unmatched_row(
+    tmp_path: Path, last: Optional[int],
+) -> None:
+    pl.DataFrame({"id": [1, 2, 3, 4, 5]}).write_parquet(tmp_path / "n")
+    # The seventh row fills the enlarged prefix. Only the eighth repeats a selected ID.
+    pl.DataFrame({
+        "s": [2, 1, 2, 1, 1, 3, 3, 2], "d": [4, 2, 4, 2, 3, 5, 4, last],
+        "eid": [11, 12, 13, 14, 15, 16, 17, 12],
+    }).write_parquet(tmp_path / "e", row_group_size=1)
+    graph = graphistry.nodes(pl.scan_parquet(tmp_path / "n"), "id").edges(
+        pl.scan_parquet(tmp_path / "e"), "s", "d", "eid",
+    )
+    with pytest.raises(HopLimitError, match="rehydration rows"):
+        _run(graph, limits=HopLimits(max_edges=7, max_result_bytes=324))
