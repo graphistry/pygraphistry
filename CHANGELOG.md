@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Cypher on Polars**: `MATCH (a)-[:X]->()<-[:X*]-(d) RETURN d.id AS target` now excludes edges already used earlier in the path. A single edge cannot take the path back to its start. Two parallel edges still allow two return paths.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues

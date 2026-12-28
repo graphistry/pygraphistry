@@ -43,6 +43,7 @@ def _directed_varlen_reachable_polars(
     max_hops: int,
     trail_cols_in: Optional[List[str]] = None,
     ident_col: str = DEFAULT_ROW_EDGE_IDENTITY_COL,
+    carry_trail: bool = True,
 ) -> Tuple["pl.LazyFrame", List[str]]:
     """Bounded DIRECTED variable-length expansion of a bindings path bag.
 
@@ -77,9 +78,10 @@ def _directed_varlen_reachable_polars(
                 current = current.filter(
                     (pl.col(ident_col) != pl.col(used_col)) | pl.col(used_col).is_null()
                 )
-            hop_trail_col = trail_column_name(len(outer_trail) + len(segment_trail_cols))
-            current = current.rename({ident_col: hop_trail_col})
-            segment_trail_cols.append(hop_trail_col)
+            if carry_trail:
+                hop_trail_col = trail_column_name(len(outer_trail) + len(segment_trail_cols))
+                current = current.rename({ident_col: hop_trail_col})
+                segment_trail_cols.append(hop_trail_col)
         current = current.drop(WALK_CURRENT_COL).rename({WALK_TO_COL: WALK_CURRENT_COL})
         current = current.select(state_cols + segment_trail_cols)
         if hop >= min_hops:
@@ -95,6 +97,9 @@ def _directed_fixed_point_binding_rows_polars(
     state_cols: List[str],
     *,
     min_hops: int,
+    trail_cols_in: Optional[List[str]] = None,
+    ident_col: str = DEFAULT_ROW_EDGE_IDENTITY_COL,
+    carry_trail: bool = True,
 ) -> Tuple["pl.LazyFrame", List[str]]:
     """Unbounded DIRECTED variable-length binding rows (``-[*0..]->`` / ``-[*]->``), #1709.
 
@@ -164,5 +169,6 @@ def _directed_fixed_point_binding_rows_polars(
 
     # (b) the SAME bounded expansion the `-[*1..k]->` arm runs, with max_hops = depth.
     return _directed_varlen_reachable_polars(
-        state, pairs_lf, state_cols, min_hops=min_hops, max_hops=depth
+        state, pairs_lf, state_cols, min_hops=min_hops, max_hops=depth,
+        trail_cols_in=trail_cols_in, ident_col=ident_col, carry_trail=carry_trail,
     )

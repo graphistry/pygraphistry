@@ -474,3 +474,111 @@ def test_named_range_filter_keeps_endpoint_support(engine, pattern):
     })
     query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN y.id AS y ORDER BY y"
     assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [1, 2]
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("fixture,start,pattern,expected", [
+    ("LINE", "p1", "-[:KNOWS]->()<-[:KNOWS*]-", []),
+    ("LINE", "p4", "<-[:KNOWS]-()-[:KNOWS*]->", []),
+    ("PARA", "a", "-[:KNOWS]->()<-[:KNOWS*]-", ["a", "a"]),
+    ("LINE", "p1", "-[:KNOWS]->()-[:KNOWS*]->", ["p3", "p4"]),
+])
+def test_unbounded_segment_excludes_previously_used_edges(engine, fixture, start, pattern, expected):
+    """Two parallel edges permit two return trails. One edge cannot serve both hops."""
+    query = f"MATCH (a {{id:'{start}'}}){pattern}(d) RETURN d.id AS target ORDER BY target"
+    if engine == "polars-lazy":
+        nodes, edges = FIXTURES[fixture]
+        graph = graphistry.nodes(pl.from_pandas(nodes).lazy(), "id").edges(pl.from_pandas(edges).lazy(), "s", "d")
+        result = graph.gfql(query, engine="polars")._nodes
+        if isinstance(result, pl.LazyFrame):
+            result = result.collect()
+    else:
+        result = _run(fixture, query, engine)
+    assert result["target"].to_list() == expected
+
+
+@polars_only
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_unbounded_binding_rows_pass_edge_identity_to_next_segment(lazy, count):
+    """Check binding rows directly because Cypher prunes nonterminal ranges before this step."""
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+
+    nodes = pl.DataFrame({"id": [0, 1]})
+    edges = pl.DataFrame({"s": [0] * count, "t": [1] * count})
+    graph = graphistry.nodes(nodes.lazy() if lazy else nodes, "id").edges(edges.lazy() if lazy else edges, "s", "t")
+    ops = [
+        graphistry.n({"id": 0}, name="a"),
+        graphistry.e_forward(to_fixed_point=True),
+        graphistry.n(name="b"),
+        graphistry.e_reverse(),
+        graphistry.n(name="d"),
+    ]
+    result = binding_rows_polars(graph, [op.to_json() for op in ops])
+    assert result is not None
+    rows = result._nodes
+    if isinstance(rows, pl.LazyFrame):
+        rows = rows.collect()
+    assert rows["d"].to_list() == [0] * (count * (count - 1))
+
+
+@polars_only
+@pytest.mark.parametrize("first_unbounded", [False, True])
+def test_unbounded_binding_rows_share_lazy_edge_positions(first_unbounded):
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+
+    # An unordered source may return the same graph in different orders across scans.
+    scans = 0
+
+    def reorder(frame):
+        nonlocal scans
+        scans += 1
+        return frame.reverse() if scans == 1 else frame
+
+    edges = pl.DataFrame({"s": [0, 2], "t": [1, 1]}).lazy().map_batches(
+        reorder, projection_pushdown=False, predicate_pushdown=False
+    )
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2]}).lazy(), "id").edges(edges, "s", "t")
+    ops = [
+        graphistry.n({"id": 0}, name="a"),
+        graphistry.e_forward(to_fixed_point=first_unbounded),
+        graphistry.n(name="b"),
+        graphistry.e_reverse(to_fixed_point=not first_unbounded),
+        graphistry.n(name="d"),
+    ]
+    result = binding_rows_polars(graph, [op.to_json() for op in ops])
+    assert result is not None
+    rows = result._nodes
+    if isinstance(rows, pl.LazyFrame):
+        rows = rows.collect()
+    assert rows["d"].to_list() == [2]
+    assert scans == 1
+
+
+@polars_only
+@pytest.mark.parametrize("markers, expected", [
+    ({"edge_id": [5, 6]}, []),
+    ({"s": [0, 1], "d": [1, 2]}, []),
+    ({"src": [0, 1], "dst": [1, 2]}, []),
+    ({}, [2]),
+])
+def test_unbounded_snapshot_keeps_label_resolution(markers, expected):
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+    from graphistry.compute.gfql.strictness import strictness_scope
+
+    edges = pl.DataFrame({"u": [0, 1], "v": [1, 2], "type": ["X", "X"], **markers})
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2]}), "id").edges(edges.lazy(), "u", "v")
+    ops = [
+        graphistry.n({"id": 0}, name="a"),
+        graphistry.e_forward({"label__X": True}),
+        graphistry.n(name="b"),
+        graphistry.e_forward({"type": "X"}, to_fixed_point=True),
+        graphistry.n(name="d"),
+    ]
+    with strictness_scope("quiet"):
+        result = binding_rows_polars(graph, [op.to_json() for op in ops])
+        assert result is not None
+        rows = result._nodes
+        if isinstance(rows, pl.LazyFrame):
+            rows = rows.collect()
+        assert rows["d"].to_list() == expected

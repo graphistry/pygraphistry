@@ -3234,7 +3234,7 @@ def _binding_rows_polars_outcome(
     """
     import polars as pl
     from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, from_json as ast_from_json
-    from graphistry.compute.gfql.lazy import collect as _lazy_collect, collect_cpu as _lazy_collect_cpu
+    from graphistry.compute.gfql.lazy import CpuCollectSite, collect as _lazy_collect, collect_cpu as _lazy_collect_cpu
     from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from .predicates import filter_by_dict_polars
@@ -3484,6 +3484,20 @@ def _binding_rows_polars_outcome(
         # _gfql_connected_bindings_state's edge-identity column).
         _ident_col = generate_safe_column_name_from(ROW_EDGE_IDENTITY_BASE, _edge_schema.names())
         edges_lf = edges_lf.with_row_index(_ident_col)
+        # The depth probe and every binding join must see the same edges in the same order.
+        edge_steps = [step for step in ops[1::2] if isinstance(step, ASTEdge)]
+        if isinstance(edges, pl.LazyFrame) and any(
+            left.relationship_scope == right.relationship_scope and (left.to_fixed_point or right.to_fixed_point)
+            for left, right in zip(edge_steps, edge_steps[1:])
+        ):
+            if all(step._name is None for step in edge_steps):
+                required = {src, dst, _ident_col}
+                for step in edge_steps:
+                    required.update(step.edge_match or {})
+                # Missing keys may resolve through label aliases that depend on the full schema.
+                if required.issubset(edges_lf.collect_schema().names()):
+                    edges_lf = edges_lf.select(sorted(required))
+            edges_lf = _lazy_collect(edges_lf, site=CpuCollectSite.VARIABLE_LENGTH).lazy()
         trail_cols_pl: List[str] = []
         previous_relationship_scope = 0
         first_op = ops[0]
@@ -3801,12 +3815,23 @@ def _binding_rows_polars_outcome(
                     # above to to_fixed_point=True and a directed edge. Termination is
                     # data-dependent, so unlike the bounded branch this one cannot stay
                     # fully lazy — it collects one frontier per hop.
+                    pair_cols = [WALK_FROM_COL, WALK_TO_COL]
+                    next_edge = ops[edge_idx + 2] if edge_idx + 2 < len(ops) else None
+                    carry_trail = (
+                        isinstance(next_edge, ASTEdge) and next_edge.relationship_scope == relationship_scope
+                    )
+                    if trail_cols_pl or carry_trail:
+                        pair_cols.append(_ident_col)
                     state, _fp_trail_cols = _directed_fixed_point_binding_rows_polars(
                         state,
-                        oriented.select([WALK_FROM_COL, WALK_TO_COL]),
+                        oriented.select(pair_cols),
                         state_cols,
                         min_hops=min_hops,
+                        trail_cols_in=trail_cols_pl,
+                        ident_col=_ident_col,
+                        carry_trail=carry_trail,
                     )
+                    trail_cols_pl = trail_cols_pl + _fp_trail_cols
                 elif sem.is_undirected:
                     # One row per orientation (a self-loop just one); a relationship binds once per
                     # path, so a same-edge backtrack dies while a PARALLEL-edge return trip is legal.
