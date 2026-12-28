@@ -251,9 +251,8 @@ def gexf_to_dfs(
         _apply_attvalues(node, node_attr_defs, row)
         _parse_viz(node, row, "node")
         node_rows.append(row)
-    nodes_df = pd.DataFrame(node_rows)
-    if nodes_df.empty:
-        raise ValueError("Invalid GEXF: no nodes found")
+    # An empty <nodes/> is a valid empty graph, as written by to_gexf.
+    nodes_df = pd.DataFrame(node_rows) if node_rows else pd.DataFrame({node_col: pd.Series([], dtype=object)})
     if nodes_df[node_col].duplicated().any():
         raise ValueError("Invalid GEXF: duplicate node ids")
     node_ids = set(nodes_df[node_col].astype(str))
@@ -279,7 +278,7 @@ def gexf_to_dfs(
             _parse_viz(edge, row, "edge")
             edge_rows.append(row)
 
-    edges_df = pd.DataFrame(columns=[source_output_col, destination_output_col]) if edges_elem is None else pd.DataFrame(edge_rows)
+    edges_df = pd.DataFrame(edge_rows) if edge_rows else pd.DataFrame(columns=[source_output_col, destination_output_col])
 
     if len(edges_df) > 0:
         missing = set(edges_df[source_output_col].astype(str)) | set(edges_df[destination_output_col].astype(str))

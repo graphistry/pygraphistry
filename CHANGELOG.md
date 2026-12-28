@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GEXF**: `graphistry.from_gexf()` now reads the empty graph that `to_gexf()` writes (zero nodes and zero edges) for GEXF `1.1draft`, `1.2draft` and `1.3`, keeping empty node and edge tables with their bindings instead of raising `Invalid GEXF: no nodes found` (#3258). A missing `<graph>` or `<nodes>` element is still rejected.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues
