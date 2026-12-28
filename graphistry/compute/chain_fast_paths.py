@@ -219,7 +219,12 @@ def _seed_list_as_array(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: 
         return arr
     # Inference turns a list spanning int64 and uint64 into float64 or object, which merges ids.
     exact = _in_range_integer_keys(vals, keys, xp)
-    return arr if exact is None else exact
+    if exact is not None:
+        return exact
+    # A bool or a NumPy float in the list: the float array inference built has already merged large ids.
+    if arr.dtype.kind == "f" and any(isinstance(val, Integral) and abs(int(val)) > 2**53 for val in vals):
+        raise ValueError("seed list is not convertible to the index key dtype")
+    return arr
 
 
 def _in_range_integer_keys(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: ArrayNamespace) -> Optional[ArrayLike]:

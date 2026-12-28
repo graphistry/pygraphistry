@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 import graphistry
+from graphistry.compute.chain_fast_paths import _ids_to_key_array
 from graphistry.Engine import Engine, df_cons
 from graphistry.tests.compute.gfql.index.test_float_property_index import assert_same_frame
 from graphistry.tests.compute.gfql.test_polars_membership_seeded_hop import graph
@@ -261,3 +262,20 @@ def test_or_mixed_int_float_ids_above_2_53_stay_exact(engine, ids, engagement):
         return
     report = g.gfql_explain(q, engine=engine, index_policy="force")
     assert any(step.get("seam") == "cross_alias_or" and step.get("served") for step in report["steps"])
+
+
+@pytest.mark.parametrize("dtype", ["int64", "uint64"])
+@pytest.mark.parametrize("values", [[2 ** 53 + 1, np.float32(1.0)], [False, 1.0, 2 ** 53 + 1], [True, 0.5, 2 ** 53 + 1]], ids=["float32", "bool", "bool-fraction"])
+def test_or_seed_list_that_would_be_rounded_is_declined(values, dtype):
+    keys = np.array([0, 1, 2 ** 53, 2 ** 53 + 1], dtype=dtype)
+    assert _ids_to_key_array(values, keys, np) is None
+
+
+def test_or_seed_list_within_2_53_is_still_looked_up():
+    keys = np.array([0, 1, 2, 5], dtype="int64")
+    assert _ids_to_key_array([1, np.float32(2.0)], keys, np).tolist() == [1, 2]
+
+
+def test_or_float_literal_above_2_53_matches_by_float_value():
+    keys = np.array([2 ** 53, 2 ** 53 + 1], dtype="int64")
+    assert _ids_to_key_array([9007199254740993.0], keys, np).tolist() == [2 ** 53]
