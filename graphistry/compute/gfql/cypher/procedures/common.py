@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, List, NoReturn, Sequence, Tuple, Union, c
 
 import pandas as pd
 
+from graphistry.compute.endpoint_utils import check_mixed_sign_ids_exact_polars
 from graphistry.Engine import Engine, df_to_engine, drop_columns, is_polars_df, ordered_left_join
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
@@ -35,6 +36,8 @@ def raise_missing_backend_dependency(
 
 
 def materialized_graph(base_graph: Plottable) -> Plottable:
+    if base_graph._nodes is None:
+        check_mixed_sign_ids_exact_polars(base_graph)  # node ids from Polars edges are built through float64
     graph_with_nodes = base_graph.materialize_nodes()
     if graph_with_nodes._nodes is None or graph_with_nodes._node is None:
         raise GFQLValidationError(

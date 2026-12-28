@@ -12,6 +12,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Literal, Mapping, NoReturn, Optional, Sequence, Set, Tuple, Union, cast
 
 import pandas as pd
+from graphistry.compute.endpoint_utils import check_mixed_sign_ids_exact
 from graphistry.Engine import (
     df_concat,
     is_cudf_series,
@@ -295,6 +296,7 @@ def _gfql_semi_apply_rows(
 CypherNumericKind = Literal["int", "float"]
 
 if TYPE_CHECKING:
+    from graphistry.compute.gfql.index.registry import ColStatsFact
     import cupy
     from graphistry.Plottable import Plottable
     from graphistry.compute.typing import DataFrameT
@@ -5309,6 +5311,17 @@ class RowPipelineMixin:
         src_col = base_graph._source
         dst_col = base_graph._destination
         if node_id_col is None and base_graph._edges is not None and src_col is not None and dst_col is not None:
+            edges_df, endpoint_columns = base_graph._edges, (str(src_col), str(dst_col))
+            fact_graph = base_graph
+
+            def endpoint_facts() -> "Tuple[Optional[ColStatsFact], Optional[ColStatsFact]]":
+                from graphistry.compute.gfql.index.api import get_registry
+
+                registry, edges_engine = get_registry(fact_graph), resolve_engine(EngineAbstract.AUTO, edges_df)
+                src_fact, dst_fact = (registry.get_col_stats_valid("edges", c, edges_df, edges_engine) for c in endpoint_columns)
+                return src_fact, dst_fact
+
+            check_mixed_sign_ids_exact(edges_df, src_col, dst_col, endpoint_facts)
             try:
                 base_graph = base_graph.materialize_nodes()
                 node_id_col = base_graph._node
