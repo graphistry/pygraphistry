@@ -259,6 +259,10 @@ Pattern Matching Forms
 - Connected comma-separated patterns such as
   ``MATCH (a)-[:A]->(b), (b)-[:B]->(c)``.
 - Repeated ``MATCH`` clauses when they stay connected through shared aliases.
+- The explicit default match mode ``MATCH DIFFERENT RELATIONSHIPS ...`` (Cypher 25,
+  Neo4j 2025.06), also after ``OPTIONAL MATCH``. It runs exactly like a plain
+  ``MATCH``: a relationship is used at most once per match. ``REPEATABLE ELEMENTS``
+  is not supported and raises an unsupported-feature error.
 - Path variable binding such as ``MATCH p = (n)-[r]->(b)`` when the path
   variable itself is not the projected output.
 
