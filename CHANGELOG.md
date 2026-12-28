@@ -314,6 +314,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **GFQL benchmark pages** no longer print a "(stale: measured …; re-measure)" note beside numbers past the freshness policy. The numbers are unchanged; staleness is reported in the docs build log.
 - Explain how to choose configuration or direct APIs for development tools and review changes that run external commands.
 
 - **GFQL benchmark metadata contract v5** (#2636): add workload metadata to six PageRank benchmark cells; no published number changes.
