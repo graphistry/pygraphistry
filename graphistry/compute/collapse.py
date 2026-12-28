@@ -1,6 +1,7 @@
 from typing import Union
 import copy
 import logging
+import re
 import pandas as pd
 import numpy as np
 
@@ -20,6 +21,10 @@ FINAL_NODE = 'node_final'
 FINAL_SRC = 'src_final'
 FINAL_DST = 'dst_final'
 WRAP = "~"
+# Collapsed keys are space-joined `~id~` tokens; raw ids are wrapped with `%` and `~` percent-escaped.
+_COLLAPSED_KEY = re.compile(r"~[^~]+~(?: ~[^~]+~)*")
+_KEY_TOKEN = re.compile(r"~([^~]+)~")
+_ESCAPED_CHAR = re.compile(r"%(25|7E)")
 DEFAULT_VAL = "None"
 VERBOSE = False
 
@@ -180,11 +185,15 @@ def unwrap_key(name: Union[str, int]) -> str:
 
     :returns: unwrapped node name
     """
-    return str(name).replace(WRAP, "")
+    name = str(name)
+    if not _COLLAPSED_KEY.fullmatch(name):  # a raw id: keep its literal characters
+        return name
+    unwrapped = _KEY_TOKEN.sub(r"\1", name)
+    return _ESCAPED_CHAR.sub(lambda m: "%" if m.group(1) == "25" else WRAP, unwrapped)
 
 
 def wrap_key(name: Union[str, int]) -> str:
-    """Wraps node name -> ~name~
+    """Wraps node name -> ~name~, escaping a literal `%` or `~` in a raw id
 
     :param name: node name
 
@@ -192,9 +201,10 @@ def wrap_key(name: Union[str, int]) -> str:
     """
 
     name = str(name)
-    if WRAP in name:  # idempotency
+    if _COLLAPSED_KEY.fullmatch(name):  # idempotency
         return name
-    return f"{WRAP}{name}{WRAP}"
+    escaped = name.replace("%", "%25").replace(WRAP, "%7E")
+    return f"{WRAP}{escaped}{WRAP}"
 
 
 def melt(ndf: pd.DataFrame, node: Union[str, int], collapse_node_col: str) -> str:
@@ -317,7 +327,8 @@ def has_property(
     :returns: bool
     """
     ndf, edf, src, dst, node = unpack(g)
-    ref_node = unwrap_key(ref_node)
+    if ref_node not in ndf[node].values:
+        ref_node = unwrap_key(ref_node)
     return ref_node in ndf[ndf[column] == attribute][node].values
 
 

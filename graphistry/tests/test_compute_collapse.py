@@ -504,3 +504,55 @@ class TestCollapse(NoAuthTestCase):
         g3 = g2.collapse(node="0", attribute="2", column="level", unwrap=False)
         g4 = g3.collapse(node="0", attribute="0", column="level", unwrap=False)
         self._test_graph_chain_collapse(g, g4)
+
+
+def _collapse_pair(src, dst, start, unwrap):
+    nodes = pd.DataFrame({"id": [src, dst], "kind": ["k", "k"]})
+    edges = pd.DataFrame({"s": [src], "d": [dst]})
+    g = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.collapse(node=start, attribute="k", column="kind", unwrap=unwrap, verbose=False)
+    return (
+        out._nodes["node_final"].tolist(),
+        out._edges["src_final"].tolist(),
+        out._edges["dst_final"].tolist(),
+    )
+
+
+class TestCollapseTildeIds(NoAuthTestCase):
+
+    def test_plain_id_control(self):
+        assert _collapse_pair("ab", "c", "ab", unwrap=False) == (
+            ["~ab~ ~c~", "~ab~ ~c~"], ["~ab~ ~c~"], ["~ab~ ~c~"]
+        )
+        assert _collapse_pair("ab", "c", "ab", unwrap=True) == (
+            ["ab c", "ab c"], ["ab c"], ["ab c"]
+        )
+
+    def test_tilde_in_either_endpoint_collapses_and_unwraps_literally(self):
+        # collapse follows outgoing edges, so the traversal starts at the source
+        for src, dst in [("a~b", "c"), ("c", "a~b"), ("a~", "~c")]:
+            nodes, srcs, dsts = _collapse_pair(src, dst, src, unwrap=False)
+            assert len(set(nodes + srcs + dsts)) == 1, (src, dst, nodes, srcs, dsts)
+            nodes, srcs, dsts = _collapse_pair(src, dst, src, unwrap=True)
+            labels = set(nodes + srcs + dsts)
+            assert len(labels) == 1, (src, dst, labels)
+            assert sorted(labels.pop().split()) == sorted([src, dst]), (src, dst, nodes)
+
+    def test_tilde_id_is_not_conflated_with_plain_id(self):
+        nodes = pd.DataFrame({"id": ["ab", "a~b", "c"], "kind": ["x", "k", "k"]})
+        edges = pd.DataFrame({"s": ["a~b", "ab"], "d": ["c", "c"]})
+        g = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        out = g.collapse(node="a~b", attribute="k", column="kind", unwrap=True, verbose=False)
+        final = dict(zip(out._nodes["id"], out._nodes["node_final"]))
+        assert final == {"ab": "ab", "a~b": "a~b c", "c": "a~b c"}
+
+    def test_untouched_tilde_id_keeps_its_characters_when_unwrapped(self):
+        nodes = pd.DataFrame({"id": ["a~b", "c"], "kind": ["x", "k"]})
+        edges = pd.DataFrame({"s": ["a~b"], "d": ["c"]})
+        g = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        out = g.collapse(node="a~b", attribute="k", column="kind", unwrap=True, verbose=False)
+        assert dict(zip(out._nodes["id"], out._nodes["node_final"]))["a~b"] == "a~b"
+
+    def test_percent_ids_round_trip(self):
+        assert _collapse_pair("50%7E", "c", "50%7E", unwrap=True)[0] == ["50%7E c", "50%7E c"]
+        assert _collapse_pair("50%", "c", "50%", unwrap=True)[0] == ["50% c", "50% c"]
