@@ -83,7 +83,7 @@ KNOWN: Dict[Tuple[str, str], str] = {  # (route, tag) -> issue: strict xfail unt
     ("polars-single-node", "null-ids"): "graphistry/pygraphistry#2071",
     ("polars-plain", "#2034"): "graphistry/pygraphistry#2034",
     ("polars-seeded", "#2034"): "graphistry/pygraphistry#2034",
-    ("polars-seeded-two-hop-distinct", "edge-reuse"): "general count(DISTINCT) path reuses a relationship",
+    ("polars-seeded-two-hop-distinct", "edge-reuse"): "graphistry/pygraphistry#3205",
 }
 
 
@@ -177,10 +177,14 @@ def test_admitted_shape_is_served_and_matches_the_general_path(case: Case, reque
     try:
         served = g.gfql(case.shape.build(), engine=case.engine)
     except Exception as served_exc:
+        if case.route.text:
+            raise
         with routes_off(ALL_ROUTES):
             with pytest.raises(type(served_exc)):
                 g.gfql(case.shape.build(), engine=case.engine)
         return
+    if case.route.text:
+        monkeypatch.setenv("GFQL_ROUTES_OFF", ",".join(ALL_ROUTES))
     with routes_off(ALL_ROUTES):
         general = g.gfql(case.shape.build(), engine=case.engine)
         expected = graph_for(case.shape, "pandas").gfql(case.shape.build(), engine="pandas")

@@ -1,16 +1,16 @@
 import random
 
-import pandas as pd
 import pytest
 
 import graphistry
 import graphistry.compute.gfql_fast_paths as fast_paths
+from graphistry.compute.gfql.index import index_trace, with_index_policy
 
 pl = pytest.importorskip("polars")
 
 ARROWS = {"f": "-[]->", "r": "<-[]-", "u": "-[]-"}
 DIRECTED = ["ff", "fr", "rf", "rr"]
-REUSE = "general count(DISTINCT) path can reuse one relationship"
+REUSE = "graphistry/pygraphistry#3205: general count(DISTINCT) path can reuse one relationship"
 
 
 def graphs(count=60, seed=1511):
@@ -34,9 +34,11 @@ def paths(edges, directions, seed_id=0):
             for j, m, c in steps(edges, second) if m == b and i != j]
 
 
-def run(ids, edges, query):
+def run(ids, edges, query, policy=None):
     g = graphistry.nodes(pl.DataFrame({"id": ids}), "id").edges(
         pl.DataFrame({"s": [s for s, _ in edges], "d": [d for _, d in edges], "type": ["R"] * len(edges)}), "s", "d")
+    if policy is not None:
+        g = with_index_policy(g.gfql_index_all(engine="polars"), policy)
     return g.gfql(query, engine="polars")._nodes
 
 
@@ -103,3 +105,31 @@ def test_directed_forms_reach_their_lane(directions, lane, tail, monkeypatch):
     query = grouped_query(directions) if tail is None else pattern(directions) + tail
     run([0, 1, 2], [(0, 1), (1, 2), (2, 0), (1, 0)], query)
     assert any(served)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("policy", ["use", "off"])
+@pytest.mark.parametrize("directions", DIRECTED)
+def test_resident_index_preserves_two_hop_trails(policy, directions, monkeypatch):
+    fused = fast_paths._seeded_two_hop_grouped_aggregate_polars
+    answered = []
+
+    def track(*args, **kwargs):
+        result = fused(*args, **kwargs)
+        answered.append(result is not None)
+        return result
+
+    monkeypatch.setattr(fast_paths, "_seeded_two_hop_grouped_aggregate_polars", track)
+    ids = [0, 1, 2, 3]
+    edges = [(0, 1), (0, 1), (1, 0), (1, 1), (1, 2), (2, 0), (0, 0)]
+    targets = [c for _, c in paths(edges, directions)]
+    expected = sorted(((k, targets.count(k)) for k in set(targets)), key=lambda row: (-row[1], row[0]))
+    with index_trace() as trace:
+        grouped = run(ids, edges, grouped_query(directions), policy)
+    assert grouped.columns == ["target", "paths"]
+    assert grouped.rows() == expected
+    deferred = any(step.get("reason") == "deferred to the index policy" for step in trace)
+    assert deferred == (policy == "use")
+    assert answered and any(answered) == (policy == "off")
+    query = pattern(directions) + " RETURN count(DISTINCT c.id) AS n"
+    assert run(ids, edges, query, policy).to_dicts() == [{"n": len(set(targets))}]
