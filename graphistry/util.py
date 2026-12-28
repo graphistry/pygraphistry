@@ -86,14 +86,35 @@ class WeakValueWrapper:
         self.v = v
 
 
-def hash_pdf(df: pd.DataFrame) -> str:
+def _hash_pdf_values(df: pd.DataFrame, *, index: bool = True) -> str:
     # can be 20% faster via to_parquet (see lmeyerov issue in pandas gh), but unclear if always available
-    return (
-        hashlib.sha256(
-            putil.hash_pandas_object(df, index=True).to_numpy().tobytes()
-        ).hexdigest()
-        + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
-    )
+    return hashlib.sha256(putil.hash_pandas_object(df, index=index).to_numpy().tobytes()).hexdigest()
+
+
+def hash_pdf(df: pd.DataFrame) -> str:
+    return _hash_pdf_values(df) + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
+
+
+def hash_pdf_for_arrow(df: pd.DataFrame) -> str:
+    """Include the schema information omitted by pandas row hashes and truncated Index displays."""
+    schema = []
+    for name, column in df.items():
+        dtype = column.dtype
+        if isinstance(dtype, pd.CategoricalDtype):
+            # Arrow preserves even unused dictionary entries and their order.
+            categories = dtype.categories
+            hashes = putil.hash_pandas_object(categories, categorize=False)
+            dictionary = hashlib.sha256(hashes.to_numpy().tobytes()).hexdigest()
+            detail = repr((dtype.ordered, categories.dtype, categories.inferred_type, dictionary))
+        elif pd.api.types.is_object_dtype(dtype):
+            # pandas can hash [1, "x"] and ["1", "x"] identically.
+            detail = f"object:{pd.api.types.infer_dtype(column, skipna=True)}"
+        else:
+            detail = repr(dtype)
+        schema.append((name, detail))
+    # Arrow discards the index. pandas needs it to hash frames with no columns.
+    values = _hash_pdf_values(df, index=not schema)
+    return values + hashlib.sha256(repr(schema).encode("utf-8")).hexdigest()
 
 
 def hash_memoize_helper(v: Any) -> str:
