@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- Package CI now imports the installed wheel in isolation. Releases also download and import the matching TestPyPI wheel before publishing to PyPI (#551).
+
 - **GFQL two-hop path counts** (#3083): Polars now widens degree counters before multiplication and summation for queries such as `MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) RETURN count(*) AS paths`, preventing silent UInt32 overflow on high-degree sparse graphs.
 
 - **GFQL Cypher `OR` across two aliases with a built index** keeps integer ids beyond 2**53 that share a list with a float. `MATCH (a)-[]->(b) WHERE a.id IN [9007199254740993, 1.0] OR b.id = 102 RETURN a.id, b.id` could silently drop the row of 9007199254740993.

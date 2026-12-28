@@ -2561,7 +2561,7 @@ jobs:
     needs: [changes, test-minimal-python, generate-lockfiles]
     if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.build_package == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
 
     steps:
     - uses: actions/checkout@v4
@@ -2595,6 +2595,12 @@ jobs:
       run: |
         unzip -l dist/graphistry*.whl | grep -q "graphistry/py.typed" || (echo "ERROR: py.typed marker missing from wheel - users won't get type information" && exit 1)
         echo "✅ py.typed marker confirmed in wheel distribution"
+
+    - name: Import the installed wheel
+      run: |
+        uv venv --python "$(command -v python)" "$RUNNER_TEMP/wheel-smoke"
+        uv pip install --python "$RUNNER_TEMP/wheel-smoke/bin/python" dist/graphistry-*.whl
+        "$RUNNER_TEMP/wheel-smoke/bin/python" -I -c 'import graphistry; print(graphistry.__version__)'
 
 
   docs-latex-unicode-guard:
