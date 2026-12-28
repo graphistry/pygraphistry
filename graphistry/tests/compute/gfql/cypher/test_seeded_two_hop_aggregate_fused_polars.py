@@ -230,10 +230,11 @@ def test_both_helpers_decline_gpu_engine_and_gpu_target():
 
 
 def _helpers(graph):
+    """``(distinct count answered, grouped count answered)`` by the fused plans, called directly."""
     chain = Chain(_compiled_ops(Q_L1), validate=False)
     return (
-        _seeded_two_hop_distinct_count_polars(graph, chain, requested_engine=Engine.POLARS),
-        _seeded_two_hop_grouped_aggregate_polars(graph, _compiled_ops(Q_L2), requested_engine=Engine.POLARS),
+        _seeded_two_hop_distinct_count_polars(graph, chain, requested_engine=Engine.POLARS) is not None,
+        _seeded_two_hop_grouped_aggregate_polars(graph, _compiled_ops(Q_L2), requested_engine=Engine.POLARS) is not None,
     )
 
 
@@ -242,24 +243,22 @@ def _indexed(graph):
 
 
 @pytest.mark.route_engaged("cypher-fast")
-def test_both_helpers_defer_to_a_resident_index():
+def test_the_grouped_count_defers_to_a_resident_index_and_the_distinct_count_does_not():
     plain = _graph("polars")
-    assert all(out is not None for out in _helpers(plain))
-    assert _helpers(_indexed(plain)) == (None, None)
+    assert _helpers(plain) == (True, True)
+    assert _helpers(_indexed(plain)) == (True, False)
 
 
 @pytest.mark.route_engaged("cypher-fast")
-@pytest.mark.parametrize("policy,answers", [("off", True), ("use", False), ("auto", False), ("force", False)])
-def test_both_helpers_follow_the_index_policy_on_an_indexed_graph(policy, answers):
-    graph = with_index_policy(_indexed(_graph("polars")), policy)
-    assert [out is not None for out in _helpers(graph)] == [answers, answers]
+@pytest.mark.parametrize("policy,grouped", [("off", True), ("use", False), ("auto", False), ("force", False)])
+def test_the_grouped_count_follows_the_index_policy_on_an_indexed_graph(policy, grouped):
+    assert _helpers(with_index_policy(_indexed(_graph("polars")), policy)) == (True, grouped)
 
 
 @pytest.mark.route_engaged("cypher-fast")
-@pytest.mark.parametrize("policy,answers", [("off", True), ("use", True), ("auto", False), ("force", False)])
-def test_both_helpers_follow_the_index_policy_without_an_index(policy, answers):
-    graph = with_index_policy(_graph("polars"), policy)
-    assert [out is not None for out in _helpers(graph)] == [answers, answers]
+@pytest.mark.parametrize("policy,grouped", [("off", True), ("use", True), ("auto", False), ("force", False)])
+def test_the_grouped_count_follows_the_index_policy_without_an_index(policy, grouped):
+    assert _helpers(with_index_policy(_graph("polars"), policy)) == (True, grouped)
 
 
 def _int_graph(engine="polars"):
@@ -273,22 +272,20 @@ def _int_graph(engine="polars"):
     return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
 
 
-Q_INT = [
-    ("MATCH (a {{id: {seed}}})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached", "two_hop_count"),
-    ("MATCH (p {{id: {seed}}})-[r1 {{active: true}}]->(c1)-[r2 {{active: true}}]->(c2) WHERE r1.type = \"R\" AND r2.type = \"R\" "
-     "RETURN c2.id AS target, count(*) AS paths ORDER BY paths DESC, target ASC LIMIT 20", "seeded_typed_hop"),
-]
+Q_INT_GROUPED = (
+    "MATCH (p {{id: {seed}}})-[r1 {{active: true}}]->(c1)-[r2 {{active: true}}]->(c2) WHERE r1.type = \"R\" AND r2.type = \"R\" "
+    "RETURN c2.id AS target, count(*) AS paths ORDER BY paths DESC, target ASC LIMIT 20"
+)
 
 
 @pytest.mark.route_engaged("cypher-fast")
-@pytest.mark.parametrize("template,path", Q_INT)
 @pytest.mark.parametrize("seed", [1, 0], ids=["one edge out", "hub"])
-def test_an_indexed_graph_is_not_answered_by_the_fused_plans(seed, template, path):
-    query = template.format(seed=seed)
+def test_a_grouped_count_on_an_indexed_graph_is_left_to_the_index_policy(seed):
+    query = Q_INT_GROUPED.format(seed=seed)
     indexed = _int_graph().gfql_index_all(engine="polars")
     with index_trace() as steps:
         got = _canon(indexed.gfql(query, engine="polars"))
-    records = [(step["served"], step["reason"]) for step in steps if step.get("seam") == path]
+    records = [(step["served"], step["reason"]) for step in steps if step.get("seam") == "seeded_typed_hop"]
     assert (False, "deferred to the index policy") in records and not any(served for served, _ in records)
     pd.testing.assert_frame_equal(got, _canon(_int_graph().gfql(query, engine="polars")))
     expected = _int_graph("pandas").gfql(query, engine="pandas")._nodes
@@ -297,11 +294,29 @@ def test_an_indexed_graph_is_not_answered_by_the_fused_plans(seed, template, pat
 
 
 @pytest.mark.route_engaged("cypher-fast")
-def test_a_low_degree_seed_on_an_indexed_graph_is_answered_from_the_index():
-    template, _ = Q_INT[1]
+def test_a_low_degree_grouped_count_on_an_indexed_graph_is_answered_from_the_index():
     with index_trace() as steps:
-        _int_graph().gfql_index_all(engine="polars").gfql(template.format(seed=1), engine="polars")
+        _int_graph().gfql_index_all(engine="polars").gfql(Q_INT_GROUPED.format(seed=1), engine="polars")
     assert any(step.get("seam") == "connected_bindings" and step.get("served") for step in steps)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("name,nodes,edges,query,expected", TRAIL_CASES)
+def test_an_indexed_graph_counts_trails_like_a_plain_one(name, nodes, edges, query, expected):
+    indexed = _simple_graph(nodes, edges).gfql_index_all(engine="polars")
+    assert indexed.gfql(query, engine="polars")._nodes.to_dicts() == [{"reached": expected}]
+
+
+def test_the_grouped_count_drops_a_reused_relationship_on_every_path():
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame({"src": [1, 1, 2, 1], "dst": [1, 2, 3, 3], "type": "R", "active": True})  # 1 -> 1 is a self loop
+    polars = pytest.importorskip("polars")
+    plain = graphistry.nodes(polars.from_pandas(nodes), "id").edges(polars.from_pandas(edges), "src", "dst")
+    query = Q_INT_GROUPED.format(seed=1)
+    expected = [{"target": 3, "paths": 2}, {"target": 2, "paths": 1}]
+    assert plain.gfql(query, engine="polars")._nodes.to_dicts() == expected
+    assert plain.gfql_index_all(engine="polars").gfql(query, engine="polars")._nodes.to_dicts() == expected
+    assert graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(query, engine="pandas")._nodes.to_dict("records") == expected
 
 
 def test_base_results_match_independent_counts():

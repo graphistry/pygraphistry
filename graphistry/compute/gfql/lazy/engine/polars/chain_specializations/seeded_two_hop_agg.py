@@ -24,7 +24,6 @@ from graphistry.compute.chain import Chain
 
 if TYPE_CHECKING:
     import polars as pl
-    from graphistry.compute.gfql.index.types import FastPathName
 
 _DISTINCT_INTERNAL_NAMES = (
     "__gfql_s2h_seed__", "__gfql_s2h_mid__", "__gfql_s2h_end__", "__gfql_s2h_val__",
@@ -80,13 +79,17 @@ def _cpu_polars_target(requested_engine: Engine) -> bool:
     return requested_engine is Engine.POLARS and active_target() != ExecutionTarget.GPU
 
 
-def _deferred_to_index(base_graph: Plottable, path: "FastPathName") -> bool:
-    """These plans scan the whole edge table, so they defer when the index policy may serve the query."""
+def _grouped_count_deferred_to_index(base_graph: Plottable) -> bool:
+    """The grouped plan scans the whole edge table, so it defers when the index policy may serve the query.
+
+    The distinct count does not defer: it alone keeps one relationship from filling both hops.
+    """
     from graphistry.compute.gfql.index.api import index_policy_may_serve, record_fast_path_decision
 
     if not index_policy_may_serve(base_graph):
         return False
-    record_fast_path_decision(path=path, served=False, reason="deferred to the index policy", engine=Engine.POLARS)
+    record_fast_path_decision(
+        path="seeded_typed_hop", served=False, reason="deferred to the index policy", engine=Engine.POLARS)
     return True
 
 
@@ -721,7 +724,7 @@ def seeded_two_hop_distinct_count_polars(
     if not _cpu_polars_target(requested_engine):
         return None
     shape = _parse_distinct_shape(chain)
-    if shape is None or _deferred_to_index(base_graph, "two_hop_count"):
+    if shape is None:
         return None
     frames = _prepare_distinct_frames(base_graph, shape)
     if frames is None:
@@ -742,7 +745,7 @@ def seeded_two_hop_grouped_aggregate_polars(
     if not _cpu_polars_target(requested_engine):
         return None
     shape = _parse_grouped_shape(list(ops))
-    if shape is None or _deferred_to_index(base_graph, "seeded_typed_hop"):
+    if shape is None or _grouped_count_deferred_to_index(base_graph):
         return None
     frames = _prepare_grouped_frames(base_graph, shape)
     if frames is None:
