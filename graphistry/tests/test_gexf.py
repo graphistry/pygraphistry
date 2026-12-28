@@ -569,6 +569,32 @@ def test_to_gexf_rejects_node_ids_that_collide_after_removal():
         graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf()
 
 
+@pytest.mark.parametrize("edge_ids", [["e", "e\x01"], ["e\x01", "e\x02"]])
+def test_to_gexf_rejects_edge_ids_that_collide_after_removal(edge_ids, tmp_path):
+    edges = pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"], "eid": edge_ids})
+    graph = graphistry.edges(edges, "s", "d", edge="eid")
+    path = tmp_path / "graph.gexf"
+    path.write_text("original", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="edge ids.*no longer unique"):
+        graph.to_gexf(str(path))
+    assert path.read_text(encoding="utf-8") == "original"
+
+
+@pytest.mark.parametrize("binding,edge_ids,expected", [
+    ("eid", ["e1", "e2"], ["e1", "e2"]),
+    ("eid", ["a\x01", "e2"], ["a", "e2"]),  # Edge and node IDs may coincide.
+    (None, ["e", "e\x01"], ["0", "1"]),
+])
+def test_to_gexf_preserves_edge_ids_after_removal(binding, edge_ids, expected):
+    edges = pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"], "eid": edge_ids, "note": ["p\x01", "q"]})
+    graph = graphistry.edges(edges, "s", "d", edge=binding)
+
+    with pytest.warns(UserWarning, match="removed"):
+        root = ET.fromstring(graph.to_gexf())
+    assert [edge.attrib["id"] for edge in root.findall(".//{*}edge")] == expected
+
+
 @pytest.mark.parametrize("nodes,edges", [
     ({"id": ["a", "b"]}, {"s": ["b"], "d": ["a\x01"]}),
     ({"id": ["a", "b"], "x": ["1", "1"], "x\x01": ["2", "2"]}, {"s": ["b"], "d": ["a"]}),
