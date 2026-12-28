@@ -217,14 +217,16 @@ def backward_propagate_constraints(
         edges_df: DataFrameT,
         left_allowed: Optional[DomainT],
         right_allowed: Optional[DomainT],
+        src_name: str,
+        dst_name: str,
     ) -> Tuple[DomainT, DomainT]:
         if len(edges_df) == 0:
             empty = domain_empty(edges_df)
             return empty, empty
         if not sem.is_undirected:
-            start_col, end_col = sem.join_cols(src_col, dst_col)
+            start_col, end_col = sem.join_cols(src_name, dst_name)
             return series_values(edges_df[start_col]), series_values(edges_df[end_col])
-        oriented = sem.orient_edges(edges_df, src_col, dst_col, dedupe=True)
+        oriented = sem.orient_edges(edges_df, src_name, dst_name, dedupe=True)
         if left_allowed is not None:
             oriented = oriented[oriented[WALK_FROM_COL].isin(left_allowed)]
         if right_allowed is not None:
@@ -275,7 +277,7 @@ def backward_propagate_constraints(
                 pruned_edges[edge_idx] = edges_df
                 changed = True
 
-            new_left, new_right = _endpoint_domains(sem, edges_df, left_allowed, right_allowed)
+            new_left, new_right = _endpoint_domains(sem, edges_df, left_allowed, right_allowed, src_col, dst_col)
             changed |= _intersect_node(left_node_idx, new_left)
             changed |= _intersect_node(right_node_idx, new_right)
 
