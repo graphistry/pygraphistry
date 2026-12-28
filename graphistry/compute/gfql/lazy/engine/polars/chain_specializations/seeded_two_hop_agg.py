@@ -24,6 +24,7 @@ from graphistry.compute.chain import Chain
 
 if TYPE_CHECKING:
     import polars as pl
+    from graphistry.compute.gfql.index.types import FastPathName
 
 _DISTINCT_INTERNAL_NAMES = (
     "__gfql_s2h_seed__", "__gfql_s2h_mid__", "__gfql_s2h_end__", "__gfql_s2h_val__",
@@ -79,11 +80,14 @@ def _cpu_polars_target(requested_engine: Engine) -> bool:
     return requested_engine is Engine.POLARS and active_target() != ExecutionTarget.GPU
 
 
-def _scan_plan_admitted(base_graph: Plottable, requested_engine: Engine) -> bool:
+def _deferred_to_index(base_graph: Plottable, path: "FastPathName") -> bool:
     """These plans scan the whole edge table, so they defer when the index policy may serve the query."""
-    from graphistry.compute.gfql.index.api import index_policy_may_serve
+    from graphistry.compute.gfql.index.api import index_policy_may_serve, record_fast_path_decision
 
-    return _cpu_polars_target(requested_engine) and not index_policy_may_serve(base_graph)
+    if not index_policy_may_serve(base_graph):
+        return False
+    record_fast_path_decision(path=path, served=False, reason="deferred to the index policy", engine=Engine.POLARS)
+    return True
 
 
 def _edge_sides(edge_op: ASTEdge, src_col: str, dst_col: str) -> Tuple[str, str]:
@@ -714,10 +718,10 @@ def seeded_two_hop_distinct_count_polars(
     requested_engine: Engine,
 ) -> Optional[Plottable]:
     """Fused lazy Polars plan for a seeded two-hop count(DISTINCT property)."""
-    if not _scan_plan_admitted(base_graph, requested_engine):
+    if not _cpu_polars_target(requested_engine):
         return None
     shape = _parse_distinct_shape(chain)
-    if shape is None:
+    if shape is None or _deferred_to_index(base_graph, "two_hop_count"):
         return None
     frames = _prepare_distinct_frames(base_graph, shape)
     if frames is None:
@@ -735,10 +739,10 @@ def seeded_two_hop_grouped_aggregate_polars(
     requested_engine: Engine,
 ) -> Optional[Plottable]:
     """Fused lazy Polars plan for a seeded two-hop grouped count."""
-    if not _scan_plan_admitted(base_graph, requested_engine):
+    if not _cpu_polars_target(requested_engine):
         return None
     shape = _parse_grouped_shape(list(ops))
-    if shape is None:
+    if shape is None or _deferred_to_index(base_graph, "seeded_typed_hop"):
         return None
     frames = _prepare_grouped_frames(base_graph, shape)
     if frames is None:

@@ -11,6 +11,7 @@ from graphistry.Engine import Engine
 from graphistry.compute.ast import ASTCall, ASTNode
 from graphistry.compute.chain import Chain
 from graphistry.compute.gfql.cypher.api import compile_cypher
+from graphistry.compute.gfql.index import index_trace
 from graphistry.compute.gfql.index.api import with_index_policy
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql_fast_paths import (
@@ -261,15 +262,46 @@ def test_both_helpers_follow_the_index_policy_without_an_index(policy, answers):
     assert [out is not None for out in _helpers(graph)] == [answers, answers]
 
 
-@pytest.mark.parametrize("query,path", [(Q_L1, "two_hop_count"), (Q_L2, "seeded_typed_hop")])
-def test_an_indexed_graph_returns_the_same_rows_from_its_indexed_path(query, path):
-    plain, pandas_graph = _graph("polars"), _graph("pandas")
-    indexed = _indexed(plain)
-    assert fast_path_decisions(indexed, query, engine="polars").get(path) is not True
-    got = _canon(indexed.gfql(query, engine="polars"))
-    pd.testing.assert_frame_equal(got, _canon(plain.gfql(query, engine="polars")))
-    expected = pandas_graph.gfql(query, engine="pandas")._nodes
+def _int_graph(engine="polars"):
+    """A chain 1 -> 2 -> ... -> 54 with a hub 0 -> {10, 20, 30}, integer ids."""
+    nodes = pd.DataFrame({"id": list(range(55))})
+    edges = pd.DataFrame({
+        "src": list(range(1, 54)) + [0, 0, 0], "dst": list(range(2, 55)) + [10, 20, 30], "type": "R", "active": True})
+    if engine == "polars":
+        polars = pytest.importorskip("polars")
+        nodes, edges = polars.from_pandas(nodes), polars.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+Q_INT = [
+    ("MATCH (a {{id: {seed}}})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached", "two_hop_count"),
+    ("MATCH (p {{id: {seed}}})-[r1 {{active: true}}]->(c1)-[r2 {{active: true}}]->(c2) WHERE r1.type = \"R\" AND r2.type = \"R\" "
+     "RETURN c2.id AS target, count(*) AS paths ORDER BY paths DESC, target ASC LIMIT 20", "seeded_typed_hop"),
+]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("template,path", Q_INT)
+@pytest.mark.parametrize("seed", [1, 0], ids=["one edge out", "hub"])
+def test_an_indexed_graph_is_not_answered_by_the_fused_plans(seed, template, path):
+    query = template.format(seed=seed)
+    indexed = _int_graph().gfql_index_all(engine="polars")
+    with index_trace() as steps:
+        got = _canon(indexed.gfql(query, engine="polars"))
+    records = [(step["served"], step["reason"]) for step in steps if step.get("seam") == path]
+    assert (False, "deferred to the index policy") in records and not any(served for served, _ in records)
+    pd.testing.assert_frame_equal(got, _canon(_int_graph().gfql(query, engine="polars")))
+    expected = _int_graph("pandas").gfql(query, engine="pandas")._nodes
     assert got.to_dict("records") == expected.sort_values(list(expected.columns)).to_dict("records")
+    assert len(got) > 0
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_a_low_degree_seed_on_an_indexed_graph_is_answered_from_the_index():
+    template, _ = Q_INT[1]
+    with index_trace() as steps:
+        _int_graph().gfql_index_all(engine="polars").gfql(template.format(seed=1), engine="polars")
+    assert any(step.get("seam") == "connected_bindings" and step.get("served") for step in steps)
 
 
 def test_base_results_match_independent_counts():
