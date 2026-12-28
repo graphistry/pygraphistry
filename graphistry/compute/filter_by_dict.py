@@ -282,14 +282,16 @@ def type_flag_columns(columns: Iterable[str], value: Optional[FilterValue]) -> L
         return []
     from graphistry.compute.gfql.strictness import absent_filter_key_is_lenient
 
-    flags: List[str] = []
+    names: List[str] = []
     for option in value.options:
         if not isinstance(option, str):
             return []
-        name = f"label__{option}"
-        if name in columns:
-            flags.append(name)
-        elif not absent_filter_key_is_lenient(name, True):
+        names.append(f"label__{option}")
+    flags = [name for name in names if name in columns]
+    if not flags:
+        return []  # no flag column at all: the ordinary absent-column path reports it once
+    for name in names:
+        if name not in columns and not absent_filter_key_is_lenient(name, True):
             return []
     return flags
 

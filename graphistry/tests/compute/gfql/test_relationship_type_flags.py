@@ -132,3 +132,22 @@ def test_alternation_with_forced_resident_indexes(mode: str, which: str) -> None
     for seed in (1, 3):
         want = Counter(p for p in (_A_ANY if which == "A" else _B_ANY) if p[0] == seed)
         assert _pairs(graph, f"MATCH (a {{id: {seed}}})-[:R|S]->(b)", mode, index_policy="force") == want
+
+
+@pytest.mark.parametrize("mode", ["pandas", "polars"])
+def test_type_membership_without_flag_columns_warns_once(mode: str) -> None:
+    import warnings
+
+    nodes = pd.DataFrame({"id": [1, 2, 3]})
+    edges = pd.DataFrame({"s": [1, 2], "d": [2, 3]})
+    if mode == "pandas":
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    else:
+        pl = pytest.importorskip("polars")
+        graph = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = graph.gfql("MATCH (a)-[:X|Y|Z]->(b) RETURN b.id AS v", engine=mode)._nodes
+    assert len(out) == 0
+    absent = [str(w.message) for w in caught if "absent" in str(w.message)]
+    assert len(absent) <= 1, absent
