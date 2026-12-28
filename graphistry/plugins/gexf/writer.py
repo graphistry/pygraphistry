@@ -309,8 +309,15 @@ def to_gexf(
         _write_attvalues(node_elem, gexf_ns, row, node_attr_defs)
 
     edges_elem = ET.SubElement(graph_elem, f"{{{gexf_ns}}}edges")
+    id_by_text: Dict[str, object] = {}
     for idx, row in zip(edges_df.index, _iter_rows(edges_df)):
         edge_id = row.get(edge_id_col) if edge_id_col is not None else idx
+        if edge_id_col is not None:
+            if _is_na(edge_id):
+                raise ValueError("GEXF export requires non-null edge ids")
+            first = id_by_text.setdefault(str(edge_id), edge_id)
+            if type(first) is not type(edge_id) or (first is not edge_id and first != edge_id):
+                raise ValueError(f"GEXF export: edge ids {first!r} and {edge_id!r} would both be written as {str(edge_id)!r}")
         edge_attrib = {"id": str(edge_id), "source": str(row[g._source]), "target": str(row[g._destination])}
         if edge_label_col is not None:
             label_val = row.get(edge_label_col)
