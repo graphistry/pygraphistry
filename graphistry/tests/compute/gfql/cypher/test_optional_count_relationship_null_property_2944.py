@@ -96,3 +96,66 @@ def test_bare_alias_without_preferred_suffixes_mirrors_first_prefixed_column():
     result = _synthesize_bare_alias_from_prefixed_column(joined, ["r"])
     assert result["r"].tolist()[0] == 7.0
     assert pd.isna(result["r"].tolist()[1])
+
+
+def _identity_graph(engine, *, eid_first=False, eid_bound=False, prepend=False):
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3] if prepend else [1, 2, 3]})
+    src, dst, eid = ([0, 1, 1], [1, 2, 3], [5, 10, 20]) if prepend else ([1, 1], [2, 3], [10, 20])
+    edges = (
+        pd.DataFrame({"eid": eid, "src": src, "dst": dst})
+        if eid_first
+        else pd.DataFrame({"src": src, "dst": dst, "eid": eid})
+    )
+    if engine == "polars":
+        pl = pytest.importorskip("polars", reason="polars engine lane requires Polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    bound = graphistry.nodes(nodes, "id")
+    return bound.edges(edges, "src", "dst", edge="eid") if eid_bound else bound.edges(edges, "src", "dst")
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("eid_first,eid_bound", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("op", ["=", "<>"])
+def test_optional_relationship_comparison_compares_identity(engine, eid_first, eid_bound, op):
+    # Both relationships share source node 1, so mirroring an endpoint (or a
+    # presence marker) as the bare alias would make every pair equal.
+    g = _identity_graph(engine, eid_first=eid_first, eid_bound=eid_bound)
+    query = (
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) OPTIONAL MATCH (a)-[s]->(c) "
+        f"WITH a, r, s WHERE r {op} s RETURN a.id AS id"
+    )
+    frame = g.gfql(query, engine=engine)._nodes
+    if hasattr(frame, "to_pandas"):
+        frame = frame.to_pandas()
+    assert frame.to_dict("records") == [{"id": 1}, {"id": 1}]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("op", ["=", "<>"])
+def test_optional_parallel_relationships_with_null_property_keep_distinct_identities(engine, op):
+    nodes = pd.DataFrame({"id": [1, 2]})
+    edges = pd.DataFrame({"src": [1, 1], "dst": [2, 2], "w": [None, None]})
+    if engine == "polars":
+        pl = pytest.importorskip("polars", reason="polars engine lane requires Polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) OPTIONAL MATCH (a)-[s]->(c) "
+        f"WITH a, r, s WHERE r {op} s RETURN a.id AS id"
+    )
+    frame = g.gfql(query, engine=engine)._nodes
+    if hasattr(frame, "to_pandas"):
+        frame = frame.to_pandas()
+    assert frame.to_dict("records") == [{"id": 1}, {"id": 1}]
+
+
+def test_return_optional_relationship_exposes_no_internal_join_columns():
+    g = _identity_graph("pandas", prepend=True)
+    frame = g.gfql(
+        "MATCH (x)-[]->(a) OPTIONAL MATCH (a)-[r]->(b) RETURN r", engine="pandas"
+    )._nodes
+    assert not [col for col in frame.columns if "__" in col or col.endswith("_join__")]
+    assert list(frame.columns) == ["r.eid"]
+    records = frame.to_dict("records")
+    assert [record["r.eid"] for record in records[:2]] == [10.0, 20.0]
+    assert all(pd.isna(record["r.eid"]) for record in records[2:])
