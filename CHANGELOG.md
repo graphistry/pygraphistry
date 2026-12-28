@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL `CALL` rows when a user column has an output name** (#3260): `CALL graphistry.degree() YIELD nodeId, degree RETURN nodeId, degree ORDER BY nodeId` failed on pandas and Polars when the node table had its own `nodeId` column next to the bound id. Edge procedures such as `CALL graphistry.networkit.spanning_edge_centrality()` had the same problem with user columns named `source` or `destination`, and on pandas returned those values in place of the endpoints. Rows now always come from the bound columns.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
