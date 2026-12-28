@@ -537,6 +537,7 @@ def test_collapse_empty_edges_without_start_node(ids):
     edges = pd.DataFrame(columns=["s", "d"], dtype="string")
     out = gr.nodes(nodes, "id").edges(edges, "s", "d").collapse(node="a", column="k", attribute=1)
 
+    assert (out._node, out._source, out._destination) == ("node_final", "src_final", "dst_final")
     assert out._nodes[out._node].tolist() == ids
     assert out._edges[[out._source, out._destination]].empty
 
@@ -549,3 +550,15 @@ def test_collapse_empty_tables_still_require_bound_columns(missing):
     with pytest.raises(KeyError) as exc:
         graph.collapse(node="a", column="k", attribute=1)
     assert exc.value.args == (missing,)
+
+
+def test_collapse_verbose_estimate_preserves_large_graph():
+    nodes = pd.DataFrame({"id": ["a", "b", "c"], "k": [1, 0, 0]})
+    edges = pd.DataFrame({"s": ["b"] * 5001, "d": ["c"] * 5001})
+    graph = gr.nodes(nodes, "id").edges(edges, "s", "d")
+
+    quiet = graph.collapse(node="a", column="k", attribute=1, self_edges=True)
+    verbose = graph.collapse(node="a", column="k", attribute=1, self_edges=True, verbose=True)
+
+    pd.testing.assert_frame_equal(verbose._nodes, quiet._nodes)
+    pd.testing.assert_frame_equal(verbose._edges, quiet._edges)
