@@ -12,6 +12,13 @@ Why are you contributing? A sentence is plenty, for example using GFQL in a proj
 
 > _your answer (optional)_
 
+## GPU scope (including plugins)
+
+- [ ] CPU-only or shared change without GPU-specific behavior, or
+- [ ] I ran the changed GPU path on hardware and included [evidence](https://github.com/graphistry/pygraphistry/blob/develop/docs/contributing/gfql-gpu-colab.md).
+
+For GPU work include base and head SHAs, GPU, CUDA and package versions, commands, expected and actual results, an unaffected control, pass and skip counts, and timings for hot paths. Include how you excluded CPU fallback. Without this evidence, submit only a separate CPU fixture or reference.
+
 ## Validation
 
 Paste the commands you ran and the last lines of their output (not just a tick).
@@ -26,8 +33,8 @@ Paste the commands you ran and the last lines of their output (not just a tick).
 
 - [ ] pandas
 - [ ] Polars (CPU)
-- [ ] cuDF (`./bin/check-gfql.sh --cudf`, or "no GPU: maintainers please cover")
-- [ ] polars-gpu (`./bin/check-gfql.sh --polars-gpu`, or "no GPU: maintainers please cover")
+- [ ] cuDF (`./bin/check-gfql.sh --cudf`)
+- [ ] polars-gpu (`./bin/check-gfql.sh --polars-gpu`)
 - [ ] New tests run on every engine the change can affect
 - [ ] Cross-platform / version matrix noted (Python versions; RAPIDS 25.02 / 26.02 if GPU-tested)
 - [ ] Conformance (`tck-gfql`): xfail-flip count stated and any missing TCK scenario noted (or "n/a")

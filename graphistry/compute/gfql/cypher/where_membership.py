@@ -62,6 +62,21 @@ def _literal_membership_seed(
     return PropertyRef(alias=alias, property=prop, span=span), values
 
 
+def _type_scalar_membership_is_implied(
+    prop: str,
+    existing: Any,  # hygiene-ok: explicit-any -- filter values are heterogeneous by contract
+    values: List[Scalar],
+) -> bool:
+    """Whether ``prop == existing AND prop IN values`` reduces to ``prop == existing``.
+
+    Fires only for a raw scalar str on ``type`` contained in the list. Keeping the raw scalar
+    instead of merging into ``AllOf`` matters because the label__ mirror rewrite in
+    ``resolve_filter_column`` resolves raw str values onto ``label__<TYPE>`` flag columns,
+    while a merged predicate would look for a scalar ``type`` column flag tables do not have.
+    """
+    return prop == "type" and isinstance(existing, str) and existing in values
+
+
 def _apply_membership_where(targets: Mapping[str, ASTObject], *, left: "PropertyRef", values: List[Scalar]) -> None:
     from graphistry.compute.gfql.cypher.lowering import (
         _merge_filter_predicates, _set_target_filter_dict, _target_filter_dict,
@@ -73,7 +88,7 @@ def _apply_membership_where(targets: Mapping[str, ASTObject], *, left: "Property
     existing_filter = filter_dict.get(left.property)
     if existing_filter is None or left.property not in filter_dict:
         filter_dict[left.property] = new_filter
-    else:
+    elif not _type_scalar_membership_is_implied(left.property, existing_filter, values):
         filter_dict[left.property] = _merge_filter_predicates(
             existing_filter,
             new_filter,
