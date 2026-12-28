@@ -3,6 +3,7 @@
   "files": {
     "graphistry/compute/gfql/lazy/__init__.py": 90.0,
     "graphistry/compute/gfql/lazy/_plan_trace.py": 85.0,
+    "graphistry/compute/gfql/lazy/device_cache.py": 90.0,
     "graphistry/compute/gfql/lazy/engine/__init__.py": 90.0,
     "graphistry/compute/gfql/lazy/engine/polars/__init__.py": 90.0,
     "graphistry/compute/gfql/lazy/engine/polars/chain.py": 86.0,

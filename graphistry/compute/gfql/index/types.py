@@ -42,6 +42,7 @@ FastPathName = Literal[
     "destination_first_edge_restriction",
     "hop_open_endpoint",
     "hop_single_pass",
+    "device_cache",
     "binding_open_node",
 ]
 
