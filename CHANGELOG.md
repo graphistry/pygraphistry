@@ -29,6 +29,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`hypergraph()` on a table with a column named `src`, `dst` or `edgeType`**: with `direct=True`, `graphistry.hypergraph(df, ['user', 'src'])` made edges that ended at nodes that do not exist, such as `src::user::u1`, and with `drop_edge_attrs=True` a `src` / `dst` table raised `KeyError`. Each edge now ends at the node of its own value, `src::10.0.0.1`.
 - **GraphBLAS and NetworKit distances with parallel edges** (#3087): `compute_graphblas()` summed the weights of parallel edges before measuring distances, so two edges `a->b` of weight 2 and 3 gave a distance of 5 instead of 2. The Bellman-Ford and Floyd-Warshall algorithms, weighted `betweenness_centrality` and `ego_graph`, and `negative_edge_cycle` now use the lightest parallel edge, as `compute_scipy()` does. Without weights, a repeated edge counted as 2 steps in GraphBLAS Bellman-Ford and in NetworKit `dijkstra`, `closeness` and `harmonic_closeness`; it now counts as 1. PageRank and other algorithms that read weights as strengths still sum them.
 - `group_in_a_box_layout()` keeps a node column named `type`. It was overwritten with the layout name, and with `partition_key='type'` every node position came out as `NaN`.
+- **GFQL `engine="polars-gpu"` without the `cudf` package**: `count(DISTINCT ...)` raised `ModuleNotFoundError` where only cuDF-Polars is installed; the RAPIDS
+  version is now read from `cudf_polars` when `cudf` cannot be imported.
 
 ### Documentation
 
