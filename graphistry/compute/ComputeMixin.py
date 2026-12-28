@@ -553,7 +553,12 @@ class ComputeMixin(Plottable):
                 )
             )
 
+            remaining = _safe_len(g2._nodes)
             g2 = g2.drop_nodes(roots[g2._node])
+            if roots[g2._node].isna().any():  # drop_nodes keeps a nullable <NA> id: a null id links nothing, so it is done here
+                g2 = g2.nodes(g2._nodes[g2._nodes[g2._node].notna()])
+            if _safe_len(g2._nodes) >= remaining:
+                raise ValueError("get_topological_levels() cannot finish: a pass removed no node; check the node ids")
         nodes_df0 = nodes_with_levels[0]
         if len(nodes_with_levels) > 1:
             engine = resolve_input_engine(EngineAbstract.AUTO, nodes_df0)

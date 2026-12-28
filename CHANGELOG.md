@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`get_topological_levels()` with null node ids** no longer loops forever. With a nullable integer node column (`Int64`, `UInt64`, `int64[pyarrow]`) that holds a null, or a nullable edge column with a null endpoint and no node table, the call never returned; those rows now get level 0, as `float` `NaN` ids already do. A pass that removes no node raises `ValueError`.
 - **GFQL Cypher `OPTIONAL MATCH` on pandas** keeps integers beyond 2**53 exact beside unmatched rows. In `MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN b.id`, an `int64` or `uint64` column became `float64` and could return a neighbouring number.
 - **GFQL Cypher `OPTIONAL MATCH` on a graph with no node table** returns its rows. For `graphistry.edges(df, 's', 'd')` and `MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id, b.id`, pandas returned no rows and Polars returned `null` for every `b.id`, without an error.
 - **GFQL Polars `MATCH` on a graph with no node table** no longer copies the edge table to pandas. Null endpoints keep integer ids and categorical ids answer instead of raising `NotImplementedError`; on Polars 2.2, `MATCH (a)-[]->(b) RETURN a.id, b.id` over mixed `Int64` / `UInt64` endpoints keeps the ids exact.
