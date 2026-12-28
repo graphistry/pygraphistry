@@ -354,7 +354,7 @@ list_comprehension: "[" NAME "IN"i expr "]"                          -> lc_sourc
 ?value: parameter
       | literal
 
-parameter: "$" NAME
+parameter: "$" PROP_NAME
 
 literal: "NULL"i    -> null_lit
        | "TRUE"i    -> true_lit

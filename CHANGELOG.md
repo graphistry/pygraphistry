@@ -9,6 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
 ### Fixed
+- **GFQL Cypher parameters named after keywords**: `SKIP $skip LIMIT $limit`, `WHERE n.score = $end` and other parameters whose name is a Cypher keyword (`$match`, `$where`, `$return`, `$order`, `$by`, `$with`, `$in`, `$and`, `$desc`, `$as`, `$null`, `$true`, ...) raised `GFQLSyntaxError`; they now parse and bind like any other parameter name, as in openCypher (#3213).
 
 - **GFQL two-hop path counts** (#3083): Polars now widens degree counters before multiplication and summation for queries such as `MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) RETURN count(*) AS paths`, preventing silent UInt32 overflow on high-degree sparse graphs.
 
