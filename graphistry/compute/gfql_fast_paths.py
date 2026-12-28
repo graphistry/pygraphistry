@@ -1738,6 +1738,15 @@ def _polars_scalar_int(frame: "pl.DataFrame") -> int:
     return 0 if frame.height == 0 else int(frame.item() or 0)
 
 
+def _polars_two_hop_degree_sum() -> "pl.Expr":
+    """Widen degree counts before multiplication and summation to preserve Int64 totals."""
+    import polars as pl
+
+    in_degree = pl.col(_TWO_HOP_IN_COUNT_COL).cast(pl.Int64)  # hygiene-ok: explicit-cast -- Polars dtype conversion
+    out_degree = pl.col(_TWO_HOP_OUT_COUNT_COL).cast(pl.Int64)  # hygiene-ok: explicit-cast -- Polars dtype conversion
+    return (in_degree * out_degree).sum().fill_null(0)
+
+
 def _two_hop_count_fused_polars(
     start_nodes: DataFrameT,
     middle_nodes: DataFrameT,
@@ -1767,7 +1776,7 @@ def _two_hop_count_fused_polars(
     which the dispatch records as a decline and the chain route answers.
 
     Algebra is character-identical to the eager twin -- the same semi-joins, the same
-    ``group_by().len()``, the same ``(in*out).sum().fill_null(0).cast(Int64)`` -- so the
+    ``group_by().len()``, the same widened degree-product sum -- so the
     value is identical, including openCypher's count-over-no-rows 0 on an empty match.
     Returns None to DECLINE (non-eager polars input, reserved count-column collision)
     so the caller falls through to the eager twin rather than answering differently.
@@ -1841,8 +1850,7 @@ def _two_hop_count_fused_polars(
         product_lf = (
             in_counts
             .join(out_counts, left_on=dst_col, right_on=src_col, how="inner")
-            .select((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL))
-                    .sum().fill_null(0).alias(_TWO_HOP_SCALAR_COL))
+            .select(_polars_two_hop_degree_sum().alias(_TWO_HOP_SCALAR_COL))
         )
         product_df, loops_df = _lazy_collect_all([product_lf, self_loops_in_all_domains_lf])
         total = _polars_scalar_int(product_df) - _polars_scalar_int(loops_df)
@@ -1856,8 +1864,7 @@ def _two_hop_count_fused_polars(
             # `.cast(pl.Int64)` below is `pl.Expr.cast` -- a polars RUNTIME dtype conversion,
             # not `typing.cast`. The hygiene guard matches any call named `cast`, so the
             # suppression rides the line the guard reports (the head of the chained call).
-            ((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL))  # hygiene-ok: explicit-cast -- polars dtype cast
-             .sum().fill_null(0) - illegal_pairs)
+            (_polars_two_hop_degree_sum() - illegal_pairs)  # hygiene-ok: explicit-cast -- polars dtype cast
             .cast(pl.Int64).alias(alias)
         )
     )
@@ -3269,6 +3276,21 @@ def _two_hop_equal_domain_dense_total(
     return total if may_repeat else total - self_loops
 
 
+def _seeded_two_hop_distinct_count_polars(
+    base_graph: Plottable,
+    chain: Chain,
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Delegate the fused lazy Polars seeded two-hop distinct count to its specialization module."""
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_two_hop_agg import (
+        _seeded_two_hop_distinct_count_polars as _impl,
+    )
+
+    return _impl(
+        base_graph, chain, requested_engine=requested_engine,
+    )
+
 def _execute_two_hop_count_fast_path(
     base_graph: Plottable,
     chain: Chain,
@@ -3280,6 +3302,13 @@ def _execute_two_hop_count_fast_path(
     if reentry_start_nodes is not None and unique_seeds is None:
         # same seed-blindness as the grouped-aggregate path above
         return None
+    requested_engine = resolve_engine(engine, base_graph)  # type: ignore[arg-type]  # str engines resolve at runtime
+    if unique_seeds is None:
+        seeded_distinct = _seeded_two_hop_distinct_count_polars(
+            base_graph, chain, requested_engine=requested_engine,
+        )
+        if seeded_distinct is not None:
+            return seeded_distinct
     alias = _two_hop_count_alias(chain)
     if alias is None:
         return None
@@ -3291,7 +3320,6 @@ def _execute_two_hop_count_fast_path(
         return None
     may_repeat = first_edge.relationship_scope != second_edge.relationship_scope  # separate MATCH clauses
 
-    requested_engine = resolve_engine(cast(Any, engine), base_graph)
     nodes_obj = base_graph._nodes
     edges_obj = base_graph._edges
     if (nodes_obj is None or edges_obj is None or base_graph._node is None
@@ -3534,7 +3562,7 @@ def _execute_two_hop_count_fast_path(
             in_counts
             .join(out_counts, left_on=dst_col, right_on=src_col, how="inner")
             .select(
-                ((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL)).sum().fill_null(0) - illegal_pairs)
+                (_polars_two_hop_degree_sum() - illegal_pairs)
                 .cast(pl.Int64).alias(alias)  # hygiene-ok: explicit-cast -- polars dtype cast
             )
         )
@@ -3891,6 +3919,21 @@ def execute_seeded_lazy_single_hop(
     )
 
 
+def _seeded_two_hop_grouped_aggregate_polars(
+    base_graph: Plottable,
+    ops: List[ASTObject],
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Delegate the fused lazy Polars seeded two-hop grouped count to its specialization module."""
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_two_hop_agg import (
+        _seeded_two_hop_grouped_aggregate_polars as _impl,
+    )
+
+    return _impl(
+        base_graph, ops, requested_engine=requested_engine,
+    )
+
 def _execute_seeded_typed_hop_fast_path(
     base_graph: Plottable,
     compiled_query: CompiledCypherQuery,
@@ -3947,6 +3990,12 @@ def _execute_seeded_typed_hop_fast_path(
         or compiled_query.execution_extras.connected_optional_match is not None
     ):
         return None
+    if projection is None:
+        two_hop_grouped = _seeded_two_hop_grouped_aggregate_polars(
+            base_graph, list(compiled_query.chain.chain), requested_engine=requested_engine,
+        )
+        if two_hop_grouped is not None:
+            return two_hop_grouped
     ops = list(compiled_query.chain.chain)
     select_op: Optional[ASTCall] = None
     suffix_ops: List[ASTCall] = []
