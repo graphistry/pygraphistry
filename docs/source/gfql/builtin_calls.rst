@@ -1835,10 +1835,9 @@ Remove nodes based on a column value.
         call('drop_nodes', {'nodes': ['node_id_1', 'node_id_2']})
     ])
 
-    # Drop nodes matching a filter — use filter_nodes_by_dict first, then drop
-    inactive = g._nodes[g._nodes['status'] == 'inactive']['id'].tolist()
+    # Drop nodes matching a filter — use dict form for column-based filtering
     g.gfql([
-        call('drop_nodes', {'nodes': inactive})
+        call('drop_nodes', {'nodes': {'status': ['inactive']}})
     ])
 
 **Schema Effects:** None (only removes nodes).

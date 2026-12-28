@@ -2,7 +2,7 @@
 from graphistry.tests.gpu_lanes import CUDF_LANE
 import os, pandas as pd, pytest, unittest
 
-from graphistry.compute import ComputeMixin
+from graphistry.compute import ComputeMixin, call
 from graphistry.plotter import PlotterBase
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.umap_utils import UMAPMixin
@@ -332,6 +332,27 @@ class TestComputeMixin(NoAuthTestCase):
             g2 = g.keep_nodes(keep)
             assert g2._nodes["id"].tolist() == ids
             assert list(zip(g2._edges["s"], g2._edges["d"])) == kept_edges
+
+    def test_drop_nodes_dict(self):
+        # node "kind" has the same id as a column name
+        nodes = pd.DataFrame({"id": ["a", "b", "c", "kind"], "kind": ["x", "x", "y", "y"], "n": [1, 2, 2, 3]})
+        edges = pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "kind"]})
+        g = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        for drop, ids, left_edges in [
+            ({"kind": ["x"]}, ["c", "kind"], [("c", "kind")]),
+            ({"kind": ["x"], "n": [2]}, ["a", "c", "kind"], [("c", "kind")]),
+            ({"id": ["a"]}, ["b", "c", "kind"], [("b", "c"), ("c", "kind")]),
+            ({"kind": pd.Series(["y"])}, ["a", "b"], [("a", "b")]),
+            ({"kind": ["none"]}, ["a", "b", "c", "kind"], [("a", "b"), ("b", "c"), ("c", "kind")]),
+        ]:
+            for g2 in [g.drop_nodes(drop), g.gfql([call("drop_nodes", {"nodes": drop})])]:
+                assert g2._nodes["id"].tolist() == ids
+                assert list(zip(g2._edges["s"], g2._edges["d"])) == left_edges
+
+    def test_drop_nodes_dict_edges_only(self):
+        g = CGFull().edges(pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]}), "s", "d")
+        g2 = g.drop_nodes({"id": ["a"]})
+        assert g2._edges.to_dict("records") == [{"s": "b", "d": "c"}]
 
     @pytest.mark.skipif(
         not (CUDF_LANE),
