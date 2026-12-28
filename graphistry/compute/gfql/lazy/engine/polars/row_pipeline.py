@@ -2699,9 +2699,9 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
         from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
         if active_target() == ExecutionTarget.GPU:
-            from graphistry.compute.gfql.cudf_compat import cudf_version
+            from graphistry.compute.gfql.cudf_compat import cudf_polars_version
 
-            if cudf_version() >= (26, 10):
+            if cudf_polars_version() >= (26, 10):
                 # RAPIDS 26.10 cudf-polars rejects HasNulls in grouped
                 # aggregations. Polars 1.32 also undercounts grouped n_unique,
                 # so count its null-free unique list on that release only.
