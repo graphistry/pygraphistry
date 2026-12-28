@@ -79,6 +79,20 @@ def _cpu_polars_target(requested_engine: Engine) -> bool:
     return requested_engine is Engine.POLARS and active_target() != ExecutionTarget.GPU
 
 
+def _grouped_count_deferred_to_index(base_graph: Plottable) -> bool:
+    """The grouped plan scans the whole edge table, so it defers when the index policy may serve the query.
+
+    The distinct count does not defer: the path it would fall back to lets one relationship fill both hops.
+    """
+    from graphistry.compute.gfql.index.api import index_policy_may_serve, record_fast_path_decision
+
+    if not index_policy_may_serve(base_graph):
+        return False
+    record_fast_path_decision(
+        path="seeded_typed_hop", served=False, reason="deferred to the index policy", engine=Engine.POLARS)
+    return True
+
+
 def _edge_sides(edge_op: ASTEdge, src_col: str, dst_col: str) -> Tuple[str, str]:
     return (src_col, dst_col) if edge_op.direction == "forward" else (dst_col, src_col)
 
@@ -731,7 +745,7 @@ def seeded_two_hop_grouped_aggregate_polars(
     if not _cpu_polars_target(requested_engine):
         return None
     shape = _parse_grouped_shape(list(ops))
-    if shape is None:
+    if shape is None or _grouped_count_deferred_to_index(base_graph):
         return None
     frames = _prepare_grouped_frames(base_graph, shape)
     if frames is None:
