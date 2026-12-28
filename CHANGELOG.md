@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Cypher `WHERE` after `WITH n, <value> AS name`** (#3287): the filter now reads the value. It read the node's own property of that name and returned the wrong rows on pandas and Polars, or raised `column-not-found` when there was none. For example, `MATCH (n) WITH n, n.rank AS score WHERE score > 5 RETURN n.id` filtered on `n.score`.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).

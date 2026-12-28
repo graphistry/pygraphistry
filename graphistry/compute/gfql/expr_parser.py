@@ -958,16 +958,20 @@ def walk_expr_nodes(
 
 def collect_identifiers(node: ExprNode) -> Set[str]:
     out: Set[str] = set()
+    seen_before: List[Set[str]] = []
 
     def _enter(n: ExprNode) -> None:
         if isinstance(n, Identifier):
             out.add(n.name)
+        elif isinstance(n, (QuantifierExpr, ListComprehension)):
+            seen_before.append(set(out))
 
     def _leave(n: ExprNode) -> None:
         if isinstance(n, (QuantifierExpr, ListComprehension)):
+            free = seen_before.pop() | collect_identifiers(n.source)
             bound_prefix = f"{n.var}."
             out.difference_update(
-                {name for name in out if name == n.var or name.startswith(bound_prefix)}
+                {name for name in out - free if name == n.var or name.startswith(bound_prefix)}
             )
 
     walk_expr_nodes(node, enter=_enter, leave=_leave)
