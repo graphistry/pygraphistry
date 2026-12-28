@@ -77,6 +77,9 @@ def test_custom_numpy_comparisons_keep_sort_semantics():
 
 
 def test_object_keys_keep_original_comparison_contract():
+    class ComparisonError(Exception):
+        pass
+
     class OrderedKey:
         def __init__(self, value):
             self.value = value
@@ -85,13 +88,20 @@ def test_object_keys_keep_original_comparison_contract():
             return self.value < other.value
 
         def __gt__(self, other):
-            raise AssertionError("Object keys must retain the original sort comparator")
+            raise ComparisonError
 
     values = [OrderedKey(2), OrderedKey(0), OrderedKey(1)]
     keys = np.asarray(values, dtype=object)
-    # NumPy sorting also invokes __gt__; preserve its existing error behavior.
-    with pytest.raises(AssertionError):
-        _csr_from_keys(keys, np)
+    try:
+        order = np.argsort(keys)
+    except ComparisonError:
+        with pytest.raises(ComparisonError):
+            _csr_from_keys(keys, np)
+    else:
+        unique, offsets, positions = _csr_from_keys(keys, np)
+        np.testing.assert_array_equal(positions, order)
+        np.testing.assert_array_equal(unique, keys[order])
+        np.testing.assert_array_equal(offsets, np.arange(len(keys) + 1))
     assert list(keys) == values
 
 
