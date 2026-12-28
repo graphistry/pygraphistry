@@ -630,6 +630,8 @@ class ArrowUploader:
     #PyArrow's table.getvalues().to_pybytes() fails to hydrate some reason, 
     #  so work around by consolidate into a virtual file and sending that
     def arrow_to_buffer(self, table: pa.Table):
+        from graphistry.Engine import _unify_arrow_table_dictionaries
+        table = _unify_arrow_table_dictionaries(table)
         b = io.BytesIO()
         writer = pa.RecordBatchFileWriter(b, table.schema)
         writer.write_table(table)

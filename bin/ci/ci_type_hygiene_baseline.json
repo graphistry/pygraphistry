@@ -3,7 +3,7 @@
   "checks": {
     "missing-annotations": {
       "graphistry/ArrowFileUploader.py": 1,
-      "graphistry/Engine.py": 32,
+      "graphistry/Engine.py": 31,
       "graphistry/Plottable.py": 7,
       "graphistry/PlotterBase.py": 67,
       "graphistry/ai_utils.py": 73,
@@ -354,7 +354,7 @@
     },
     "dynamic-attr": {
       "graphistry/ArrowFileUploader.py": 1,
-      "graphistry/Engine.py": 17,
+      "graphistry/Engine.py": 15,
       "graphistry/PlotterBase.py": 8,
       "graphistry/bolt_util.py": 5,
       "graphistry/client_session.py": 11,
