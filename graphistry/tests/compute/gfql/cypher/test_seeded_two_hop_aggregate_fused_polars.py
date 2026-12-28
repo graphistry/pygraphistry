@@ -293,7 +293,7 @@ def test_a_grouped_count_on_an_indexed_graph_is_left_to_the_index_policy(seed):
     assert len(got) > 0
 
 
-@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.route_engaged("cypher-fast", "indexed-kernel")
 def test_a_low_degree_grouped_count_on_an_indexed_graph_is_answered_from_the_index():
     with index_trace() as steps:
         _int_graph().gfql_index_all(engine="polars").gfql(Q_INT_GROUPED.format(seed=1), engine="polars")

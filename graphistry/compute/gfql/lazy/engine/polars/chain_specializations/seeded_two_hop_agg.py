@@ -82,7 +82,7 @@ def _cpu_polars_target(requested_engine: Engine) -> bool:
 def _grouped_count_deferred_to_index(base_graph: Plottable) -> bool:
     """The grouped plan scans the whole edge table, so it defers when the index policy may serve the query.
 
-    The distinct count does not defer: it alone keeps one relationship from filling both hops.
+    The distinct count does not defer: the path it would fall back to lets one relationship fill both hops.
     """
     from graphistry.compute.gfql.index.api import index_policy_may_serve, record_fast_path_decision
 
