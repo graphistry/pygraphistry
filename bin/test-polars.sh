@@ -74,6 +74,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
     graphistry/tests/compute/gfql/test_polars_gpu_off_engine_calls.py
+    graphistry/tests/compute/gfql/test_polars_gpu_without_cudf.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
     graphistry/tests/compute/gfql/test_policy_polars_hooks.py
     graphistry/tests/compute/gfql/test_gpu_policy_hooks.py
@@ -113,6 +114,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_conformance_matrix.py
     graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
     graphistry/tests/compute/gfql/test_relationship_parallel_edges_2720.py
+    graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows.py
+    graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows_bounds.py
+    graphistry/tests/compute/gfql/cypher/test_keyword_named_parameters.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
