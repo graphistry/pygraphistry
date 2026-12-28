@@ -349,7 +349,10 @@ list_comprehension: "[" NAME "IN"i expr "]"                          -> lc_sourc
 ?value: parameter
       | literal
 
-parameter: "$" NAME
+// Parameter names are symbolic names, and keywords are not reserved after `$`
+// (Neo4j accepts `$limit`, `$skip`, `$end`), so they use a keyword-free terminal.
+parameter: "$" PARAM_NAME
+PARAM_NAME: /(?:[A-Za-z_][A-Za-z0-9_]*|`(?:[^`]|``)*`)/
 
 literal: "NULL"i    -> null_lit
        | "TRUE"i    -> true_lit
