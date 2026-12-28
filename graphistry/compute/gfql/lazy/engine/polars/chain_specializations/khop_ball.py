@@ -48,8 +48,8 @@ def try_khop_ball(g: Plottable, ops: Sequence[ASTObject], start_nodes: Optional[
     from graphistry.compute.gfql.index.api import record_fast_path_decision
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
-    from ..chain import _exec
-    from ..membership import is_in_ids
+    from graphistry.compute.gfql.lazy.engine.polars.chain import _exec
+    from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
 
     first = _admitted_seed_step(ops)
     if first is None or start_nodes is not None or active_target() == ExecutionTarget.GPU:
