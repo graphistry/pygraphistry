@@ -344,6 +344,19 @@ python -m pytest -q [targeted_test]
   assertion in pygraphistry tests is a finding.
   A new route also updates the hosted replay matrix and runs `graphistry/tests/compute/gfql/routes/test_replay.py`;
   focused local replay does not check hosted matrix coverage.
+- **A shortcut that answers before chain dispatch can change what the caller asked for.** Seen with
+  #3035 (fixed in #3223, #3226). For each new or widened fast path, fused plan or specialization, check:
+  - *Policy hooks.* `prechain` and `postchain` fire in chain dispatch, so a shortcut that answers
+    under `policy=` skips them and a denial does not stop the query. Look for a counting-hook test,
+    per engine, that the hook fires and a denial raises. Engine parity alone passes when both skip.
+  - *Index policy.* A scan shortcut asked ahead of the indexed path turns lookups into scans on
+    indexed graphs. Look for `index_policy_may_serve` or a stated reason it does not apply, and for
+    timings with resident indexes as well as without.
+  - *The path it preempts or defers to.* Shortcut and fallback can return different answers
+    (relationship reuse in `count(DISTINCT ...)`), so a result can change with an index, a policy or
+    an engine. Look for a row oracle on both sides of the gate.
+  - *Route-off replay.* A test that asserts a second route answered needs that route in its
+    `route_engaged` mark. Replay with each route off in turn, not only `all-off`.
 - **Perf claims and perf issues live in pyg-bench.** File perf follow-ups found in review in pyg-bench, not pygraphistry.
   This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
   A number in a PR body or CHANGELOG needs a pyg-bench measurement

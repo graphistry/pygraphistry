@@ -118,6 +118,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **CI: changed-line coverage counts the Graphviz lane** (#2499, #2594, thanks @Leeyuno0419): the py3.12 `test-graphviz` cell runs under coverage and uploads `graphviz-coverage-py3.12`, and `changed-line-coverage` adds that data to `coverage combine` when the lane ran, so lines in `graphistry/plugins/graphviz.py` that only the pygraphviz tests execute no longer count as uncovered. `bin/test-graphviz.sh` now passes its arguments to pytest, as its header says.
 - **CI: changed-line coverage counts the full AI lane** (#2599): the py3.12 `test-full-ai` cell runs under coverage and uploads `ai-coverage-py3.12`, and `changed-line-coverage` adds it when the lane succeeds. The gate now waits for `test-full-ai` when it runs, so PRs such as #2599 are measured on the lines the AI tests exercise.
 - The planning skill asks agents to verify scheduled check-ins and record what a worker can do between them.
+- **Review skill: shortcuts and policy hooks** (#3231): the `review` skill asks reviewers to check that a fast path, fused plan or specialization that answers before chain dispatch still runs policy hooks, defers to the index policy, returns the answer of the path it preempts, and that route-off replay covers each route a test names.
 
 ### Deprecated
 
