@@ -274,6 +274,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_shortest_path_backend_graph_context.py
     graphistry/tests/compute/gfql/test_polars_dtype_classifier_contracts.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_fused_polars.py
+    graphistry/tests/compute/gfql/cypher/test_seeded_two_hop_aggregate_fused_polars.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
@@ -336,6 +337,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_explain_property_coverage.py
     graphistry/tests/compute/gfql/index/test_intermediate_graph_indexes.py
     graphistry/tests/compute/gfql/index/test_cross_alias_or_index.py
+    graphistry/tests/compute/gfql/index/test_cross_alias_or_default_policy.py
     graphistry/tests/compute/gfql/test_unseeded_binding_limit.py
     graphistry/tests/compute/gfql/test_rows_bindings_skip_traversal.py
     graphistry/tests/compute/gfql/test_polars_point_rows_scan.py
@@ -387,6 +389,7 @@ POLARS_TEST_FILES=(
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
     graphistry/tests/compute/gfql/test_string_predicate_na.py
+    graphistry/tests/compute/gfql/test_call_filter_predicates_json.py
     graphistry/tests/compute/gfql/cypher/test_whole_node_group_keeps_columns.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_return_order_2968.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_named_like_property_2984.py
@@ -400,6 +403,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_bridge_polars_graph.py
     graphistry/tests/plugins/test_polars_graph_bridge.py
     graphistry/tests/layout/test_polars_layouts.py
+    graphistry/tests/layout/modularity_weighted/test_modularity_weighted.py
     # These modules were added by WS1a and are otherwise collection-skipped when Polars
     # is absent from the core lane.
     graphistry/tests/compute/test_igraph_polars_amplification.py
