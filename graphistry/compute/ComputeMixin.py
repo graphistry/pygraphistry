@@ -553,7 +553,12 @@ class ComputeMixin(Plottable):
                 )
             )
 
+            remaining = _safe_len(g2._nodes)
             g2 = g2.drop_nodes(roots[g2._node])
+            if roots[g2._node].isna().any():  # drop_nodes keeps a nullable <NA> id: a null id links nothing, so it is done here
+                g2 = g2.nodes(g2._nodes[g2._nodes[g2._node].notna()])
+            if _safe_len(g2._nodes) >= remaining:
+                raise ValueError("get_topological_levels() cannot finish: a pass removed no node; check the node ids")
         nodes_df0 = nodes_with_levels[0]
         if len(nodes_with_levels) > 1:
             engine = resolve_input_engine(EngineAbstract.AUTO, nodes_df0)
@@ -566,6 +571,9 @@ class ComputeMixin(Plottable):
             return self.nodes(nodes_df)
         else:
             levels_df = nodes_df[[g2_base._node, level_col]]
+            # the merge matches every null id to every null row, however each is spelled: keep one level row for them
+            null_id = levels_df[g2_base._node].isna()
+            levels_df = levels_df[~(null_id & (null_id.astype("int64").cumsum() > 1))]
             out_df = safe_merge(g2_base._nodes, levels_df, on=g2_base._node, how='left')
             return self.nodes(out_df)
 
