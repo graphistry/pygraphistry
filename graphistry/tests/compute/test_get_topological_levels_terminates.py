@@ -104,3 +104,32 @@ def test_cudf_finishes_with_a_null_node(passes):
     out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").get_topological_levels()._nodes
     levels, null_levels = split_levels(out.to_arrow().to_pandas())
     assert levels == CHAIN and null_levels == [0]
+
+
+NULL_SHAPES = {
+    "interleaved": [None, 1, None, 2, 3, None],
+    "all": [None, None, None, None],
+    "mixed": [None, 1, float("nan"), 2, 3, pd.NA],
+}
+
+
+@pytest.mark.parametrize("name,dtype", [(n, t) for n in ("interleaved", "all") for t in DTYPES + ["object"]] + [("mixed", "object")])
+def test_null_rows_keep_their_count_order_and_payload(passes, name, dtype):
+    """A custom id column, a repeated frame index and, for ``object``, several spellings of null."""
+    if "pyarrow" in dtype:
+        pytest.importorskip("pyarrow")
+    ids = NULL_SHAPES[name]
+    links = [] if name == "all" else [1, 2]
+    nodes = pd.DataFrame({"k": pd.Series(ids, dtype=dtype), "seq": range(len(ids))})
+    nodes.index = [7] * len(ids)
+    edges = pd.DataFrame({"s": pd.Series(links, dtype=dtype), "d": pd.Series([x + 1 for x in links], dtype=dtype)})
+    out = graphistry.nodes(nodes, "k").edges(edges, "s", "d").get_topological_levels(level_col="depth")._nodes
+    assert out["seq"].tolist() == list(range(len(ids)))
+    assert out["depth"].tolist() == [0 if pd.isna(x) else x - 1 for x in ids]
+
+
+def test_repeated_non_null_ids_are_left_as_before(passes):
+    """Each row of a repeated id still comes back once per row of that id; only null rows changed."""
+    out = graph([10, 10, None, None, 11], [10], [11], "Int64")
+    levels = out.nodes(out._nodes.assign(seq=range(5)), "id").get_topological_levels()._nodes
+    assert levels["seq"].tolist() == [0, 0, 1, 1, 2, 3, 4]

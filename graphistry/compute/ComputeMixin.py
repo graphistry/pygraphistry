@@ -571,6 +571,9 @@ class ComputeMixin(Plottable):
             return self.nodes(nodes_df)
         else:
             levels_df = nodes_df[[g2_base._node, level_col]]
+            # the merge matches every null id to every null row, however each is spelled: keep one level row for them
+            null_id = levels_df[g2_base._node].isna()
+            levels_df = levels_df[~(null_id & (null_id.astype("int64").cumsum() > 1))]
             out_df = safe_merge(g2_base._nodes, levels_df, on=g2_base._node, how='left')
             return self.nodes(out_df)
 
