@@ -108,7 +108,7 @@ CHARTS: dict[str, Chart] = OrderedDict((
         bars=(
             Bar('Neo4j + GDS', 'neo', 'pagerank.gplus.neo4j_gds'),
             Bar('GFQL Cypher on CPU (pandas + igraph)', 'cpu', 'pagerank.gplus.gfql_cpu'),
-            Bar('GFQL Cypher on GPU (cuDF + cuGraph), diagnostic', 'gpu',
+            Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
                 'pagerank.gplus.gfql_gpu'),
         ),
         foot='Direct timings span runs/profiles; the GPU arm selects a different node set.',
@@ -218,7 +218,7 @@ def render(name: str, payload: JSONObject, today: datetime.date | None = None) -
 #: ``..._kernel`` component cell, when published, shades the PageRank solver's share of
 #: the bar in the full tone and the rest of the query in the light tone.
 GF_LABEL_W = 178
-GF_BAR_MAX = 300
+GF_BAR_MAX = 230  # the longest label (PageRank: time, solver, ratio) must still end inside the chart
 GF_GROUP_HEAD = 24
 GF_BAR_ROW = 28
 GF_BAR_H = 18
@@ -295,12 +295,18 @@ def _gf_ms(cell: JSONObject, key: str) -> float:
     return float(value)
 
 
-def _gf_ratio_text(ratio: JSONObject) -> str:
+def _gf_ratio_text(ratio: JSONObject, ms: float, baseline_ms: float) -> str:
+    """Faster or slower comes from the two times. A ratio that reads 1.0x is a difference below what it can show, so it gets neither word (the
+    two times are printed beside it); only equal published times are called the same."""
+    if ms == baseline_ms:
+        return 'same time as GraphFrames'
     text = format_cell(ratio)
-    value = ratio['value']
-    assert isinstance(value, (int, float))
-    return '{} faster than GraphFrames'.format(text) if value >= 1 else \
-        '{} of GraphFrames’ speed (slower)'.format(text)
+    if ratio['value'] == 1:
+        return '{} vs GraphFrames'.format(text)
+    if ms < baseline_ms:
+        return '{} faster than GraphFrames'.format(text)
+    return '{}, slower'.format(text)
+
 
 
 def render_graphframes(
@@ -390,7 +396,7 @@ def render_graphframes(
             ratio = _gf_optional(payload, key + '_vs_' + GF_BASELINE)
             if ratio is not None:
                 spans.append('<tspan class="a" dx="9">{}</tspan>'.format(
-                    _esc(_gf_ratio_text(ratio))))
+                    _esc(_gf_ratio_text(ratio, ms, rows[GF_BASELINE][1]))))
             elif cell.get('status') != 'ok' or not cell.get('comparison_allowed'):
                 spans.append('<tspan class="a" dx="9">diagnostic: result size differs</tspan>')
             out.append('<text x="{}" y="{}">{}</text>'.format(
@@ -400,8 +406,8 @@ def render_graphframes(
             name, chart.dataset))
     foot = 'Bars are scaled per task. dgx-spark, single node; Spark local[*] over all cores.'
     if shaded:
-        foot = ('Bars are scaled per task; on PageRank the solid part is the solver alone, '
-                'the light part the rest of the query. Single node; Spark local[*].')
+        foot = ('Bars scale per task; on PageRank the solid part is the solver alone. '
+                'Single node; Spark local[*].')
     if diagnostic_drawn:
         foot += " Light bars marked diagnostic are the released code with #2023 in it." 
     out.append('<text class="m" x="{}" y="{}">{}</text>'.format(PAD, height - 11, _esc(foot)))
