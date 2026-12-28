@@ -440,8 +440,7 @@ def hop(self: Plottable,
 
     GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', pre_indexed_edges, prefix='__gfql_', suffix='__')
 
-    # Shallow-copy row-unique edge-id attach (#1670): ids are a dedup/join key only,
-    # never used positionally, so bound `edge` columns with repeated values stay plain data.
+    # Shallow copy assigns a row-unique join key so repeated bound edge ids stay plain data.
     edges_indexed = pre_indexed_edges.copy(deep=False)
     if edges_indexed.index.is_unique:
         edges_indexed[GFQL_EDGE_INDEX] = edges_indexed.index
