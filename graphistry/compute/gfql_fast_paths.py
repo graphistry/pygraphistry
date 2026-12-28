@@ -2069,8 +2069,6 @@ def _single_hop_grouped_aggregate_fused_polars(
     * a projected output column that collides with an edge endpoint column or with the
       internal lookup key;
     * an aggregate the expression builder cannot translate;
-    * a Categorical/Enum property column -- the twin CASTS those to ``String`` before it
-      groups or aggregates, and this lane does not;
     * ``sum``/``avg`` over a non-numeric or all-null column -- the twin owns the one cypher
       aggregate type contract (``gfql/agg_types.py``), and declining keeps that contract from
       depending on which of the two lanes served the query;
@@ -2085,6 +2083,7 @@ def _single_hop_grouped_aggregate_fused_polars(
     """
     import polars as pl
 
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_stringlike
 
     if not isinstance(start_nodes, pl.DataFrame) or not isinstance(end_nodes, pl.DataFrame):
@@ -2103,6 +2102,7 @@ def _single_hop_grouped_aggregate_fused_polars(
     }
     reserved_out_cols = {src_col, dst_col} | set(lookup_keys.values())
     prop_dtypes: Dict[str, Any] = {}
+    cast_cols: List[str] = []  # Categorical/Enum outputs, cast to String in the plan
     for alias, node_frame in ((start_alias, start_nodes), (end_alias, end_nodes)):
         for out_col, prop in needed_by_alias.get(alias, ()):
             if prop not in node_frame.columns:
@@ -2110,18 +2110,15 @@ def _single_hop_grouped_aggregate_fused_polars(
             if out_col in reserved_out_cols:
                 return None
             prop_dtype = node_frame.schema[prop]
-            # Categorical/Enum is a STRING column to cypher, and the eager twin CASTS it to
-            # `String` before aggregating or grouping -- both to match the row pipelines and to
-            # dodge the polars 1.35.2 rust panic on a grouped min/max over a Categorical. This
-            # lane does not cast, so it DECLINES rather than answer with a different dtype.
+            # Categorical/Enum is a STRING column to cypher: cast it on the matched rows before grouping or
+            # aggregating, as the eager twin does (which also avoids the polars 1.35.2 grouped min/max panic).
             if is_stringlike(prop_dtype) and prop_dtype != pl.String:
-                return None
+                cast_cols.append(out_col)
+                prop_dtype = pl.String
             prop_dtypes[out_col] = prop_dtype
-
-    for column in edge_keys.values():  # the twin casts Categorical/Enum keys to String; this lane does not
-        if is_stringlike(edges.schema[column]) and edges.schema[column] != pl.String:
-            return None
-
+    cast_cols += [out_col for out_col, column in edge_keys.items() if is_stringlike(edges.schema[column]) and edges.schema[column] != pl.String]
+    if cast_cols and active_target() is ExecutionTarget.GPU:
+        return None  # cudf-polars has no Categorical: the eager twin keeps serving these
     agg_exprs: List["pl.Expr"] = []
     for out_alias, func, expr_col in agg_specs:
         # ONE cypher type contract for sum()/avg() whichever lane serves the query (see
@@ -2193,6 +2190,9 @@ def _single_hop_grouped_aggregate_fused_polars(
         work_lf = work_lf.join(lookup_lf, left_on=edge_col, right_on=lookup_key, how="inner")
     if edge_keys:
         work_lf = work_lf.with_columns([pl.col(column).alias(out_col) for out_col, column in edge_keys.items()])
+    if cast_cols:
+        to_string = [pl.col(c).cast(pl.String) for c in cast_cols]  # hygiene-ok: explicit-cast -- polars dtype cast
+        work_lf = work_lf.with_columns(to_string)
 
     # STRICTLY ADDITIVE: a single-key pure count(*) whose group cardinality and input rows
     # are both statically bounded low takes the value_counts formulation, which skips
