@@ -26,6 +26,7 @@ long pendant path costs one round per edge along it; scale behaviour is measured
 pyg-bench, not asserted here.
 """
 
+from graphistry.Engine import without_index_names
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.dataframe_utils import concat_frames, df_cons
 from graphistry.compute.typing import DataFrameT
@@ -37,7 +38,7 @@ DEG = "__deg__"
 
 
 def _ids(frame: DataFrameT, col: str, out: str) -> DataFrameT:
-    return frame[[col]].rename(columns={col: out}).dropna().drop_duplicates()
+    return without_index_names(frame[[col]].rename(columns={col: out}), [out]).dropna().drop_duplicates()
 
 
 def _drop_ids(frame: DataFrameT, col: str, ids: DataFrameT, ids_col: str) -> DataFrameT:

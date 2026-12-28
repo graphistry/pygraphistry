@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **pandas tables indexed by their own id column** (#3284): with `nodes.set_index("id", drop=False)`, or an edge table indexed by its bound edge id, `hop()`, `get_degrees()`, `collapse()`, `from_igraph()` and queries such as `MATCH (a)-[r]->(b) RETURN a.id, b.city` raised `ValueError: 'id' is both an index level and a column label`. They now give the same result as without the index.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).

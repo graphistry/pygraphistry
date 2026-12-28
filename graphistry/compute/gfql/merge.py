@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Literal, Optional, Protocol, Set, Tuple, TypeVar, Union, cast
 
-from graphistry.Engine import Engine, EngineAbstract, df_to_engine, resolve_engine
+from graphistry.Engine import Engine, EngineAbstract, df_to_engine, resolve_engine, without_index_names
 from graphistry.compute.typing import DataFrameT
 
 MergeHow = Literal["inner", "left", "right", "outer"]
@@ -154,6 +154,8 @@ def gfql_merge_preserve_integer_payloads(
     else:
         merge_args["left_on"] = left_on
         merge_args["right_on"] = right_on
+    left = without_index_names(left, left_keys)
+    right = without_index_names(right, right_keys)
     merged = left.merge(right, **merge_args)
 
     if not is_cudf:

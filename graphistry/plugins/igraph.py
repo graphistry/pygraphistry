@@ -7,6 +7,7 @@ from graphistry.Engine import (
     ensure_eager_df,
     series_dtypes_equal,
     series_to_numpy,
+    without_index_names,
 )
 from graphistry.plugins._cpu_graph_substrate import (
     dense_endpoint_ids as _dense_endpoint_ids,
@@ -207,7 +208,7 @@ def from_igraph(self: Plottable,
             if len(g._nodes) != len(nodes_df):
                 logger.warning('node tables do not match in length; switch merge_if_existing to False or load_nodes to False or add missing nodes')
 
-            g_nodes_pandas = ensure_pandas(g._nodes)
+            g_nodes_pandas = without_index_names(ensure_pandas(g._nodes), [g._node])
             g_nodes_trimmed = g_nodes_pandas[
                 [x for x in g_nodes_pandas if x not in nodes_df or x == g._node]
             ]

@@ -988,6 +988,13 @@ def safe_concat(
     return result
 
 
+def without_index_names(df: "DataFrameT", keys: Iterable[object]) -> "DataFrameT":
+    """Unname a pandas index that shares a name with a key column, which pandas refuses to merge on."""
+    if isinstance(df, pd.DataFrame) and not set(df.index.names).isdisjoint(keys):
+        return df.rename_axis(index=[None] * df.index.nlevels)
+    return df
+
+
 def safe_merge(
     left: DataframeLike,
     right: DataframeLike,
@@ -1073,8 +1080,11 @@ def safe_merge(
     # Perform merge using DataFrame's native merge method
     # Both pandas and cuDF support the same merge API
     if on is not None:
-        result = left.merge(right, on=on, how=how)
+        keys = [on] if isinstance(on, str) else on
+        result = without_index_names(left, keys).merge(without_index_names(right, keys), on=on, how=how)
     elif left_on is not None and right_on is not None:
+        left = without_index_names(left, [left_on] if isinstance(left_on, str) else left_on)
+        right = without_index_names(right, [right_on] if isinstance(right_on, str) else right_on)
         result = left.merge(right, left_on=left_on, right_on=right_on, how=how)
     else:
         raise ValueError("Must specify either 'on' or both 'left_on' and 'right_on'")
