@@ -43,6 +43,7 @@ FastPathName = Literal[
     "hop_open_endpoint",
     "hop_single_pass",
     "binding_open_node",
+    "connected_distinct_collapse",
 ]
 
 #: What the executor holds at the fast-path seam: post-parse but NOT yet narrowed

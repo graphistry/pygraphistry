@@ -22,6 +22,7 @@ from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall, from_js
 from .row_finish_suffix import RowFinishAggregate, RowFinishSuffix, RowFinishSuffixDecline, parse_row_finish_suffix
 from .chain_specializations.admission import polars_plain_single_hop_admits, polars_single_node_admits
 from .chain_specializations.bindings_select import try_bindings_select_polars
+from .chain_specializations.two_hop_distinct import try_two_hop_distinct_polars
 from .chain_specializations.point_rows import _try_point_rows_polars
 from .chain_specializations.hotpaths import _plain_seeded_index_hop_polars, _plain_single_hop_polars, _single_node_polars, _try_seeded_chain_polars
 
@@ -1391,6 +1392,11 @@ def chain_polars(self: Plottable, ops: "Union[List[ASTObject], Chain]", start_no
         suffix = _name_middle_rows(middle, suffix, self)
         segment.open(g_mid, suffix)
         return _run_calls_polars(g_mid, suffix, start_nodes, base_graph=self, middle=middle)
+
+    collapsed = try_two_hop_distinct_polars(self, middle, suffix, start_nodes)
+    if collapsed is not None:
+        from graphistry.compute.gfql.exec_context import clear_row_exec_context
+        return clear_row_exec_context(collapsed)
 
     projected = try_bindings_select_polars(self, middle, suffix, start_nodes)
     if projected is not None:

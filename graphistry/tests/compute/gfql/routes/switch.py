@@ -15,6 +15,7 @@ ROUTES = (
     "polars-open-endpoint",
     "polars-single-pass-hop",
     "polars-open-node",
+    "polars-two-hop-distinct",
 )
 
 
@@ -100,6 +101,8 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "polars-open-node" in routes:
         import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
         out.append((row_pipeline, "_defers_destination_check"))
+    if "polars-two-hop-distinct" in routes:
+        out.append((pchain, "try_two_hop_distinct_polars"))
     return out
 
 
