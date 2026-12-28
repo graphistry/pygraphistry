@@ -17,10 +17,12 @@ renderer.
 """
 
 import datetime
+import importlib
 import json
 import os
 import re
 import sys
+import types
 import typing
 
 import pytest
@@ -100,7 +102,7 @@ def _synthetic_cell_key(payload):
     return 'synthetic.' + template_key
 
 
-def test_a_stale_published_number_stays_labeled_and_linked(payload):
+def test_a_stale_published_number_stays_published_and_tracked(payload):
     """Staleness is a rendered caveat, not permission to erase public evidence."""
     doc, run_id = _with_synthetic_run(payload, quotable=True)
     doc['policy']['remeasure_issue'] = REMEASURE_ISSUE
@@ -121,7 +123,7 @@ def test_a_stale_published_number_without_a_remeasure_link_fails(payload):
     assert any('policy.remeasure_issue is missing' in problem for problem in state.problems)
 
 
-def test_a_compute_drifted_number_stays_labeled_and_linked(monkeypatch, payload):
+def test_a_compute_drifted_number_stays_published_and_tracked(monkeypatch, payload):
     doc, run_id = _with_synthetic_run(payload, quotable=True)
     doc['policy']['remeasure_issue'] = REMEASURE_ISSUE
     doc['policy']['max_compute_commit_drift'] = 12
@@ -257,7 +259,7 @@ def test_a_published_key_renders_cleanly(payload):
 
 
 def test_a_number_older_than_the_policy_still_renders(payload):
-    """The old hard refusal is reversed; stale evidence remains visible and dated."""
+    """The old hard refusal is reversed; staleness is kept in the data and the build log."""
     oldest = min(
         datetime.datetime.strptime(run['measured_at'], '%Y-%m-%d').date()
         for run in payload['runs'].values())
@@ -556,6 +558,27 @@ def _tally_payload(**cells: float) -> bench.JSONObject:
                        "pygraphistry_commit": "0123456789ab"}},
         "cells": out_cells,
     }
+
+
+def test_a_stale_number_renders_as_the_number_alone(monkeypatch):
+    pytest.importorskip('sphinx')
+    extension = importlib.import_module('gfql_bench')
+    payload = _tally_payload(q1__polars=1.0, q1__kuzu=2.0)
+    payload['policy']['remeasure_issue'] = REMEASURE_ISSUE
+    payload['policy']['max_compute_commit_drift'] = 12
+    monkeypatch.setattr(bench, 'compute_commit_drift', lambda commit, repo_root=None: 274)
+    state = bench.State(payload, datetime.date.today())
+    logged = []
+    monkeypatch.setattr(extension, '_state', lambda: state)
+    monkeypatch.setattr(extension.logger, 'info', lambda message, *args: logged.append(message % args))
+    monkeypatch.setattr(extension.logger, 'warning', lambda message, *args: pytest.fail(message % args))
+    inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=types.SimpleNamespace(env=types.SimpleNamespace(docname='doc'))))
+    role = extension._bench_role(diagnostic=False)
+    for key in ('gb.q1.polars', 'gb.q1.kuzu'):
+        nodes, messages = role('bench', key, key, 1, inliner)
+        assert [node.astext() for node in nodes] == [bench.format_cell(state.payload['cells'][key])] and messages == []
+    assert len(logged) == 1 and 'stale run r' in logged[0] and REMEASURE_ISSUE in logged[0]
+    assert state.stale_keys == {'gb.q1.polars', 'gb.q1.kuzu'}
 
 
 def test_tally_counts_strict_wins_and_registers_every_cell_it_read():
