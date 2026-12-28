@@ -64,6 +64,9 @@ DIFFERENTIAL_CORPUS = [
     "MATCH (a)-[:R]->(b), (b)-[:S]->(c) RETURN a, c",
     "OPTIONAL MATCH (n)-[r]->(m) RETURN n, m",
     "MATCH (n) MATCH (m) RETURN n, m",
+    "MATCH DIFFERENT RELATIONSHIPS (a)-[r]->(b)<-[s]-(c) RETURN c",  # Cypher 25 explicit default match mode (#3262)
+    "OPTIONAL MATCH DIFFERENT RELATIONSHIPS p = (n)-[r]->(m) RETURN m",
+    "MATCH different = (a)-[r]->(b) RETURN b",  # DIFFERENT stays usable as a path variable
     # WHERE: structured predicate forms (flat AND chain lifts)
     "MATCH (n) WHERE n.x = 50 RETURN n",
     "MATCH (n) WHERE n.x <> 1 AND n.y >= 2 AND n.z < 3 RETURN n",

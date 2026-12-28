@@ -116,8 +116,10 @@ return_stage: return_clause order_by_clause? skip_clause? limit_clause?
 // after MATCH it is part of match_clause; after WITH it is with_where_clause.
 // A standalone where_clause item would make `MATCH .. WHERE ..` derivable two
 // ways (bundled vs standalone) -- a genuine ambiguity -- so it does not exist.
-match_clause: "MATCH"i match_item ("," match_item)* where_clause?              -> match_clause
-            | "OPTIONAL"i "MATCH"i match_item ("," match_item)* where_clause?  -> optional_match_clause
+match_clause: "MATCH"i match_mode? match_item ("," match_item)* where_clause?              -> match_clause
+            | "OPTIONAL"i "MATCH"i match_mode? match_item ("," match_item)* where_clause?  -> optional_match_clause
+// Cypher 25 match mode words (DIFFERENT RELATIONSHIPS); NAMEs so they stay valid variable names.
+match_mode: NAME NAME
 match_item: pattern
           | NAME "=" pattern               -> bound_pattern
           | NAME "=" "shortestPath"i "(" pattern ")"          -> shortest_path_pattern
@@ -567,6 +569,10 @@ class _ParserLike:
 class _TransformerLike(Protocol):
     def transform(self, tree: object) -> object:
         ...
+
+
+class _DefaultMatchMode:
+    """Parsed ``DIFFERENT RELATIONSHIPS``; dropped because it is the default MATCH semantics."""
 
 
 def _lark_imports() -> Tuple[type, type, Type[Exception], Any]:
@@ -1045,6 +1051,20 @@ def _build_transformer(source: str) -> _TransformerLike:
                 raise _to_syntax_error("Invalid MATCH pattern")
             return cast(Union[Tuple[PatternElement, ...], _BoundPattern], items[0])
 
+        def match_mode(self, meta: Any, items: Sequence[Any]) -> "_DefaultMatchMode":  # hygiene-ok: explicit-any -- Lark Transformer callback signature
+            mode = " ".join(str(item).upper() for item in items)
+            if mode == "DIFFERENT RELATIONSHIPS":
+                return _DefaultMatchMode()
+            if mode == "REPEATABLE ELEMENTS":
+                raise _to_unsupported(
+                    "MATCH REPEATABLE ELEMENTS is not yet supported in the local Cypher compiler",
+                    line=meta.line,
+                    column=meta.column,
+                    field="match",
+                    value=mode,
+                )
+            raise _to_syntax_error(f"Unknown MATCH mode: {mode}", line=meta.line, column=meta.column)
+
         def match_clause(self, meta: Any, items: Sequence[Any]) -> MatchClause:
             return self._match_clause(meta, items, optional=False)
 
@@ -1055,6 +1075,7 @@ def _build_transformer(source: str) -> _TransformerLike:
             # The grammar bundles a trailing WHERE into the match_clause (WHERE
             # binds to its preceding clause declaratively). Split it back off;
             # query_body's assembly consumes it as if it were a standalone item.
+            items = [item for item in items if not isinstance(item, _DefaultMatchMode)]
             where: Optional[WhereClause] = None
             if items and isinstance(items[-1], WhereClause):
                 where = items[-1]

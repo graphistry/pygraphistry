@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **GFQL Cypher `MATCH DIFFERENT RELATIONSHIPS`** (#3262): the Cypher 25 spelling of the default match mode now parses after `MATCH` and `OPTIONAL MATCH` and runs exactly like a plain `MATCH`, on pandas and Polars: `MATCH DIFFERENT RELATIONSHIPS (a)-[r]->(b)<-[s]-(c) RETURN c.id AS id` returns no rows for a single edge and one row per ordering for two parallel edges. `different` stays usable as a variable name (`MATCH different = (a)-->(b)`). `MATCH REPEATABLE ELEMENTS` now raises a clear unsupported-feature error instead of a generic syntax error.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues
