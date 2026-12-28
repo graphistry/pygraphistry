@@ -99,6 +99,7 @@ def test_object_keys_keep_original_comparison_contract():
             _csr_from_keys(keys, np)
     else:
         unique, offsets, positions = _csr_from_keys(keys, np)
+        assert offsets.dtype == positions.dtype == np.dtype("int64")
         np.testing.assert_array_equal(positions, order)
         np.testing.assert_array_equal(unique, keys[order])
         np.testing.assert_array_equal(offsets, np.arange(len(keys) + 1))
