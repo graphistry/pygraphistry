@@ -28,6 +28,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL undirected multi-hop with the node id named like an edge endpoint, or `index`**: with `g.edges(edges, 'src', 'dst').nodes(nodes, 'src')`, `MATCH (a {src: 'a'})-[*1..2]-(b) RETURN b.src` and `e_undirected(hops=2)` raised `KeyError` on pandas. The same happened with a node id column named `index`, as `reset_index()` makes.
 
+- **GFQL Cypher `id`, `type` and `labels` after whole-node grouping** (#3254): on pandas and cuDF, node columns with these names read as null once the node went through a grouping, and grouping by them put every row in one group. For example, `MATCH (n) WITH n, count(*) AS c RETURN n.id, n.type, n.labels` now returns the same values as `MATCH (n) RETURN n.id, n.type, n.labels`. How a whole node is displayed is unchanged.
+
 ### Changed
 
 - **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
