@@ -168,6 +168,7 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
         items = params.get("items") or []
         if not params.get("extend") or not isinstance(items, list) or not items:
             return _decline("with_ is not an extending alias list")
+        seen_aliases: Set[str] = set()
         for item in items:
             if not isinstance(item, (list, tuple)) or len(item) != 2:
                 return _decline("with_ item is not an alias pair")
@@ -175,6 +176,9 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
             ref = plain_column(expr)
             if not isinstance(alias, str) or ref is None:
                 return _decline("with_ aliases a non-column expression")
+            if alias in seen_aliases:
+                return _decline("with_ reuses an output alias")
+            seen_aliases.add(alias)
             aliases.append((alias, ref))
         i += 1
 
