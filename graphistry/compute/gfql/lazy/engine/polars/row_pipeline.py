@@ -60,7 +60,9 @@ from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_pla
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
 from graphistry.compute.gfql.polars_compat import literal_replace_many_broadcasts_here, round_mode_supported_here
 from graphistry.compute.util import generate_safe_column_name_from
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from .dtypes import (
+    endpoint_ids,
     is_float as _dtype_is_float,
     is_int as _dtype_is_int,
     is_numeric as _dtype_is_numeric,
@@ -3245,16 +3247,15 @@ def _binding_rows_polars_outcome(
     node_id = base_graph._node
     src = base_graph._source
     dst = base_graph._destination
-    if (nodes is None or node_id is None) and edges is not None:
+    if (nodes is None or node_id is None) and edges is not None and src is not None and dst is not None:
+        # Derived here: materialize_nodes() without an engine would copy the whole edge table to pandas.
+        node_id = node_id if node_id is not None else DEFAULT_NODE_ID_COLUMN
         try:
-            base_graph = base_graph.materialize_nodes()
+            ids = endpoint_ids(edges, src, dst, node_id).unique(maintain_order=True)
+            nodes = _lazy_collect_cpu(ids) if isinstance(ids, pl.LazyFrame) else ids
         except Exception:
             return _BINDING_ROWS_DECLINED
-        nodes = base_graph._nodes
-        node_id = base_graph._node
-        from graphistry.Engine import Engine as _MatEngine, df_to_engine as _mat_to_engine, is_polars_df as _mat_is_polars
-        if nodes is not None and not _mat_is_polars(nodes):
-            nodes = _mat_to_engine(nodes, _MatEngine.POLARS)
+        base_graph = base_graph.nodes(nodes, node_id)
     if nodes is None or edges is None or node_id is None or src is None or dst is None:
         return _BINDING_ROWS_DECLINED
     known_edge_rows = edges.height if isinstance(edges, pl.DataFrame) else None

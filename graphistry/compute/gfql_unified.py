@@ -10,6 +10,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall, distinct, group_by, limit, select, with_
@@ -463,6 +464,23 @@ def _semi_join_prune_arm_rows_to_base_keys(
     return opt_rows_df.merge(joined[join_cols].drop_duplicates(), on=join_cols, how="inner")
 
 
+def _bind_endpoint_node_table(g: Plottable) -> Plottable:
+    """Node table from the edge endpoints, in first-appearance order. Polars stays in Polars: materialize_nodes() would copy to pandas."""
+    edges, src, dst = g._edges, g._source, g._destination
+    if not is_polars_df(edges) or src is None or dst is None:
+        return g.materialize_nodes()
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect_cpu
+    from graphistry.compute.gfql.lazy.engine.polars.dtypes import endpoint_ids
+
+    node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
+    if isinstance(edges, pl.LazyFrame):
+        return g.nodes(collect_cpu(endpoint_ids(edges, src, dst, node_id).unique(maintain_order=True)), node_id)
+    if isinstance(edges, pl.DataFrame):
+        return g.nodes(endpoint_ids(edges, src, dst, node_id).unique(maintain_order=True), node_id)
+    return g.materialize_nodes()
+
+
 def _null_extend_full_arm_binding_schema(
     joined: DataFrameT,
     opt_rows_df: Optional[DataFrameT],
@@ -554,6 +572,8 @@ def _apply_connected_optional_match(
 
     if base_graph._edges is None:
         base_graph = _bind_empty_edges_like_node_ids(base_graph)
+    if base_graph._nodes is None:  # edges-only graph: every arm joins on node rows, so build the table once, here
+        base_graph = _bind_endpoint_node_table(base_graph)
 
     def _split_binding_and_post_ops(ops: Sequence[ASTObject]) -> Tuple[List[ASTObject], List[ASTObject]]:
         """Split ops into contiguous binding path ops and post-row ops."""
