@@ -640,3 +640,21 @@ def test_gexf_node_only_export_reads_back_and_exports_again():
     again = graphistry.gexf(back.to_gexf(version="1.2draft").encode("utf-8"))
     assert again._nodes[again._node].tolist() == ["a", "b"]
     assert len(again._edges) == 0
+
+
+def test_gexf_fallback_ids_unique_after_xml_cleanup():
+    nodes = pd.DataFrame({"id": ["a", "b"]})
+    edges = pd.DataFrame({"s": ["a", "b"], "d": ["b", "a"]}, index=["x", "x\x01"])
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    assert _exported_edges(g) == [("0", "a", "b"), ("1", "b", "a")]
+
+
+def test_gexf_bound_edge_ids_skip_index_conversion():
+    class OpaqueLabel:
+        def __str__(self) -> str:
+            raise AssertionError("the bound edge id supplies the XML id")
+
+    nodes = pd.DataFrame({"id": ["a", "b"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"], "eid": ["e7"]}, index=[OpaqueLabel()])
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    assert _exported_edges(g) == [("e7", "a", "b")]
