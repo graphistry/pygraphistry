@@ -171,6 +171,15 @@ Check paths, literals and other sensitive values before exposing diagnostics.
 Distinguish source inspection, mocked requests and actual endpoint tests.
 For new modules check per-file coverage inventories and downstream artifacts.
 
+### Check the boundary of a fix
+
+For each early return or fallback that excludes the fix, try an adjacent
+supported case. Combine two features and verify which rows must survive,
+including empty and repeated bindings. Compare generated identifiers with
+untouched input IDs. When a formatted label becomes a key, test collisions
+both before and after formatting. Record which cases already fail on base.
+Tie performance comparisons to correct results and observed dispatch.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).

@@ -305,6 +305,19 @@ SHA restrictions. Stop on failed gates or out-of-scope changes. Once all
 authorized conditions hold, execute without re-asking and record the verified
 merge commit and issue state.
 
+## Before requesting another revision
+
+Explain which combination the submitted tests missed and why the new
+case matters. Ask for a bounded check of the related cases in the same
+reply. For a hot path, include the performance request in the proposed
+message itself. Cover a triggering input and two nearby controls. Check
+exact rows before timing, record versions and input sizes, repeat both
+revisions and compare peak memory when allocations change. If an output
+is wrong, report the mismatch and time a correct control instead. Explain
+which wider benchmarks, route checks and devices maintainers will cover.
+Revisit pending recommendations affected by the same gap. Respect prior
+messages, permissions and review limits.
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed

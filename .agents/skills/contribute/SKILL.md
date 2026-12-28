@@ -40,6 +40,13 @@ side effects and failure handling. Provide a failing example and a successful co
 
    Before opening even a draft that changes GPU behavior, run the changed path on a compatible GPU. Include the tested commit, GPU model, runtime and library versions, commands, expected and actual results on base and head, a nearby control and skip counts. A mock, import, CPU fallback or skipped GPU test cannot establish GPU behavior. Without GPU access, contribute a separate CPU reproducer, pandas or Polars reference, fixture or independent expected results. Leave GPU implementation to someone who can run it. Follow the [GPU evidence guide](../../../docs/contributing/gfql-gpu-colab.md). Use public examples or synthetic inputs. Never upload credentials or private data to a hosted notebook. New tests copy the engine fixture of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py`.
 7. **Performance**: for a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch), include a before-and-after measurement for the changed case and two unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](../../../benchmarks/gfql/README.md#contributor-before-and-after-recipe).
+   Test the case with a second feature that changes the same rows. For
+   example, combine a required filter with an optional filter, including
+   rejected paths and a disconnected target. State the expected rows before
+   running the test. Time only correct outputs. If the old result is wrong,
+   show the failure and compare a working nearby input instead. Include
+   input and output sizes, versions, repeated timings and any skipped paths.
+
 8. **Prepare the description.** Ask the person once, while preparing the draft, whether they want to share why they are contributing. Use only a reason they supply. If omitted, remove the placeholder and continue. Keep AI disclosure separate.
 9. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, add a `CHANGELOG.md` line in the appropriate `[Development]` subsection (near related entries when possible, never inside a released version section), and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
 
