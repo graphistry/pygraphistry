@@ -132,11 +132,11 @@ def test_rows_match_the_general_path_and_pandas(dtype: Any, shape: str) -> None:
 @pytest.mark.route_engaged(*ROUTES)
 @pytest.mark.parametrize("shape", list(SHAPES))
 def test_endpoints_of_another_width_than_the_node_ids_are_aligned_before_the_comparison(shape: str) -> None:
-    ops, _, edges = SHAPES[shape]
+    ops, column, edges = SHAPES[shape]
     graph = _graph(pl.Int64)
     narrow = graph.edges(graph._edges.with_columns(pl.col("s", "d").cast(pl.Int32)), "s", "d")
     calls, served = _membership_calls(narrow, ops(1))
-    assert served == [True] and calls, calls
+    assert served == [True] and calls and (column, 1) not in calls, calls
     out = narrow.chain(ops(1), engine="polars")
     assert _rows(out) == (edges, ["1", "2", "3"])
     assert out._edges.schema["s"] == out._edges.schema["d"] == pl.Int32
@@ -148,3 +148,11 @@ def test_an_absent_id_reaches_the_lane_and_returns_nothing() -> None:
     calls, served = _membership_calls(_graph(pl.Int64), query)
     assert served == [True] and ("s", 0) in calls, calls
     assert _rows(_graph(pl.Int64).chain(query, engine="polars")) == ([], [])
+
+
+@pytest.mark.route_engaged(*ROUTES)
+def test_a_crowded_full_count_does_not_test_one_id_by_membership(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hotpaths, "OPEN_ENDPOINT_MIN_EDGES_PER_MATCH", 40)  # 3 matches of 65 edges are then too many
+    calls, served = _membership_calls(_graph(pl.Int64), SHAPES["forward from"][0](1))
+    assert served == [False]
+    assert calls and ("s", 1) not in calls, calls
