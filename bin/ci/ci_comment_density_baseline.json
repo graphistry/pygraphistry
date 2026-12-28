@@ -83,7 +83,7 @@
       "graphistry/compute/gfql/temporal/constructors.py": 2,
       "graphistry/compute/gfql/temporal_text.py": 1,
       "graphistry/compute/gfql/validate.py": 1,
-      "graphistry/compute/gfql_fast_paths.py": 64,
+      "graphistry/compute/gfql_fast_paths.py": 63,
       "graphistry/compute/gfql_unified.py": 21,
       "graphistry/compute/gfql_validate.py": 3,
       "graphistry/compute/graph_operation.py": 1,
