@@ -996,9 +996,9 @@ def _apply_connected_match_join(
             base_graph, engine=requested_engine, identity_col=trail_identity_col
         )
 
-    # Both two-star fast paths serve only disjoint, unseeded arms (their seeds are filter_dicts-only)
+    # Both two-star fast paths serve only disjoint, unseeded arms (their seeds are filter_dicts-only), and no policy
     fast_grouped_count = (
-        None if arms_may_share_an_edge or start_nodes is not None
+        None if arms_may_share_an_edge or start_nodes is not None or policy
         else _run_fast_path_on_requested_target(
             engine,
             lambda: _connected_join_two_star_fast_grouped_count(
@@ -1012,7 +1012,7 @@ def _apply_connected_match_join(
         return out
 
     fast_rows = (
-        None if arms_may_share_an_edge or start_nodes is not None
+        None if arms_may_share_an_edge or start_nodes is not None or policy
         else _run_fast_path_on_requested_target(
             engine,
             lambda: _connected_join_two_star_fast_rows(
@@ -1859,7 +1859,7 @@ def _execute_compiled_query_via_physical_plan(
             "two_hop_count",
             lambda: _execute_two_hop_count_fast_path(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes,
-                unique_seeds=unique_seeds))
+                unique_seeds=unique_seeds, policy=policy))
         if fast_count is not None:
             return _count_the_null_row(fast_count, compiled_query.empty_result_row, engine=engine)
         fast_hop = _try_fast(
