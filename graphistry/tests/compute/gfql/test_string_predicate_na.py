@@ -27,7 +27,9 @@ def _ids(predicate: Any, engine: str, nodes: pd.DataFrame = NODES) -> List[int]:
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
     graph = graphistry.nodes(_frame(nodes, engine), "id").edges(_frame(EDGES, engine), "s", "d")
-    return sorted(graph.gfql([n({"name": predicate})], engine=engine)._nodes["id"].to_list())
+    ids = graph.gfql([n({"name": predicate})], engine=engine)._nodes["id"]
+    # cuDF refuses to_list(); go through Arrow there.
+    return sorted(ids.to_arrow().to_pylist() if engine == "cudf" else ids.to_list())
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -47,7 +49,14 @@ def _ids(predicate: Any, engine: str, nodes: pd.DataFrame = NODES) -> List[int]:
         "endswith", "endswith-tuple", "match", "fullmatch"])
 def test_na_fills_missing_values(
     predicate: Callable[[Optional[bool]], Any], matched: List[int], na: Optional[bool], missing: List[int], engine: str,
+    request: pytest.FixtureRequest,
 ) -> None:
+    name = request.node.name
+    if engine == "polars-gpu" and ("nocase" in name or "fullmatch" in name):
+        # cudf-polars has no case-insensitive regex; the engine refuses instead of answering on CPU.
+        with pytest.raises(NotImplementedError):
+            _ids(predicate(na), engine)
+        return
     assert _ids(predicate(na), engine) == sorted(matched + missing)
 
 
