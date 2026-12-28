@@ -8,6 +8,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+- **GFQL Cypher on pandas keeps booleans distinct from integers** (#3247): `DISTINCT`, grouping and `count(DISTINCT)` no longer merge `true` with `1` in a mixed object column.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues

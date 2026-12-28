@@ -7184,6 +7184,19 @@ class RowPipelineMixin:
         group_order_col = RowPipelineMixin._gfql_fresh_col_name(table_df.columns, "__gfql_group_order__")
         table_df = table_df.assign(**{group_order_col: range(len(table_df))})
 
+        typed_restore = {}
+        if engine == Engine.PANDAS:
+            for col in key_cols:
+                if col not in table_df.columns or getattr(table_df[col].dtype, "kind", None) != "O":
+                    continue
+                originals = table_df[col]
+                typed = originals.map(row_frame_ops._cypher_distinct_key)
+                mapping = {}
+                for key, original in zip(typed.tolist(), originals.tolist()):
+                    mapping.setdefault(key, original)
+                typed_restore[col] = mapping
+                table_df = table_df.assign(**{col: typed})
+
         def _make_grouped(df: Any, value_cols: Any = ()) -> Any:
             # Group over ONLY key + this call's value columns; a spare column trips cuDF's groupby.
             keep_cols = list(dict.fromkeys([*key_cols, *(c for c in value_cols if c in df.columns)]))
@@ -7357,8 +7370,23 @@ class RowPipelineMixin:
                     ):
                         table_df = table_df.assign(**{expr_col: table_df[expr_col].astype("string")})
                         grouped = _make_grouped(table_df, [expr_col])
-                    agg_series = grouped[expr_col]
-                    agg_df = getattr(agg_series, method_name)().reset_index(name=alias)
+                    if (
+                        func == "count_distinct"
+                        and engine == Engine.PANDAS
+                        and getattr(table_df[expr_col].dtype, "kind", None) == "O"
+                    ):
+                        typed_expr = "__gfql_count_distinct_typed__"
+                        while typed_expr in table_df.columns:
+                            typed_expr = typed_expr + "_x"
+                        mapped = table_df[expr_col].map(
+                            lambda value: None if value is None or (isinstance(value, float) and value != value) else row_frame_ops._cypher_distinct_key(value)
+                        )
+                        typed_df = table_df.assign(**{typed_expr: mapped})
+                        grouped_typed = _make_grouped(typed_df, [typed_expr])
+                        agg_df = grouped_typed[typed_expr].nunique(dropna=True).reset_index(name=alias)
+                    else:
+                        agg_series = grouped[expr_col]
+                        agg_df = getattr(agg_series, method_name)().reset_index(name=alias)
                     if func == "sum" and pandas_object_series_is_bool_like(table_df[expr_col]):
                         # The object-dtype kernel returns a lone-row group as the raw bool.
                         agg_df = agg_df.assign(**{alias: pd.to_numeric(agg_df[alias])})  # bool sums as int (#1821)
@@ -7393,6 +7421,11 @@ class RowPipelineMixin:
         out_df = out_df.drop(columns=[group_order_col])
         if name_key is not None:
             out_df = out_df.rename(columns={name_key: "name"})
+        if typed_restore:
+            for col, mapping in typed_restore.items():
+                if col in out_df.columns:
+                    out_df = out_df.assign(**{col: out_df[col].map(lambda key, mapping=mapping: mapping.get(key, key))})
+
         if global_key is not None:
             out_df = out_df.drop(columns=[global_key])
             if len(out_df) == 0:
