@@ -4,6 +4,7 @@ The compile cache key asks for node dtypes on every string query; reading them s
 object column's values, which on a wide node table cost more than the query. The memo keys on
 frame identity plus a length/columns fingerprint (the resident indexes' contract).
 """
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -1507,5 +1508,6 @@ def test_eager_seeded_two_hop_distinct_end_to_end(tail, expected):
         out = g.gfql(query, engine="polars")._nodes
     assert isinstance(out, pl.DataFrame)
     assert out["target_id"].to_list() == expected
-    assert any(dict(step).get("seam") == "seeded_lazy_two_hop" and dict(step).get("served") for step in trace)
+    if "cypher-fast" not in os.environ.get("GFQL_ROUTES_OFF", ""):
+        assert any(dict(step).get("seam") == "seeded_lazy_two_hop" and dict(step).get("served") for step in trace)
     assert g._nodes is nodes and g._edges is edges  # the caller's graph keeps its eager frames
