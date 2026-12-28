@@ -434,21 +434,19 @@ def hop(self: Plottable,
         if len(seed_domain) < len(starting_nodes):
             starting_nodes = starting_nodes.loc[starting_nodes[node_col].notna()]
 
-    if g2._edge is None:
-        pre_indexed_edges = query_if_not_none(edge_query, g2.filter_edges_by_dict(edge_match)._edges)
+    pre_indexed_edges = query_if_not_none(edge_query, g2.filter_edges_by_dict(edge_match)._edges)
+    if g2._edge is not None and g2._edge not in pre_indexed_edges.columns:
+        raise ValueError(f"Edge binding column '{g2._edge}' (from g._edge='{g2._edge}') not found in edges. Available columns: {list(pre_indexed_edges.columns)}")
 
-        GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', pre_indexed_edges, prefix='__gfql_', suffix='__')
+    GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', pre_indexed_edges, prefix='__gfql_', suffix='__')
 
-        # Shallow-copy edge-id attach (#1670): ids are a dedup/join key only, never used
-        # positionally. Mirrors the chain.py edge-index attach.
-        edges_indexed = pre_indexed_edges.copy(deep=False)
+    # Shallow copy assigns a row-unique join key so repeated bound edge ids stay plain data.
+    edges_indexed = pre_indexed_edges.copy(deep=False)
+    if edges_indexed.index.is_unique:
         edges_indexed[GFQL_EDGE_INDEX] = edges_indexed.index
-        EDGE_ID = GFQL_EDGE_INDEX
     else:
-        edges_indexed = query_if_not_none(edge_query, g2.filter_edges_by_dict(edge_match)._edges)
-        EDGE_ID = g2._edge
-        if EDGE_ID not in edges_indexed.columns:
-            raise ValueError(f"Edge binding column '{EDGE_ID}' (from g._edge='{g2._edge}') not found in edges. Available columns: {list(edges_indexed.columns)}")
+        edges_indexed[GFQL_EDGE_INDEX] = range(len(edges_indexed))
+    EDGE_ID = GFQL_EDGE_INDEX
 
     edges_indexed = drop_null_endpoint_edges(edges_indexed, source_col, destination_col)
 

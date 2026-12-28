@@ -8,6 +8,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL chains and hops with repeated bound edge IDs** (#3207, #2950): graphs bound with `edges(..., edge="eid")` where `eid` values repeat now select edges by row identity and keep the bound `edge` column as plain data on pandas and Polars (with and without `gfql_index_edges()`), fixing queries such as `g.gfql([n({"id": "a"}), e_forward(name="r1"), n(), e_forward(name="r2"), n()])` that previously returned unrelated edges sharing `eid` or duplicated matched edge rows.
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
