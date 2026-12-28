@@ -1292,12 +1292,12 @@ def _build_transformer(source: str) -> _TransformerLike:
                     language="cypher",
                 )
 
-            if re.search(r"\bMATCH\b|\bRETURN\b", masked_inner, re.IGNORECASE):
+            if re.search(r"(?<!\$)\b(?:MATCH|RETURN)\b", masked_inner, re.IGNORECASE):
                 _decline("with a full subquery body")
             # viz-filter L1 drop-self flavor: EXISTS { (n)--(m) WHERE m <> n } — the ONE
             # supported inner-WHERE form (endpoint inequality); anything else declines.
             neq: Optional[Tuple[str, str]] = None
-            m_where = re.search(r"\bWHERE\b", masked_inner, flags=re.IGNORECASE)
+            m_where = re.search(r"(?<!\$)\bWHERE\b", masked_inner, flags=re.IGNORECASE)
             if m_where is not None:
                 cond = inner[m_where.end():].strip()
                 m_neq = re.fullmatch(r"([A-Za-z_]\w*)\s*(?:<>|!=)\s*([A-Za-z_]\w*)", cond)
@@ -2133,7 +2133,7 @@ _EXISTS_ANYWHERE_RE = re.compile(r"\bexists\s*\{", re.IGNORECASE)
 # keyword): unsupported — marker columns are only wired into WHERE. WHERE-position
 # EXISTS parses via the EXISTS_SUBQUERY token instead (viz-filter L1).
 _PROJECTION_CLAUSE_BOUNDARY_RE = re.compile(
-    r"\b(RETURN|WITH|MATCH|WHERE|UNWIND|UNION|CALL)\b", re.IGNORECASE
+    r"(?<!\$)\b(RETURN|WITH|MATCH|WHERE|UNWIND|UNION|CALL)\b", re.IGNORECASE
 )
 
 

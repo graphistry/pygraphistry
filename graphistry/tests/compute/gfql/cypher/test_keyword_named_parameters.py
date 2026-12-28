@@ -57,3 +57,26 @@ def test_keyword_name(engine, position, name):
 @pytest.mark.parametrize("name", ["LIMIT", "Match", "NULL"])
 def test_keyword_name_in_other_cases(name):
     assert rows("pandas", "limit", name) == [0, 1]
+
+
+EXISTS = {  # a keyword-named parameter beside EXISTS { } must not be read as the clause keyword
+    "inside": ("MATCH (n) WHERE exists {{ (n)-->({{score: ${p}}}) }} RETURN n.id AS v ORDER BY v", 1),
+    "before": ("MATCH (n) WHERE n.score = ${p} AND exists {{ (n)-->() }} RETURN n.id AS v ORDER BY v", 0),
+}
+
+
+@pytest.mark.parametrize("position", sorted(EXISTS))
+@pytest.mark.parametrize("name", ["match", "return", "where", "with", "unwind", "union", "call"])
+def test_keyword_name_beside_exists(position, name):
+    text, value = EXISTS[position]
+    g = graph("pandas")
+    want = g.gfql(text.format(p="p"), params={"p": value}, engine="pandas")._nodes["v"].to_list()
+    assert want == [0]
+    assert g.gfql(text.format(p=name), params={name: value}, engine="pandas")._nodes["v"].to_list() == want
+
+
+def test_two_keyword_names_bind_by_name():
+    g = graph("pandas")
+    query = "MATCH (n) RETURN n.id AS v ORDER BY v SKIP $skip LIMIT $limit"
+    assert g.gfql(query, params={"skip": 1, "limit": 2}, engine="pandas")._nodes["v"].to_list() == [1, 2]
+    assert g.gfql(query, params={"limit": 1, "skip": 2}, engine="pandas")._nodes["v"].to_list() == [2]
