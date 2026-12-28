@@ -4926,19 +4926,15 @@ def _lower_match_alias_stage(
         row_steps.append(with_(plan.projection_items, extend=True))
     if stage.clause.distinct:
         row_steps.append(distinct())
-    # In extend mode (bindings-row path), scalar columns land in the DataFrame under
-    # their output_name after with_(extend=True).  Using kind="property" would cause the
-    # next stage to form f"{active_alias}.{source_name}" as the runtime expression, which
-    # double-qualifies the column (e.g. "tag.cd" instead of "cd").  Use kind="expr" with
-    # source_name=output_name so the next stage resolves it as a direct DataFrame column.
+    # In extend mode each value is already a column under its output name, so "property" would qualify it twice.
     extend_mode = bool(scope.allowed_match_aliases)
     next_projected_columns = {
         column.output_name: _StageColumnBinding(
-            kind="expr" if extend_mode else cast(Literal["property", "expr"], column.kind),
-            source_name=column.output_name if extend_mode else cast(str, column.source_name),
+            kind="expr" if extend_mode else column.kind,
+            source_name=column.output_name if extend_mode else column.source_name,
         )
         for column in plan.projection_columns
-        if column.source_name is not None and column.kind in {"property", "expr"}
+        if column.source_name is not None and column.kind != "whole_row"
     }
     if stage.where is not None:
         where_expr = stage.where
