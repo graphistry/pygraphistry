@@ -134,7 +134,7 @@ Method and limits
 -----------------
 
 - **Workload**: one pipeline (filter, PageRank, filter) on two SNAP graphs.
-- **Timing**: median of five runs after two warm-ups.
+- **GFQL timing**: median of five runs after two warm-ups.
 - **GPU speedup**: GFQL CPU time divided by GFQL GPU time.
 - **Setup**: GFQL reuses in-memory data. Neo4j includes server round trips,
   marker writes and the GDS graph projection.
