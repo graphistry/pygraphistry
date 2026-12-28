@@ -3265,6 +3265,21 @@ def _two_hop_equal_domain_dense_total(
     return total if may_repeat else total - self_loops
 
 
+def _seeded_two_hop_distinct_count_polars(
+    base_graph: Plottable,
+    chain: Chain,
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Delegate the fused lazy Polars seeded two-hop distinct count to its specialization module."""
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_two_hop_agg import (
+        _seeded_two_hop_distinct_count_polars as _impl,
+    )
+
+    return _impl(
+        base_graph, chain, requested_engine=requested_engine,
+    )
+
 def _execute_two_hop_count_fast_path(
     base_graph: Plottable,
     chain: Chain,
@@ -3276,6 +3291,13 @@ def _execute_two_hop_count_fast_path(
     if reentry_start_nodes is not None and unique_seeds is None:
         # same seed-blindness as the grouped-aggregate path above
         return None
+    requested_engine = resolve_engine(engine, base_graph)  # type: ignore[arg-type]  # str engines resolve at runtime
+    if unique_seeds is None:
+        seeded_distinct = _seeded_two_hop_distinct_count_polars(
+            base_graph, chain, requested_engine=requested_engine,
+        )
+        if seeded_distinct is not None:
+            return seeded_distinct
     alias = _two_hop_count_alias(chain)
     if alias is None:
         return None
@@ -3287,7 +3309,6 @@ def _execute_two_hop_count_fast_path(
         return None
     may_repeat = first_edge.relationship_scope != second_edge.relationship_scope  # separate MATCH clauses
 
-    requested_engine = resolve_engine(cast(Any, engine), base_graph)
     nodes_obj = base_graph._nodes
     edges_obj = base_graph._edges
     if (nodes_obj is None or edges_obj is None or base_graph._node is None
@@ -3887,6 +3908,21 @@ def execute_seeded_lazy_single_hop(
     )
 
 
+def _seeded_two_hop_grouped_aggregate_polars(
+    base_graph: Plottable,
+    ops: List[ASTObject],
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Delegate the fused lazy Polars seeded two-hop grouped count to its specialization module."""
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_two_hop_agg import (
+        _seeded_two_hop_grouped_aggregate_polars as _impl,
+    )
+
+    return _impl(
+        base_graph, ops, requested_engine=requested_engine,
+    )
+
 def _execute_seeded_typed_hop_fast_path(
     base_graph: Plottable,
     compiled_query: CompiledCypherQuery,
@@ -3943,6 +3979,12 @@ def _execute_seeded_typed_hop_fast_path(
         or compiled_query.execution_extras.connected_optional_match is not None
     ):
         return None
+    if projection is None:
+        two_hop_grouped = _seeded_two_hop_grouped_aggregate_polars(
+            base_graph, list(compiled_query.chain.chain), requested_engine=requested_engine,
+        )
+        if two_hop_grouped is not None:
+            return two_hop_grouped
     ops = list(compiled_query.chain.chain)
     select_op: Optional[ASTCall] = None
     suffix_ops: List[ASTCall] = []
