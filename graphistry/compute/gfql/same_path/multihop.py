@@ -1,5 +1,6 @@
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
+from graphistry.Engine import Engine
 from graphistry.compute.ast import ASTEdge
 from graphistry.compute.dataframe import project_node_attrs, semijoin_eval_pairs
 from graphistry.compute.typing import DataFrameT, DomainT
@@ -67,6 +68,139 @@ def find_multihop_start_nodes(edges_df: DataFrameT, right_allowed: Optional[Doma
     reachable = bfs_reachability(edge_pairs, right_domain, sem.max_hops, '__hop__')
     reachable = reachable[reachable['__hop__'] >= sem.min_hops]
     return series_values(reachable['__node__']) if len(reachable) else domain_empty(edge_pairs)
+
+
+def _prune_span_edges_to_valid_pairs(
+    executor: "DFSamePathExecutor",
+    edge_idxs: Sequence[int],
+    valid_pairs: DataFrameT,
+    local_allowed_edges: Dict[int, DomainT],
+    local_pruned_edges: Dict[int, DataFrameT],
+) -> None:
+    src_col = executor._source_column
+    dst_col = executor._destination_column
+    edge_id_col = executor._edge_column
+    if src_col is None or dst_col is None or len(edge_idxs) not in (1, 2) or len(valid_pairs) == 0:
+        return
+    oriented_by_step: List[Tuple[str, DataFrameT]] = []
+    prepared: List[DataFrameT] = []
+    base_lens: List[int] = []
+    sems: List[EdgeSemantics] = []
+    for edge_idx in edge_idxs:
+        edge_op = executor.inputs.chain[edge_idx]
+        if not isinstance(edge_op, ASTEdge):
+            return
+        sem = EdgeSemantics.from_edge(edge_op)
+        if sem.is_multihop:
+            return
+        base_df = local_pruned_edges.get(edge_idx, executor.forward_steps[edge_idx]._edges)
+        if base_df is None:
+            return
+        work = base_df.reset_index(drop=True).copy()
+        allowed = local_allowed_edges.get(edge_idx)
+        if allowed is not None and edge_id_col and edge_id_col in work.columns:
+            work = work[work[edge_id_col].isin(allowed)].reset_index(drop=True)
+        row_col = f"__gfql_span_row_{edge_idx}__"
+        while row_col in work.columns:
+            row_col += "_x"
+        work[row_col] = work.index
+        oriented = sem.orient_edges(work[[row_col, src_col, dst_col]], src_col, dst_col, dedupe=sem.is_undirected)
+        oriented_by_step.append((row_col, oriented[[row_col, WALK_FROM_COL, WALK_TO_COL]]))
+        prepared.append(work)
+        base_lens.append(len(base_df))
+        sems.append(sem)
+    if executor.inputs.engine == Engine.PANDAS and all(not sem.is_undirected for sem in sems):
+        pair_set = set(zip(valid_pairs["__pair_start__"].tolist(), valid_pairs["__pair_end__"].tolist()))
+        keys_by_step: List[List[Tuple[object, object]]] = []
+        for step_pos, sem in enumerate(sems):
+            from_col, to_col = sem.join_cols(src_col, dst_col)
+            work = prepared[step_pos]
+            keys_by_step.append(list(zip(work[from_col].tolist(), work[to_col].tolist())))
+        if len(edge_idxs) == 1:
+            supported_sets = [pair_set]
+        else:
+            e0_by_start: Dict[object, Set[object]] = defaultdict(set)
+            for frm, to in keys_by_step[0]:
+                e0_by_start[frm].add(to)
+            e1_by_end: Dict[object, Set[object]] = defaultdict(set)
+            for frm, to in keys_by_step[1]:
+                e1_by_end[to].add(frm)
+            supported0: Set[Tuple[object, object]] = set()
+            supported1: Set[Tuple[object, object]] = set()
+            for start_val, end_val in pair_set:
+                for mid_val in e1_by_end.get(end_val, ()):
+                    supported0.add((start_val, mid_val))
+                for mid_val in e0_by_start.get(start_val, ()):
+                    supported1.add((mid_val, end_val))
+            supported_sets = [supported0, supported1]
+        for step_pos, edge_idx in enumerate(edge_idxs):
+            work = prepared[step_pos]
+            row_col = oriented_by_step[step_pos][0]
+            mask = [key in supported_sets[step_pos] for key in keys_by_step[step_pos]]
+            if all(mask) and len(work) >= base_lens[step_pos]:
+                continue
+            filtered = work.loc[mask].drop(columns=[row_col]).reset_index(drop=True)
+            if len(filtered) < base_lens[step_pos]:
+                local_pruned_edges[edge_idx] = filtered
+                if edge_id_col and edge_id_col in filtered.columns:
+                    edge_domain = series_values(filtered[edge_id_col])
+                    local_allowed_edges[edge_idx] = (
+                        domain_intersect(local_allowed_edges[edge_idx], edge_domain)
+                        if edge_idx in local_allowed_edges
+                        else edge_domain
+                    )
+        return
+    pairs = valid_pairs.rename(columns={"__pair_start__": "__support_start__", "__pair_end__": "__support_end__"})[
+        ["__support_start__", "__support_end__"]
+    ].drop_duplicates()
+    if len(edge_idxs) == 1:
+        row_col, oriented = oriented_by_step[0]
+        kept = oriented.merge(
+            pairs,
+            left_on=[WALK_FROM_COL, WALK_TO_COL],
+            right_on=["__support_start__", "__support_end__"],
+            how="inner",
+        )[row_col].drop_duplicates()
+        kept_by_step = [kept]
+    else:
+        row_col0, oriented0 = oriented_by_step[0]
+        row_col1, oriented1 = oriented_by_step[1]
+        e0_edges = oriented0[[WALK_FROM_COL, WALK_TO_COL]].drop_duplicates().rename(
+            columns={WALK_FROM_COL: "__support_start__", WALK_TO_COL: "__support_mid__"}
+        )
+        e1_edges = oriented1[[WALK_FROM_COL, WALK_TO_COL]].drop_duplicates().rename(
+            columns={WALK_FROM_COL: "__support_mid__", WALK_TO_COL: "__support_end__"}
+        )
+        start_mid = pairs.merge(e1_edges, on="__support_end__", how="inner")[
+            ["__support_start__", "__support_mid__"]
+        ].drop_duplicates()
+        mid_end = pairs.merge(e0_edges, on="__support_start__", how="inner")[
+            ["__support_mid__", "__support_end__"]
+        ].drop_duplicates()
+        kept0 = oriented0.merge(
+            start_mid,
+            left_on=[WALK_FROM_COL, WALK_TO_COL],
+            right_on=["__support_start__", "__support_mid__"],
+            how="inner",
+        )[row_col0].drop_duplicates()
+        kept1 = oriented1.merge(
+            mid_end,
+            left_on=[WALK_FROM_COL, WALK_TO_COL],
+            right_on=["__support_mid__", "__support_end__"],
+            how="inner",
+        )[row_col1].drop_duplicates()
+        kept_by_step = [kept0, kept1]
+    for edge_idx, work, base_len, (row_col, _), kept in zip(edge_idxs, prepared, base_lens, oriented_by_step, kept_by_step):
+        filtered = work[work[row_col].isin(kept)].drop(columns=[row_col]).reset_index(drop=True)
+        if len(filtered) < base_len:
+            local_pruned_edges[edge_idx] = filtered
+            if edge_id_col and edge_id_col in filtered.columns:
+                edge_domain = series_values(filtered[edge_id_col])
+                local_allowed_edges[edge_idx] = (
+                    domain_intersect(local_allowed_edges[edge_idx], edge_domain)
+                    if edge_idx in local_allowed_edges
+                    else edge_domain
+                )
 
 
 def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: PathState) -> PathState:
@@ -219,19 +353,30 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
             if value_card_max is None or label_cardinality <= value_card_max:
                 processed_clause_ids.update(group_clause_ids)
                 state_df = start_df[["__start__"] + label_cols].rename(columns={"__start__": WALK_CURRENT_COL}).drop_duplicates()
-                state_df = walk_edge_state(executor, relevant_edge_indices, state_df, label_cols, local_allowed_edges, edge_id_col, src_col, dst_col)
+                state_df = state_df.assign(__walk_start__=state_df[WALK_CURRENT_COL])
+                state_df = walk_edge_state(executor, relevant_edge_indices, state_df, ["__walk_start__"] + label_cols, local_allowed_edges, edge_id_col, src_col, dst_col)
                 state_df = state_df[state_df[WALK_CURRENT_COL].isin(end_nodes)]
                 if _empty_pair(state_df, state_df, start_node_idx, end_node_idx):
                     continue
-                valid_labels = state_df.merge(end_df, on=[WALK_CURRENT_COL] + label_cols, how="inner")[label_cols].drop_duplicates()
-                if len(valid_labels) == 0:
+                valid_pairs = state_df.merge(end_df, on=[WALK_CURRENT_COL] + label_cols, how="inner")
+                if len(valid_pairs) == 0:
                     _set_empty_nodes(start_node_idx, end_node_idx)
                     continue
-                valid_starts_df = start_df.merge(valid_labels, on=label_cols, how="inner")
-                valid_ends_df = end_df.merge(valid_labels, on=label_cols, how="inner")
+                valid_starts_df = start_df[start_df["__start__"].isin(series_values(valid_pairs["__walk_start__"]))]
+                valid_ends_df = end_df[end_df[WALK_CURRENT_COL].isin(series_values(valid_pairs[WALK_CURRENT_COL]))]
                 if _empty_pair(valid_starts_df, valid_ends_df, start_node_idx, end_node_idx):
                     continue
                 _apply_pairs_and_backprop(start_node_idx, end_node_idx, valid_starts_df["__start__"], valid_ends_df[WALK_CURRENT_COL])
+                pair_frame = valid_pairs[["__walk_start__", WALK_CURRENT_COL]].drop_duplicates().rename(
+                    columns={"__walk_start__": "__pair_start__", WALK_CURRENT_COL: "__pair_end__"}
+                )
+                _prune_span_edges_to_valid_pairs(
+                    executor,
+                    relevant_edge_indices,
+                    pair_frame,
+                    local_allowed_edges,
+                    local_pruned_edges,
+                )
     for clause_entries in endpoint_clauses.values():
         endpoint_clause_count = len(clause_entries)
         for clause, start_idx, end_idx, _, _ in clause_entries:
@@ -386,8 +531,16 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                             _apply_pairs_and_backprop(start_idx, end_idx, left_eval["__start__"], right_eval[WALK_CURRENT_COL])
                             continue
             state_label_col = "__start_val__" if value_mode_enabled else "__start__"
-            state_df = left_vals[["__start__", state_label_col]].rename(columns={"__start__": WALK_CURRENT_COL}).drop_duplicates() if value_mode_enabled else left_vals[["__start__"]].assign(__current__=left_vals["__start__"])
-            state_df = walk_edge_state(executor, edge_idxs, state_df, [state_label_col], local_allowed_edges, edge_id_col, src_col, dst_col)
+            if value_mode_enabled:
+                state_df = left_vals[["__start__", state_label_col]].rename(columns={"__start__": WALK_CURRENT_COL}).drop_duplicates()
+                state_df = state_df.assign(__walk_start__=state_df[WALK_CURRENT_COL])
+                walk_label_cols = ["__walk_start__", state_label_col]
+                pair_start_col = "__walk_start__"
+            else:
+                state_df = left_vals[["__start__"]].assign(__current__=left_vals["__start__"])
+                walk_label_cols = [state_label_col]
+                pair_start_col = "__start__"
+            state_df = walk_edge_state(executor, edge_idxs, state_df, walk_label_cols, local_allowed_edges, edge_id_col, src_col, dst_col)
             if end_nodes is None:
                 continue
             state_df = state_df[state_df[WALK_CURRENT_COL].isin(end_nodes)]
@@ -398,10 +551,18 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
             left_col = state_label_col if value_mode_enabled else "__start_val__"
             mask = evaluate_clause(pairs_df[left_col], clause.op, pairs_df["__end_val__"], null_safe=True)
             valid_pairs = pairs_df[mask]
-            if value_mode_enabled:
-                start_series = left_vals[left_vals["__start_val__"].isin(series_values(valid_pairs[left_col]))]["__start__"]
-            else:
-                start_series = valid_pairs["__start__"]
+            start_series = valid_pairs[pair_start_col]
             end_series = valid_pairs[WALK_CURRENT_COL]
             _apply_pairs_and_backprop(start_idx, end_idx, start_series, end_series)
+            if len(valid_pairs) > 0:
+                pair_frame = valid_pairs[[pair_start_col, WALK_CURRENT_COL]].drop_duplicates().rename(
+                    columns={pair_start_col: "__pair_start__", WALK_CURRENT_COL: "__pair_end__"}
+                )
+                _prune_span_edges_to_valid_pairs(
+                    executor,
+                    edge_idxs,
+                    pair_frame,
+                    local_allowed_edges,
+                    local_pruned_edges,
+                )
     return PathState.from_mutable(local_allowed_nodes, local_allowed_edges, local_pruned_edges)

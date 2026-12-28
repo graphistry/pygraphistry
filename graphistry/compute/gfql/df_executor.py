@@ -250,6 +250,18 @@ class DFSamePathExecutor:
             state = apply_non_adjacent_where_post_prune(self, state)
         with otel_span("gfql.df_executor.post_prune.edge_where"):
             state = apply_edge_where_post_prune(self, state)
+        has_multihop = any(
+            isinstance(op, ASTEdge) and EdgeSemantics.from_edge(op).is_multihop
+            for op in self.inputs.chain
+        )
+        if self.inputs.where and self.meta.node_indices and not has_multihop:
+            with otel_span("gfql.df_executor.post_prune.endpoint_support"):
+                state = backward_propagate_constraints(
+                    self,
+                    state,
+                    self.meta.node_indices[0],
+                    self.meta.node_indices[-1],
+                )
         with otel_span("gfql.df_executor.materialize"):
             return materialize_filtered(self, state)
 
