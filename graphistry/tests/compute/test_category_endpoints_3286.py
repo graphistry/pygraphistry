@@ -51,6 +51,14 @@ def test_a_missing_endpoint_is_not_a_self_edge() -> None:
     assert graphistry.edges(edges, "s", "d").prune_self_edges()._edges.index.tolist() == [1, 2]
 
 
+def test_large_ids_stay_exact_beside_a_missing_endpoint() -> None:
+    big = 2 ** 53
+    source = pd.Categorical.from_codes([0, 0, -1], categories=[big])
+    destination = pd.Categorical.from_codes([1, 0, 0], categories=[big, big + 1])
+    g = graphistry.edges(pd.DataFrame({"s": source, "d": destination}), "s", "d")
+    assert g.prune_self_edges()._edges.index.tolist() == [0, 2]
+
+
 def test_the_edge_table_keeps_its_dtypes() -> None:
     edges = EDGES.astype({"s": "category", "d": "category"})
     pruned = graphistry.edges(edges, "s", "d").prune_self_edges()._edges

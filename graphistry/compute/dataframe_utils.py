@@ -1,6 +1,5 @@
 from typing import Any, Optional, Sequence, cast
 
-import numpy as np
 import pandas as pd
 
 try:  # Optional GPU dependency
@@ -60,7 +59,8 @@ def concat_frames(frames: Sequence[DataFrameT]) -> Optional[DataFrameT]:
 def without_categories(series: SeriesT) -> SeriesT:
     """A pandas categorical as its plain values, since pandas can't compare two with different categories."""
     if isinstance(series, pd.Series) and isinstance(series.dtype, pd.CategoricalDtype):
-        return pd.Series(np.asarray(series), index=series.index, name=series.name)
+        # A missing value would turn integers into floats, which can't hold ids past 2^53
+        return series.astype(object if series.hasnans else series.cat.categories.dtype)
     return series
 
 
