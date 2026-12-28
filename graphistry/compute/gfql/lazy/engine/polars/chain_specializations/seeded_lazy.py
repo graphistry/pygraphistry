@@ -513,7 +513,9 @@ def try_execute_seeded_lazy_two_hop(
     if pattern_ops is None:
         return None
     seed_op, first_edge, middle_op, second_edge, target_op = pattern_ops
-    first_alias, second_alias = first_edge._name, second_edge._name
+    # unnamed relationships are served too: the route never compares edge identities (a first-hop self loop declines below)
+    first_alias = first_edge._name if first_edge._name is not None else "__gfql_unnamed_0__"
+    second_alias = second_edge._name if second_edge._name is not None else "__gfql_unnamed_1__"
     if not isinstance(first_alias, str) or not isinstance(second_alias, str):
         return None
     if not first_edge.is_simple_single_hop() or not second_edge.is_simple_single_hop():

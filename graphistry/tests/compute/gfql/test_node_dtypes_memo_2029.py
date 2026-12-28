@@ -1319,12 +1319,19 @@ def test_try_execute_two_hop_decline_matrix(tmp_path):
         context=context, start_nodes=None,
     ) is None
 
-    rows = compiled.chain.chain[5]
-    rows.params["binding_ops"][1] = {**rows.params["binding_ops"][1], "name": None}
-    assert try_execute_seeded_lazy_two_hop(
+    named = try_execute_seeded_lazy_two_hop(
         graph, compiled, plan, engine="polars", policy=None,
         context=context, start_nodes=None,
-    ) is None
+    )
+    assert named is not None
+    rows = compiled.chain.chain[5]
+    rows.params["binding_ops"][1] = {**rows.params["binding_ops"][1], "name": None}
+    unnamed = try_execute_seeded_lazy_two_hop(
+        graph, compiled, plan, engine="polars", policy=None,
+        context=context, start_nodes=None,
+    )
+    assert unnamed is not None  # an unnamed relationship is served like a named one
+    assert sorted(unnamed._nodes["target_id"].to_list()) == sorted(named._nodes["target_id"].to_list())
     rows.params["binding_ops"][1] = {**rows.params["binding_ops"][1], "name": "e1", "hops": 2}
     assert try_execute_seeded_lazy_two_hop(
         graph, compiled, plan, engine="polars", policy=None,
@@ -1511,3 +1518,25 @@ def test_eager_seeded_two_hop_distinct_end_to_end(tail, expected):
     if "cypher-fast" not in os.environ.get("GFQL_ROUTES_OFF", ""):
         assert any(dict(step).get("seam") == "seeded_lazy_two_hop" and dict(step).get("served") for step in trace)
     assert g._nodes is nodes and g._edges is edges  # the caller's graph keeps its eager frames
+
+@pytest.mark.parametrize("frames", ["eager", "lazy"])
+def test_unnamed_seeded_two_hop_distinct_matches_the_general_path(frames):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.index import index_trace
+
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3, 4, 5]})
+    for edge_rows, expected, served in (
+        ([(0, 1), (0, 2), (1, 3), (2, 3), (2, 5), (4, 0)], [3, 5], True),
+        ([(0, 0), (0, 2), (2, 3), (2, 5)], [2, 3, 5], False),  # a first-hop self loop goes to the general path
+    ):
+        edges = pl.DataFrame({"src": [s for s, _ in edge_rows], "dst": [d for _, d in edge_rows]})
+        g = graphistry.nodes(nodes.lazy() if frames == "lazy" else nodes, "id").edges(
+            edges.lazy() if frames == "lazy" else edges, "src", "dst"
+        )
+        with index_trace() as trace:
+            out = g.gfql("MATCH (a {id: 0})-[]->()-[]->(d) RETURN DISTINCT d.id AS key ORDER BY key", engine="polars")._nodes
+        if isinstance(out, pl.LazyFrame):
+            out = out.collect()
+        assert out["key"].to_list() == expected
+        hit = any(dict(step).get("seam") == "seeded_lazy_two_hop" and dict(step).get("served") for step in trace)
+        assert hit is served
