@@ -383,6 +383,30 @@ def test_operand_disclosures_travel_to_the_derived_cell(
     assert 'operand disclosure did not travel' in str(excinfo.value)
 
 
+def test_gplus_pipeline_time_is_an_annotation_only(payload, contract):
+    state = bench.State(payload, datetime.date.today())
+    assert bench.gplus_elapsed_time(state, contract, 'doc', 1) == '13.8×'
+    assert state.problems == []
+    assert state.refs['doc'] == ['pagerank.gplus.gfql_cpu', 'pagerank.gplus.gfql_gpu']
+    assert 'pagerank.gplus.gfql_gpu_vs_gfql_cpu' not in state.cells
+    assert _use('pagerank.gplus.gfql_gpu')
+    with open(os.path.join(SOURCE_DIR, 'gfql', 'benchmark_filter_pagerank.rst'), encoding='utf-8') as page:
+        assert ':bench-diag:`pagerank.gplus.gfql_gpu`\n     - :bench-elapsed:`gplus`' in page.read()
+
+
+@pytest.mark.parametrize('field,value', [
+    ('run', 'other'), ('measurement_profile', 'other'), ('measurement_contract', {}),
+    ('unit', 'ms'), ('status', 'failed'), ('value', 0), ('value', 2.5),
+    ('comparison_allowed', True), ('board_quotable', True), ('disclosures', []),
+])
+def test_gplus_annotation_rejects_other_measurements(payload, contract, field, value):
+    changed = json.loads(json.dumps(payload))
+    changed['cells']['pagerank.gplus.gfql_gpu'][field] = value
+    state = bench.State(changed, datetime.date.today())
+    with pytest.raises(bench.BenchDataError):
+        bench.gplus_elapsed_time(state, contract, 'doc', 1)
+
+
 def test_cross_profile_ratios_stay_unpublished(payload: bench.JSONObject) -> None:
     cells = payload['cells']
     assert isinstance(cells, dict)
@@ -667,3 +691,108 @@ def test_every_bench_provenance_names_a_published_run(payload):
                             stale.append('{}:{}: {}'.format(
                                 os.path.relpath(path, source), number, run_id))
     assert stale == [], 'bench-provenance names runs absent from the artifact: {}'.format(stale)
+
+
+def test_the_snb_summary_sentences_match_the_published_rankings(payload):
+    """The overview and performance pages name the one SNB row GFQL Polars does not win; the rows and columns are the page's own tables."""
+    def page(name):
+        with open(os.path.join(SOURCE_DIR, 'gfql', name), encoding='utf-8') as handle:
+            return handle.read()
+
+    boards = re.findall(r'\.\. bench-board:: (snb\.\w+)\n\s+:rows: (\S+)\n\s+:columns: (.+)', page('performance.rst'))
+    rankings, exceptions = 0, []
+    for board, rows, columns in boards:
+        keys = [column.split('=')[0].strip() for column in columns.split(',')]
+        for row in rows.split(','):
+            values = {key: payload['cells'].get('{}.{}.{}'.format(board, row, key), {}).get('value') for key in keys}
+            numbers = {key: value for key, value in values.items() if isinstance(value, (int, float))}
+            winners = [key for key, value in numbers.items() if value == min(numbers.values())]
+            rankings += 1
+            if winners != ['gfql_polars_idx']:
+                exceptions.append((board, row, winners))
+    assert rankings == 10 and exceptions == [('snb.sf01', 'recent_replies', ['neo4j'])]
+
+    overview, performance = (' '.join(page(name).split()) for name in ('overview.rst', 'performance.rst'))
+    assert 'except one: recent replies at SF 0.1, where Neo4j is faster' in overview
+    assert 'fastest in every row of the two SNB tables except one. For recent replies at SF 0.1, Neo4j took' in performance
+    assert not re.search(r'with one tie|are level', overview + performance)
+
+
+def test_graphframes_ratios_agree_with_their_own_times(payload):
+    """A chart takes "faster" or "slower" from the published ratio, so a ratio left behind by a changed time must not pass."""
+    cells, checked = payload['cells'], 0
+    for key, cell in cells.items():
+        if not key.endswith('_vs_graphframes'):
+            continue
+        stem, system = key.rsplit('.', 1)
+        value = cells[stem + '.' + system[:-len('_vs_graphframes')]]['value']
+        base = cells[stem + '.graphframes']['value']
+        assert abs(cell['value'] - base / value) <= 0.05 + 0.01 * cell['value'], key  # ratios and times are each rounded
+        checked += 1
+    assert checked
+
+
+def _ratio(value):
+    return {'value': value, 'decimals': 1, 'unit': 'x', 'status': 'ok'}
+
+
+@pytest.mark.parametrize('ms,baseline', [(66.6, 66.1), (66.1, 66.6)])
+def test_a_ratio_that_reads_one_claims_neither_faster_nor_slower(ms, baseline):
+    assert charts._gf_ratio_text(_ratio(1.0), ms, baseline) == '1.0x vs GraphFrames'
+
+
+def test_equal_published_times_are_the_same_time_and_a_visible_ratio_keeps_its_direction():
+    assert charts._gf_ratio_text(_ratio(1.0), 66.1, 66.1) == 'same time as GraphFrames'
+    assert charts._gf_ratio_text(_ratio(1.1), 57.7, 66.1) == '1.1x faster than GraphFrames'
+    assert charts._gf_ratio_text(_ratio(0.8), 4277.8, 3632.2) == '0.8x, slower'
+
+
+def test_committed_charts_give_a_ratio_that_reads_one_neither_word(payload):
+    """Driven by the data, so a re-measured board stays checkable: wherever a ratio against GraphFrames reads 1.0x, the chart says
+    "1.0x vs GraphFrames", and no chart ever calls a 1.0x faster or slower."""
+    cells = payload['cells']
+    for name, chart in charts.GF_CHARTS.items():
+        with open(os.path.join(SOURCE_DIR, 'gfql', '_static', 'graphframes', name), encoding='utf-8') as handle:
+            drawn = handle.read()
+        assert '1.0x faster' not in drawn and '1.0x, slower' not in drawn, name
+        prefix = 'graphframes.{}.'.format(chart.dataset)
+        for key, cell in cells.items():
+            if key.startswith(prefix) and key.endswith('_vs_graphframes') and cell['value'] == 1:
+                gfql, rival = (cells[o]['value'] for o in cell['operands'])
+                if gfql != rival:
+                    assert '1.0x vs GraphFrames<' in drawn, '{}: {}'.format(name, key)
+
+
+@pytest.mark.parametrize('name', sorted(charts.GF_CHARTS))
+def test_graphframes_chart_labels_end_inside_the_chart(name):
+    """No browser here: the width of a bar label or footnote is estimated at 6.3 px a character plus its gaps, just above what Chrome draws
+    them at (median 6.0). Titles are set larger and are not covered."""
+    with open(os.path.join(SOURCE_DIR, 'gfql', '_static', 'graphframes', name), encoding='utf-8') as handle:
+        chart = handle.read()
+    too_long = []
+    for x, inner in re.findall(r'<text[^>]* x="([0-9.]+)"[^>]*>(.*?)</text>', chart):
+        gaps = sum(int(d) for d in re.findall(r' dx="(\d+)"', inner))
+        text = re.sub(r'<[^>]+>', '', inner)
+        if ('<tspan class="n">' in inner or text.startswith('Bars ')) and float(x) + gaps + 6.3 * len(text) > charts.WIDTH:
+            too_long.append(text)
+    assert not too_long, 'past the right edge of {}: {}'.format(name, too_long)
+
+
+def test_the_recent_replies_sentence_names_each_system_beside_its_own_number():
+    """Both bench roles in place: swapped or borrowed roles would still render a sentence, with each system given the other's time."""
+    with open(os.path.join(SOURCE_DIR, 'gfql', 'performance.rst'), encoding='utf-8') as handle:
+        page = ' '.join(handle.read().split())
+    assert ('For recent replies at SF 0.1, Neo4j took :bench:`snb.sf01.recent_replies.neo4j` and GFQL Polars took '
+            ':bench:`snb.sf01.recent_replies.gfql_polars_idx`.') in page
+
+
+def test_graphframes_charts_link_to_their_own_file():
+    """A :width: makes Sphinx wrap an image in a link to the file, so a chart shrunk on a narrow screen can be opened on its own."""
+    folder = os.path.join(SOURCE_DIR, 'gfql')
+    with open(os.path.join(folder, 'benchmark_graphframes.rst'), encoding='utf-8') as handle:
+        images = re.findall(r'^\.\. image:: (_static/graphframes/\w+_tasks\.svg)\n((?:[ \t]+:.*\n)+)', handle.read(), re.M)
+    assert len(images) == 3
+    for path, options in images:
+        with open(os.path.join(folder, path), encoding='utf-8') as handle:
+            width = re.search(r'<svg[^>]*\swidth="(\d+)"', handle.read()).group(1)
+        assert re.search(r'^\s+:width: %spx$' % width, options, re.M), path

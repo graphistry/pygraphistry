@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL native two-hop `WHERE` edge membership** (#3265): on `engine="pandas"` and `engine="cudf"`, a non-adjacent endpoint `WHERE` such as `g.gfql([n(name="a"), e_forward(name="r"), n(name="b"), e_forward(name="t"), n(name="c")], where=[compare(col("a", "k"), "==", col("c", "k"))], engine="pandas")` could keep an edge from a path that failed the predicate (for example `(9, 10)` next to a valid `(0, 1)`, `(1, 10)`), and two predicates on the same node pair could match different paths instead of one. Constraints now propagate back to every edge step until stable, and predicates sharing the same start/end pair are combined on each path, so returned nodes and edges come only from complete matching paths.
 
+### Docs
+
+- Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues

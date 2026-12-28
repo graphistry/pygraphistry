@@ -66,9 +66,11 @@ SNB Interactive
 These queries come from the LDBC Social Network Benchmark Interactive workload.
 They run on SF0.1 and SF1 datasets.
 
-GFQL outperforms Kuzu, Memgraph, and Neo4j across the SNB Interactive tables at
-both SF 0.1 and SF 1; the one exception is recent replies at SF 0.1, where GFQL and
-Neo4j are level. At SF1, message content and creator lookups take
+GFQL Polars was fastest in every row of the two SNB tables except one.
+For recent replies at SF 0.1, Neo4j took :bench:`snb.sf01.recent_replies.neo4j`
+and GFQL Polars took :bench:`snb.sf01.recent_replies.gfql_polars_idx`.
+
+At SF1, message content and creator lookups take
 :bench:`snb.sf1.message_content.gfql_polars_idx` and
 :bench:`snb.sf1.message_creator.gfql_polars_idx`, respectively.
 Polars is also faster than Kuzu on every eligible query in these tables, including
