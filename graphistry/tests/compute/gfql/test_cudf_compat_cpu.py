@@ -30,6 +30,9 @@ def test_cudf_compat_selects_capability_apis_from_cached_version(
 ):
     fake_cudf = ModuleType("cudf")
     fake_cudf.__version__ = version
+    fake_cudf.DataFrame = type("DataFrame", (), {})  # the lazy importer gives both classes a from_pandas
+    fake_cudf.Series = type("Series", (), {})
+    fake_cudf.from_pandas = lambda frame: frame
     monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
     cudf_compat.cudf_version.cache_clear()
     try:
