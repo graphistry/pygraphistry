@@ -585,3 +585,56 @@ def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
     out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
     assert out._nodes[out._node].tolist() == ["a", "b"]
     assert out._edges[out._source].tolist() == ["a"]
+
+
+GEXF_VERSIONS = ["1.1draft", "1.2draft", "1.3"]
+
+
+def _empty_plotter():
+    nodes = pd.DataFrame({"id": pd.Series([], dtype=str)})
+    edges = pd.DataFrame(columns=["s", "d"])
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+@pytest.mark.parametrize("version", GEXF_VERSIONS)
+def test_from_gexf_reads_the_empty_graph_to_gexf_writes(version):
+    xml = _empty_plotter().to_gexf(version=version)
+    out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
+    assert len(out._nodes) == 0
+    assert len(out._edges) == 0
+    assert out._node in out._nodes.columns
+    assert out._source in out._edges.columns
+    assert out._destination in out._edges.columns
+
+
+@pytest.mark.parametrize("version", GEXF_VERSIONS)
+def test_empty_graph_survives_a_second_roundtrip(version):
+    xml = _empty_plotter().to_gexf(version=version)
+    out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
+    again = graphistry.from_gexf(io.BytesIO(out.to_gexf(version=version).encode("utf-8")))
+    assert len(again._nodes) == 0
+    assert len(again._edges) == 0
+
+
+@pytest.mark.parametrize("version", GEXF_VERSIONS)
+def test_isolated_node_and_normal_edge_still_read(version):
+    isolated = graphistry.nodes(pd.DataFrame({"id": ["a"]}), "id").edges(pd.DataFrame(columns=["s", "d"]), "s", "d")
+    out = graphistry.from_gexf(io.BytesIO(isolated.to_gexf(version=version).encode("utf-8")))
+    assert out._nodes[out._node].tolist() == ["a"]
+    assert len(out._edges) == 0
+
+    edge = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+    out = graphistry.from_gexf(io.BytesIO(edge.to_gexf(version=version).encode("utf-8")))
+    assert sorted(out._nodes[out._node].tolist()) == ["a", "b"]
+    assert out._edges[[out._source, out._destination]].values.tolist() == [["a", "b"]]
+
+
+@pytest.mark.parametrize("body,message", [
+    ("<meta/>", "missing <graph> element"),
+    ('<graph defaultedgetype="directed"><edges/></graph>', "missing <nodes> element"),
+    ('<graph defaultedgetype="directed"><nodes><node label="x"/></nodes></graph>', "node missing id"),
+])
+def test_malformed_gexf_is_still_rejected(body, message):
+    xml = f'<?xml version="1.0" encoding="UTF-8"?><gexf xmlns="http://gexf.net/1.3" version="1.3">{body}</gexf>'
+    with pytest.raises(ValueError, match=message):
+        graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
