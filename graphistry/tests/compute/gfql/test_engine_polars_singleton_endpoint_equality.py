@@ -12,7 +12,7 @@ pl = pytest.importorskip("polars")
 import graphistry  # noqa: E402
 from graphistry.compute.gfql.index.api import index_trace  # noqa: E402
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode  # noqa: E402
-from graphistry.compute.gfql.lazy.engine.polars import row_pipeline  # noqa: E402
+from graphistry.compute.gfql.lazy.engine.polars import membership, row_pipeline  # noqa: E402
 from graphistry.tests.compute.gfql.routes.switch import routes_off  # noqa: E402
 from graphistry.tests.gpu_lanes import POLARS_GPU_LANE  # noqa: E402
 
@@ -44,9 +44,9 @@ def _column(dtype: Any) -> Any:
 
 def _endpoint_filter(ids: Any) -> Tuple[Any, int]:
     """``(expression, membership calls)`` for the endpoint filter over ``ids``."""
-    with patch.object(row_pipeline, "is_in_ids", wraps=row_pipeline.is_in_ids) as membership:
-        expr = row_pipeline._endpoint_ids(pl.col("v"), ids)
-    return expr, membership.call_count
+    with patch.object(membership, "is_in_ids", wraps=membership.is_in_ids) as used:
+        expr = membership.one_id_filter(pl.col("v"), ids)
+    return expr, used.call_count
 
 
 @pytest.mark.parametrize("dtype", EQUALITY, ids=str)
@@ -58,7 +58,7 @@ def test_one_typed_id_compares_to_a_scalar_and_keeps_the_membership_rows(dtype: 
         assert membership_calls == 0
         assert expr.meta.eq(pl.col("v") == pl.lit(value, dtype=dtype))
         kept = frame.filter(expr)
-        assert kept.equals(frame.filter(row_pipeline.is_in_ids(pl.col("v"), ids)))
+        assert kept.equals(frame.filter(membership.is_in_ids(pl.col("v"), ids)))
         assert kept["v"].to_list() == [value] * (2 if value == SAMPLES[dtype][0] else 1)
 
 
@@ -77,7 +77,7 @@ def test_other_id_sets_keep_the_membership_filter(dtype: Any, values: List[Any])
     frame, ids = _column(dtype).to_frame(), pl.Series("id", values, dtype=dtype)
     expr, membership_calls = _endpoint_filter(ids)
     assert membership_calls == 1
-    assert frame.filter(expr).equals(frame.filter(row_pipeline.is_in_ids(pl.col("v"), ids)))
+    assert frame.filter(expr).equals(frame.filter(membership.is_in_ids(pl.col("v"), ids)))
 
 
 @pytest.mark.parametrize("dtype", [pl.Categorical, pl.Enum(["7", "a"])], ids=["categorical", "enum"])
@@ -104,7 +104,7 @@ def test_more_id_types_keep_the_membership_filter(dtype: Any) -> None:
     ids = pl.Series("id", values[:1], dtype=dtype)
     expr, membership_calls = _endpoint_filter(ids)
     assert membership_calls == 1
-    assert frame.filter(expr).equals(frame.filter(row_pipeline.is_in_ids(pl.col("v"), ids)))
+    assert frame.filter(expr).equals(frame.filter(membership.is_in_ids(pl.col("v"), ids)))
     assert frame.filter(expr)["v"].to_list() == [values[0]] * 2
 
 
@@ -238,15 +238,15 @@ def _run(graph: Any, text: str, engine: str = "polars") -> Tuple[List[Tuple[Any,
 def _restrictions(graph: Any, text: str, engine: str = "polars") -> List[Tuple[List[Any], bool]]:
     """``(ids, used membership)`` per endpoint restriction the query took."""
     taken: List[Tuple[List[Any], bool]] = []
-    endpoint_ids = row_pipeline._endpoint_ids
+    original = row_pipeline.one_id_filter
 
     def spy(expr: Any, ids: Any) -> Any:
-        with patch.object(row_pipeline, "is_in_ids", wraps=row_pipeline.is_in_ids) as membership:
-            out = endpoint_ids(expr, ids)
-        taken.append((sorted(ids.to_list()), membership.called))
+        with patch.object(membership, "is_in_ids", wraps=membership.is_in_ids) as used:
+            out = original(expr, ids)
+        taken.append((sorted(ids.to_list()), used.called))
         return out
 
-    with _small_tables_admitted(), patch.object(row_pipeline, "_endpoint_ids", spy):
+    with _small_tables_admitted(), patch.object(row_pipeline, "one_id_filter", spy):
         graph.gfql(text, engine=engine)
     return taken
 

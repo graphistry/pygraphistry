@@ -198,3 +198,18 @@ def is_in_ids(
     """
     ids = normalize_cross_numeric_ids(ids, lhs_dtype)
     return expr.is_in(id_set(ids))
+
+
+def one_id_filter(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
+    """``expr`` is one of ``ids``. The caller matched their dtypes; on CPU one non-null id compares as a scalar."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    if (
+        active_target() is ExecutionTarget.CPU
+        and len(ids) == 1
+        and ids.dtype in (pl.Int32, pl.Int64, pl.UInt32, pl.UInt64, pl.String)
+        and ids.null_count() == 0
+    ):
+        return expr == pl.lit(ids.item(), dtype=ids.dtype)
+    return is_in_ids(expr, ids)

@@ -9,7 +9,7 @@ import pytest
 
 pl = pytest.importorskip("polars")
 import graphistry  # noqa: E402
-from graphistry.compute.gfql.lazy.engine.polars import row_pipeline  # noqa: E402
+from graphistry.compute.gfql.lazy.engine.polars import membership, row_pipeline  # noqa: E402
 from graphistry.tests.compute.gfql.routes.switch import routes_off  # noqa: E402
 
 ROUTES = ["polars-seed-first", "polars-destination-first"]
@@ -107,15 +107,15 @@ def _rows(graph: Any, text: str, engine: str = "polars") -> List[Tuple[Any, ...]
 def _restrictions(graph: Any, text: str) -> List[Tuple[int, bool]]:
     """``(number of ids, used membership)`` per endpoint restriction the query took."""
     taken: List[Tuple[int, bool]] = []
-    endpoint_ids = row_pipeline._endpoint_ids
+    original = row_pipeline.one_id_filter
 
     def spy(expr: Any, ids: Any) -> Any:
-        with patch.object(row_pipeline, "is_in_ids", wraps=row_pipeline.is_in_ids) as membership:
-            out = endpoint_ids(expr, ids)
-        taken.append((len(ids), membership.called))
+        with patch.object(membership, "is_in_ids", wraps=membership.is_in_ids) as used:
+            out = original(expr, ids)
+        taken.append((len(ids), used.called))
         return out
 
-    with patch.object(row_pipeline, "_endpoint_ids", spy):
+    with patch.object(row_pipeline, "one_id_filter", spy):
         graph.gfql(text, engine="polars")
     return taken
 
