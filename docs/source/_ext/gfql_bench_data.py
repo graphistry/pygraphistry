@@ -295,6 +295,7 @@ class State:
         self.provenance: typing.Dict[str, typing.List[str]] = {}
         self.disclosed: typing.List[str] = []
         self.stale_keys: typing.Set[str] = set()
+        self.stale_runs_logged: typing.Set[str] = set()
 
         policy = _obj(payload.get('policy'), 'policy')
         max_age = policy.get('max_age_days')
@@ -409,8 +410,7 @@ def check_reference(state: State, key: str, docname: str, lineno: int,
             if reasons and not state.remeasure_issue:
                 state.fail(
                     '{}:{}: {!r} is stale but policy.remeasure_issue is missing; stale '
-                    'numbers stay published only with their measured date, staleness label, '
-                    'and linked re-measure issue'.format(docname, lineno, key))
+                    'numbers stay published only while a re-measure issue tracks them'.format(docname, lineno, key))
             elif reasons:
                 state.stale_keys.add(key)
 
