@@ -1,6 +1,11 @@
 import pandas as pd
 from common import NoAuthTestCase
 
+from graphistry.compute.collapse import (
+    get_cluster_store_keys,
+    in_cluster_store_keys,
+    reduce_key,
+)
 from graphistry.tests.test_compute import CGFull
 
 
@@ -504,3 +509,44 @@ class TestCollapse(NoAuthTestCase):
         g3 = g2.collapse(node="0", attribute="2", column="level", unwrap=False)
         g4 = g3.collapse(node="0", attribute="0", column="level", unwrap=False)
         self._test_graph_chain_collapse(g, g4)
+
+    def _collapse_linked_pair(self, parent_id, child_id):
+        nodes = pd.DataFrame({"id": [parent_id, child_id, "z"], "kind": ["k", "k", "other"]})
+        edges = pd.DataFrame({"s": [parent_id], "d": [child_id]})
+        g = CGFull().edges(edges, "s", "d").nodes(nodes, "id")
+        return g.collapse(node=parent_id, attribute="k", column="kind")
+
+    def _assert_pair_merged_into(self, g2, parent_id, child_id, merged):
+        final_by_id = g2._nodes.set_index("id")["node_final"].to_dict()
+        assert final_by_id == {parent_id: merged, child_id: merged, "z": "z"}
+        assert g2._edges["src_final"].tolist() == [merged]
+        assert g2._edges["dst_final"].tolist() == [merged]
+
+    def test_collapse_id_with_unbalanced_paren_does_not_crash(self):
+        g2 = self._collapse_linked_pair("a", "b(1")
+        self._assert_pair_merged_into(g2, "a", "b(1", "~a~ ~b(1~")
+
+    def test_collapse_id_with_balanced_parens_matches_itself(self):
+        g2 = self._collapse_linked_pair("a", "f(x)")
+        self._assert_pair_merged_into(g2, "a", "f(x)", "~a~ ~f(x)~")
+
+    def test_collapse_id_with_space_stays_whole(self):
+        g2 = self._collapse_linked_pair("New York", "Boston")
+        self._assert_pair_merged_into(g2, "New York", "Boston", "~Boston~ ~New York~")
+
+    def test_cluster_store_keys_match_ids_literally(self):
+        ndf = pd.DataFrame({"c": ["~a~ ~b(1~", "None", "~f(x)~ ~New York~", "~fx~"]})
+        assert get_cluster_store_keys(ndf, "b(1", "c").tolist() == [True, False, False, False]
+        assert get_cluster_store_keys(ndf, "f(x)", "c").tolist() == [False, False, True, False]
+        assert get_cluster_store_keys(ndf, "New York", "c").tolist() == [False, False, True, False]
+        assert in_cluster_store_keys(ndf, "b(1", "c")
+
+    def test_reduce_key_keeps_ids_with_spaces_whole(self):
+        assert reduce_key("~New York~ ~Boston~ ~New York~") == "~Boston~ ~New York~"
+        assert reduce_key("~b(1~ ~a~ ~b(1~") == "~a~ ~b(1~"
+
+    def test_reduce_key_dedupes_bare_whitespace_tokens(self):
+        assert reduce_key("1 1 2 1 2 3") == "1 2 3"
+
+    def test_reduce_key_unwrapped_tilde_ids_split_on_whitespace(self):
+        assert reduce_key("a~b ~c~ a~b") == "a~b ~c~"
