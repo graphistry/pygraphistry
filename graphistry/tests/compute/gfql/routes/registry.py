@@ -14,7 +14,7 @@ import pytest
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTObject
 
-Build = Callable[[], List[ASTObject]]
+Build = Callable[[], Union[List[ASTObject], str]]  # str: Cypher text for compiled-only lanes
 Row = Union[Tuple[str, Build], Tuple[str, Build, Tuple[str, ...]]]
 
 

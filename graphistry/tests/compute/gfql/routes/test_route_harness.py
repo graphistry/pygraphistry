@@ -15,8 +15,13 @@ import pytest
 
 import graphistry.compute.chain as chain_mod
 import graphistry.compute.gfql.lazy.engine.polars.chain as pchain
+import graphistry.compute.gfql_fast_paths as fast_paths
 from graphistry.Engine import Engine
 from graphistry.compute.ast import ASTObject
+from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_two_hop_agg import (
+    _parse_distinct_shape, _parse_grouped_shape,
+)
 from graphistry.compute.chain_specializations.admission import native_fast_path_admits, point_rows_admits
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.admission import (
     polars_single_node_admits,
@@ -28,6 +33,7 @@ from graphistry.tests.compute.gfql.routes.switch import ROUTES as ALL_ROUTES, ro
 import graphistry.tests.compute.gfql.routes.corpus  # noqa: F401  registers routes.corpus
 import graphistry.tests.compute.test_chain  # noqa: F401  registers test_chain.*
 import graphistry.tests.compute.test_chain_alias_column_collision  # noqa: F401  registers collision.*
+import graphistry.tests.compute.gfql.routes.two_hop_agg_shapes  # noqa: F401  registers two_hop_*
 
 
 class Route(NamedTuple):
@@ -36,6 +42,7 @@ class Route(NamedTuple):
     admits: Callable[[List[ASTObject], str], bool]
     lane: Tuple[object, str]
     indexed: bool
+    text: bool = False  # admits and runs Cypher text instead of an op list
 
 
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.point_rows import polars_point_rows_admits
@@ -59,6 +66,12 @@ ROUTES = [
     Route("polars-seeded", ("polars",),
           lambda ops, engine: polars_seeded_lane_admits(ops),
           (pchain, "_try_seeded_chain_polars"), True),
+    Route("polars-seeded-two-hop-distinct", ("polars",),
+          lambda query, engine: _parse_distinct_shape(cypher_to_gfql(query)) is not None,
+          (fast_paths, "_seeded_two_hop_distinct_count_polars"), False, True),
+    Route("polars-seeded-two-hop-grouped", ("polars",),
+          lambda query, engine: _parse_grouped_shape(list(cypher_to_gfql(query).chain)) is not None,
+          (fast_paths, "_seeded_two_hop_grouped_aggregate_polars"), False, True),
 ]
 
 KNOWN: Dict[Tuple[str, str], str] = {  # (route, tag) -> issue: strict xfail until it lands (non-strict on frame variants, where a shape may coincide)
@@ -70,6 +83,7 @@ KNOWN: Dict[Tuple[str, str], str] = {  # (route, tag) -> issue: strict xfail unt
     ("polars-single-node", "null-ids"): "graphistry/pygraphistry#2071",
     ("polars-plain", "#2034"): "graphistry/pygraphistry#2034",
     ("polars-seeded", "#2034"): "graphistry/pygraphistry#2034",
+    ("polars-seeded-two-hop-distinct", "edge-reuse"): "general count(DISTINCT) path reuses a relationship",
 }
 
 
@@ -89,7 +103,8 @@ def _cases() -> List[Case]:
         for route in ROUTES:
             for engine in route.engines:
                 try:
-                    admitted = route.admits(shape.build(), engine)
+                    built = shape.build()
+                    admitted = isinstance(built, str) == route.text and route.admits(built, engine)
                 except Exception:
                     admitted = False
                 if admitted:
@@ -168,15 +183,20 @@ def test_admitted_shape_is_served_and_matches_the_general_path(case: Case, reque
         return
     with routes_off(ALL_ROUTES):
         general = g.gfql(case.shape.build(), engine=case.engine)
-        oracle = _sig(graph_for(case.shape, "pandas").gfql(case.shape.build(), engine="pandas"), case.shape.frames)
+        expected = graph_for(case.shape, "pandas").gfql(case.shape.build(), engine="pandas")
+        oracle = None if case.route.text else _sig(expected, case.shape.frames)
     assert _canon(served._nodes) == _canon(general._nodes), f"{case.id}: node rows differ from the general path"
-    assert _canon(served._edges) == _canon(general._edges), f"{case.id}: edge rows differ from the general path"
-    assert _sig(served, case.shape.frames) == oracle, f"{case.id}: node/edge sets differ from the pandas general path"
+    if not case.route.text:  # aggregate results carry no traversal edges
+        assert _canon(served._edges) == _canon(general._edges), f"{case.id}: edge rows differ from the general path"
+    if case.route.text:
+        assert _canon(served._nodes) == _canon(expected._nodes), f"{case.id}: rows differ from the pandas general path"
+    else:
+        assert _sig(served, case.shape.frames) == oracle, f"{case.id}: node/edge sets differ from the pandas general path"
     if calls["served"] == 0:
         pytest.xfail(f"{case.id}: admitted by the predicate, declined by the lane body (attenuation ledger)")
 
 
-@pytest.mark.route_engaged("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-plain", "polars-seeded")
+@pytest.mark.route_engaged("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-plain", "polars-seeded", "cypher-fast")
 def test_every_route_serves_most_of_what_it_admits(monkeypatch):
     """A lane that declines most admitted shapes has a predicate that no longer describes it."""
     per_route: Dict[str, List[int]] = {}

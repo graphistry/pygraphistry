@@ -89,6 +89,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **GFQL route harness**: the two fused Polars seeded two-hop aggregate routes (#3035) now run under `routes/test_route_harness.py` with a registered shape table, and a brute-force enumeration test checks seeded two-hop `count(DISTINCT ...)` and grouped counts on random small graphs.
 - **GFQL check scripts on macOS** (#2851): `./bin/check-gfql.sh` without extra pytest arguments and `bin/test-routes-off.sh` no longer stop with `unbound variable` on bash 3.2, the version macOS ships.
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.
 - Workers can consult the full queue in the planner’s `plan.md` and continue authorized work across task boundaries.
