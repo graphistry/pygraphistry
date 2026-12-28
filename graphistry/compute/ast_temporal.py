@@ -1,6 +1,7 @@
 from typing import ClassVar, Mapping, Optional, Union, cast
 from abc import ABC, abstractmethod
 import math
+import re
 from datetime import date, datetime, time
 from datetime import timezone as py_timezone
 from dateutil import parser as date_parser  # type: ignore[import-untyped]
@@ -156,6 +157,23 @@ class TemporalValue(ABC):
         pass
 
 
+# ISO seconds and their fraction, in extended (12:00:00.5) or basic (120000.5) form.
+_ISO_SECOND_FRACTION = re.compile(r"\d{2}:?\d{2}:?\d{2}[.,](\d+)")
+
+
+def _sub_microsecond_nanoseconds(value: str) -> int:
+    """Return the 7th to 9th fractional digits of an ISO datetime, which ``datetime`` drops."""
+    match = _ISO_SECOND_FRACTION.search(value)
+    digits = match.group(1) if match else ""
+    if digits[9:].strip("0"):
+        raise _epoch_validation_error(
+            f"Datetime {value!r} is more precise than a nanosecond",
+            field="value", value=value,
+            suggestion="Pass at most 9 fractional digits; no engine column holds a finer instant",
+        )
+    return int(digits[6:9].ljust(3, "0")) if len(digits) > 6 else 0
+
+
 class DateTimeValue(TemporalValue):
     """Tagged datetime value with timezone support"""
     
@@ -218,9 +236,19 @@ class DateTimeValue(TemporalValue):
         """Parse ISO8601 datetime string with timezone"""
         # Parse the datetime
         dt = date_parser.isoparse(value)
-        
+
         # Handle timezone
         ts = pd.Timestamp(dt)
+        nanoseconds = _sub_microsecond_nanoseconds(value)
+        if nanoseconds:
+            try:
+                ts = ts + pd.Timedelta(nanoseconds=nanoseconds)
+            except (ValueError, OverflowError):
+                raise _epoch_validation_error(
+                    f"Datetime {value!r} is outside the nanosecond datetime range",
+                    field="value", value=value,
+                    suggestion="Drop the digits past the 6th, or use a datetime between 1677 and 2262",
+                )
         tzinfo = _resolve_timezone(timezone) or timezone
         if dt.tzinfo is None:
             # Naive datetime - localize to specified timezone
