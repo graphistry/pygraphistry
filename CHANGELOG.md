@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- `time_ring_layout()` accepts a time zone aware column, such as the result of `pd.to_datetime(..., utc=True)`. It raised `TypeError`, also when it had picked the column itself. Rings and labels use the column's local time.
+- `time_ring_layout()` accepts a time zone aware column, such as the result of `pd.to_datetime(..., utc=True)`. It raised `TypeError`, also when it had picked the column itself. Rings, labels, `time_start` and `time_end` use the column's local time.
 
 ## [0.63.1] - 2026-12-28
 

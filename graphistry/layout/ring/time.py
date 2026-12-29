@@ -1,3 +1,4 @@
+from datetime import tzinfo
 from typing import Callable, Dict, List, Optional, Tuple, Union
 from typing_extensions import Literal  # 3.7
 import numpy as np
@@ -225,6 +226,15 @@ MIN_R_DEFAULT = 100
 MAX_R_DEFAULT = 1000
 
 
+def bound_to_datetime64(bound: Union[str, np.datetime64], time_zone: Optional[tzinfo]) -> np.datetime64:
+    """A bound with a UTC offset becomes local time in time_zone; one without is local time already"""
+    if time_zone is not None and not isinstance(bound, np.datetime64):
+        timestamp = pd.Timestamp(bound)
+        if timestamp.tzinfo is not None:
+            return timestamp.tz_convert(time_zone).tz_localize(None).to_datetime64()
+    return np.datetime64(bound)
+
+
 def time_ring(
     g: Plottable,
     time_col: Optional[str] = None,
@@ -245,7 +255,9 @@ def time_ring(
 
     Uses GPU when cudf nodes are used, otherwise pandas with custom start and end times
 
-    A time zone aware column is laid out and labeled in its own local time
+    A time zone aware column is laid out and labeled in its own local time. A time_start or time_end with a UTC offset is converted to that time zone, one without is read as local time.
+
+    Local times repeat when clocks go back, so nodes an hour apart can get the same radius. For chronological order, convert the column to UTC first: ``df['t'].dt.tz_convert('UTC')``
 
     Nodes with a missing (NaT) time get no position (NaN r, x, y); when time_col has no times and no time_start/time_end is given, no axis is drawn
 
@@ -324,22 +336,9 @@ def time_ring(
 
     """
 
-    if time_start is not None and not isinstance(time_start, np.datetime64):
-        time_start = np.datetime64(time_start)
-    if time_end is not None and not isinstance(time_end, np.datetime64):
-        time_end = np.datetime64(time_end)
-
     if format_label is None and format_labels is not None:
         format_label = format_labels
 
-    if time_start is not None and not isinstance(time_start, np.datetime64):
-        raise ValueError("time_start must be a numpy.datetime64 or ISO-8601 string")
-    if time_end is not None and not isinstance(time_end, np.datetime64):
-        raise ValueError("time_end must be a numpy.datetime64 or ISO-8601 string")
-    if time_start is not None and np.isnat(time_start):
-        raise ValueError("time_start could not be parsed as a valid datetime")
-    if time_end is not None and np.isnat(time_end):
-        raise ValueError("time_end could not be parsed as a valid datetime")
     validate_time_unit(time_unit)
 
     if g._nodes is None:
@@ -364,8 +363,20 @@ def time_ring(
         raise ValueError(f'time_col must be datetime64, received {time_col}::{g._nodes.dtypes}')
 
     times = g._nodes[time_col]
+    time_zone: Optional[tzinfo] = None
     if isinstance(times.dtype, pd.DatetimeTZDtype):
+        time_zone = times.dtype.tz
         times = times.dt.tz_localize(None)
+
+    if time_start is not None:
+        time_start = bound_to_datetime64(time_start, time_zone)
+        if np.isnat(time_start):
+            raise ValueError("time_start could not be parsed as a valid datetime")
+    if time_end is not None:
+        time_end = bound_to_datetime64(time_end, time_zone)
+        if np.isnat(time_end):
+            raise ValueError("time_end could not be parsed as a valid datetime")
+
     s = times.astype('datetime64[ns]')
     sf = s.astype('int64')
     # NaT has no time to place, so those nodes get no position (pandas casts NaT to int64 min)
