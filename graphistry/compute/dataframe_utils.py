@@ -56,12 +56,15 @@ def concat_frames(frames: Sequence[DataFrameT]) -> Optional[DataFrameT]:
     return pd.concat(non_empty, ignore_index=True)
 
 
-def without_categories(series: SeriesT) -> SeriesT:
-    """A pandas categorical as its plain values, since pandas can't compare two with different categories."""
-    if isinstance(series, pd.Series) and isinstance(series.dtype, pd.CategoricalDtype):
-        # A missing value would turn integers into floats, which can't hold ids past 2^53
-        return series.astype(object if series.hasnans else series.cat.categories.dtype)
-    return series
+def comparable_endpoints(edges: DataFrameT, src: str, dst: str) -> DataFrameT:
+    """Edges with endpoints that pandas can compare and merge: two categoricals with different categories become plain values, in a frame of only these columns."""
+    if not isinstance(edges, pd.DataFrame):
+        return edges
+    ends = [edges[src], edges[dst]]
+    if ends[0].dtype == ends[1].dtype or not all(isinstance(end.dtype, pd.CategoricalDtype) for end in ends):
+        return edges
+    # A missing value would turn integers into floats, which can't hold ids past 2^53
+    return pd.DataFrame({end.name: end.astype(object if end.hasnans else end.cat.categories.dtype) for end in ends})
 
 
 def series_values(series: SeriesT) -> DomainT:

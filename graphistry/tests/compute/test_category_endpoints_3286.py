@@ -10,6 +10,7 @@ import pytest
 import graphistry
 from graphistry import e_undirected, n
 from graphistry.Plottable import Plottable
+from graphistry.compute.dataframe_utils import comparable_endpoints
 
 # Node 1 is only a source and node 3 only a destination, so the two columns get different categories.
 EDGES = pd.DataFrame({"s": [1, 1, 2, 2], "d": [2, 3, 3, 2], "w": [5, 6, 7, 8]})
@@ -57,6 +58,29 @@ def test_large_ids_stay_exact_beside_a_missing_endpoint() -> None:
     destination = pd.Categorical.from_codes([1, 0, 0], categories=[big, big + 1])
     g = graphistry.edges(pd.DataFrame({"s": source, "d": destination}), "s", "d")
     assert g.prune_self_edges()._edges.index.tolist() == [0, 2]
+
+
+@pytest.mark.parametrize("first", [1, 2 ** 53], ids=["small", "past 2^53"])
+@pytest.mark.parametrize("same_categories", [True, False])
+def test_a_missing_endpoint_keeps_the_other_ids_exact(same_categories: bool, first: int) -> None:
+    ids = [first, first + 1, first + 2]
+    source = pd.Categorical.from_codes([0, 0, 1, -1], categories=ids if same_categories else ids[:2])
+    destination = pd.Categorical.from_codes([1, 2, 2, 2], categories=ids)
+    g = graphistry.edges(pd.DataFrame({"s": source, "d": destination}), "s", "d")
+    assert len(g.prune_self_edges()._edges) == 4
+
+    def by_id(frame: pd.DataFrame, columns: List[str]) -> Dict[int, List[int]]:
+        return {row[0]: row[1:] for row in frame.dropna(subset=["id"])[["id"] + columns].astype(object).values.tolist()}
+
+    degrees, levels = g.get_degrees()._nodes, g.get_topological_levels(allow_cycles=True)._nodes
+    assert by_id(degrees, ["degree_in", "degree_out"]) == {ids[0]: [0, 2], ids[1]: [1, 1], ids[2]: [3, 0]}
+    assert by_id(levels, ["level"]) == {ids[0]: [0], ids[1]: [1], ids[2]: [2]}
+    assert len(degrees) == len(levels) == 4
+
+
+def test_equal_categories_are_not_converted() -> None:
+    edges = EDGES.astype({"s": pd.CategoricalDtype([1, 2, 3]), "d": pd.CategoricalDtype([3, 2, 1])})
+    assert comparable_endpoints(edges, "s", "d") is edges
 
 
 def test_the_edge_table_keeps_its_dtypes() -> None:
