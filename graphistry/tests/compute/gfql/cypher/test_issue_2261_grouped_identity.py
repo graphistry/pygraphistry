@@ -172,10 +172,6 @@ def test_lone_node_group_key_keeps_node_id(engine, query, id_column):
     def graph_factory(engine_name):
         return _lone_node_graph(engine_name, id_column)
 
-    if engine in {"polars", "polars-gpu"}:
-        with pytest.raises(NotImplementedError):
-            _run(engine, query, graph_factory=graph_factory)
-        return
     columns, rows = _run(engine, query, graph_factory=graph_factory)
     assert columns == ["out", "n"]
     assert sorted((row["out"], row["n"]) for row in rows) == [(1, 1), (2, 1), (3, 1)]
@@ -191,12 +187,14 @@ DATAFRAME_ENGINES = ["pandas", pytest.param("cudf", marks=pytest.mark.skipif(not
     ("WITH a, count(*) AS c ORDER BY a.id DESC LIMIT 1 RETURN a.id AS out, c AS n", [(2, 1)]),
     ("WITH a, count(*) AS c WITH DISTINCT a, c RETURN a.id AS out, c AS n", [(0, 1), (1, 1), (2, 1)]),
 ], ids=["expression-over-aggregate", "where", "order-limit", "distinct"])
-@pytest.mark.parametrize("engine", DATAFRAME_ENGINES)
+@pytest.mark.parametrize("engine", ENGINES)
 def test_node_id_survives_later_clauses(engine, tail, expected, ids):
     nodes, edges = pd.DataFrame({"id": ids, "p": [1, 1, 2]}), pd.DataFrame({"s": ids[:1], "d": ids[1:2]})
     if engine == "cudf":
         cudf = pytest.importorskip("cudf")
         nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    elif engine in {"polars", "polars-gpu"}:
+        nodes, edges = polars.from_pandas(nodes), polars.from_pandas(edges)
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     table = g.gfql("MATCH (a) " + tail, engine=engine, params={"second": ids[1]})._nodes
     table = table.to_pandas() if hasattr(table, "to_pandas") else table
