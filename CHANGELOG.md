@@ -16,6 +16,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL indexes on Polars keep the dataset ID** (#3283): adding a local index to unchanged Polars tables, for example `g.gfql_index_all(engine="polars")`, no longer clears `g._dataset_id`, the URL and the file IDs. They are still cleared when a table is converted or its `NaN` values become null.
 
+- **Optional ML `TYPE_CHECKING` imports in `feature_utils` and `Plottable`** (#574): removed redundant `try/except` fallback reassignments inside `if TYPE_CHECKING:` (which caused `mypy` `[misc]` and `[assignment]` errors when `sklearn`, `sentence_transformers`, `skrub`, `umap`, or `cugraph` are installed), dropped unused `TYPE_CHECKING` imports (`GapEncoder`, `SimilarityEncoder`, `BaseEstimator`, `TransformerMixin`), added `from __future__ import annotations` in `graphistry/feature_utils.py`, and widened `process_nodes_dataframes`'s encoder return slots to `Union[TableVectorizer, FunctionTransformer, Embedding]` and `Union[TableVectorizer, FunctionTransformer]`.
+
 ### Docs
 
 - Document external PR queue ownership, conditional decisions and handoffs in the review skills.
