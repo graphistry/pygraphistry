@@ -12,6 +12,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `spanner_gql()` now preserves node and edge properties named `label`, `identifier`, `source`, or `destination` as `<name>_property` instead of overwriting the graph structure columns, avoids duplicate columns when both `type` and `type_` properties exist, and deduplicates rows containing list or dict properties without raising `TypeError`.
 
+## [0.63.1] - 2026-12-28
+
+### Performance
+
+- On Polars CPU, GFQL can now filter edges directly for two undirected hops from integer node IDs when no edge ID is bound. For example, use `g.gfql([n({"id": IsIn(options=[0])}), e_undirected(hops=2, to_fixed_point=False), n()], engine="polars")`. With nodes `[3, 2, 1, 0]` and edges `[(0, 1), (0, 1), (1, 2), (2, 3)]`, the result contains nodes `[2, 1, 0]` and edge rows `[0, 1, 2]`.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
