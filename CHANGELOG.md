@@ -10,11 +10,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
+
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
 
 ### Changed
 
-- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. Two wrong pandas results are strict expected failures: `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802), and `substring(n.s, -1)` returns text instead of an error (#3331).
+- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
 
 - **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
 
