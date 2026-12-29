@@ -12,9 +12,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL Cypher `left()` and `right()` string functions** (#3341): support `left(s, n)` and `right(s, n)` for literal integer lengths in `[0, 2147483647]` on pandas and Polars (eager and lazy), handling ASCII, Unicode, supplementary codepoints, empty strings, nulls, zero, and overlong lengths. For example, `g.gfql("MATCH (n) RETURN left(n.s, 2) AS prefix, right(n.s, 2) AS suffix", engine="polars")` returns prefixes and suffixes. Negative, oversized, and non-integer literal lengths raise `ValueError`; dynamic lengths, explicit `null` lengths (deferred pending #3340), non-string inputs, and `cuDF` remain unsupported.
 
+### Fixed
+
+- `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
+
 ### Changed
 
+- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. Two wrong pandas results are strict expected failures: `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802), and `substring(n.s, -1)` returns text instead of an error (#3331).
+
 - **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
+
+### Tests
+
+- Check the ordering of object keys in the GFQL index against `np.argsort` on the installed NumPy version, including 2.6 (#3296).
 
 ## [0.63.2] - 2026-12-29
 
