@@ -29,6 +29,12 @@ from .polars_test_utils import node_id_set
     ("2020-01-01T01:00:00.123456001+01:00", 1577836800123456001),
     ("20200101T000000.123456001Z", 1577836800123456001),
     ("2020-01-01T00:00:00.123456001000", 1577836800123456001),
+    ("1677-09-21T00:12:43.145224193", -9223372036854775807),
+    ("1677-09-21T00:12:43.145224999", -9223372036854775001),
+    ("1677-09-21T01:12:43.145224193+01:00", -9223372036854775807),
+    ("1677-09-20T23:12:43.145224193-01:00", -9223372036854775807),
+    ("16770921T001243.145224193Z", -9223372036854775807),
+    ("2262-04-11T23:47:16.854775807", 9223372036854775807),
 ])
 def test_iso_value_keeps_nanosecond_ticks(iso, ticks):
     assert DateTimeValue(iso).as_pandas_value().value == ticks
@@ -38,6 +44,9 @@ def test_iso_value_keeps_nanosecond_ticks(iso, ticks):
     pd.Timestamp(1577836800123456001),
     pd.Timestamp(-1),
     pd.Timestamp(1577836800123456001, tz="UTC").tz_convert("Asia/Kolkata"),
+    pd.Timestamp.min,
+    pd.Timestamp(-9223372036854775001),
+    pd.Timestamp.max,
 ])
 def test_pandas_timestamp_and_wire_round_trip_keep_ticks(ts):
     value = DateTimeValue.from_pandas_timestamp(ts)
@@ -52,6 +61,9 @@ def test_microsecond_value_outside_nanosecond_range_still_parses():
 @pytest.mark.parametrize("iso", [
     "2020-01-01T00:00:00.1234567891",
     "3000-01-01T00:00:00.000000001",
+    "1677-09-21T00:12:43.145224192",
+    "1677-09-21T01:12:43.145224192+01:00",
+    "2262-04-11T23:47:16.854775808",
 ])
 def test_unrepresentable_nanoseconds_are_declined(iso):
     with pytest.raises(GFQLTypeError):
@@ -84,6 +96,8 @@ def _graph(bound: pd.Timestamp, engine: str, indexed: bool):
 BOUNDS = {
     "after epoch": pd.Timestamp("2020-01-01T00:00:00.123456001"),
     "before epoch": pd.Timestamp("1969-12-31T23:59:59.999999999"),
+    "lower limit": pd.Timestamp(-9223372036854775805),
+    "upper limit": pd.Timestamp(9223372036854775806),
 }
 
 

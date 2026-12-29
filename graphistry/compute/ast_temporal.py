@@ -2,7 +2,7 @@ from typing import ClassVar, Mapping, Optional, Union, cast
 from abc import ABC, abstractmethod
 import math
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from datetime import timezone as py_timezone
 from dateutil import parser as date_parser  # type: ignore[import-untyped]
 from datetime import tzinfo as py_tzinfo
@@ -174,6 +174,28 @@ def _sub_microsecond_nanoseconds(value: str) -> int:
     return int(digits[6:9].ljust(3, "0")) if len(digits) > 6 else 0
 
 
+_UNIX_EPOCH = datetime(1970, 1, 1)
+_ONE_MICROSECOND = timedelta(microseconds=1)
+
+
+def _timestamp_with_nanoseconds(dt: datetime, nanoseconds: int, value: str) -> pd.Timestamp:
+    """``dt`` plus the nanoseconds ``datetime`` drops, counted in exact integer ticks.
+
+    ``dt`` alone is cut toward the past, so within a microsecond of ``Timestamp.min``
+    it lies outside the nanosecond range although ``value`` is inside it.
+    """
+    epoch = _UNIX_EPOCH if dt.tzinfo is None else _UNIX_EPOCH.replace(tzinfo=py_timezone.utc)
+    ticks = (dt - epoch) // _ONE_MICROSECOND * 1000 + nanoseconds
+    if not pd.Timestamp.min.value <= ticks <= pd.Timestamp.max.value:
+        raise _epoch_validation_error(
+            f"Datetime {value!r} is outside the nanosecond datetime range",
+            field="value", value=value,
+            suggestion="Drop the digits past the 6th, or use a datetime between 1677 and 2262",
+        )
+    ts = pd.Timestamp(ticks, unit="ns")
+    return ts if dt.tzinfo is None else ts.tz_localize("UTC")
+
+
 class DateTimeValue(TemporalValue):
     """Tagged datetime value with timezone support"""
     
@@ -238,17 +260,8 @@ class DateTimeValue(TemporalValue):
         dt = date_parser.isoparse(value)
 
         # Handle timezone
-        ts = pd.Timestamp(dt)
         nanoseconds = _sub_microsecond_nanoseconds(value)
-        if nanoseconds:
-            try:
-                ts = ts + pd.Timedelta(nanoseconds=nanoseconds)
-            except (ValueError, OverflowError):
-                raise _epoch_validation_error(
-                    f"Datetime {value!r} is outside the nanosecond datetime range",
-                    field="value", value=value,
-                    suggestion="Drop the digits past the 6th, or use a datetime between 1677 and 2262",
-                )
+        ts = _timestamp_with_nanoseconds(dt, nanoseconds, value) if nanoseconds else pd.Timestamp(dt)
         tzinfo = _resolve_timezone(timezone) or timezone
         if dt.tzinfo is None:
             # Naive datetime - localize to specified timezone
