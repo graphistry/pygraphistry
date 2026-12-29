@@ -383,28 +383,16 @@ def test_operand_disclosures_travel_to_the_derived_cell(
     assert 'operand disclosure did not travel' in str(excinfo.value)
 
 
-def test_gplus_pipeline_time_is_an_annotation_only(payload, contract):
-    state = bench.State(payload, datetime.date.today())
-    assert bench.gplus_elapsed_time(state, contract, 'doc', 1) == '13.8×'
-    assert state.problems == []
-    assert state.refs['doc'] == ['pagerank.gplus.gfql_cpu', 'pagerank.gplus.gfql_gpu']
-    assert 'pagerank.gplus.gfql_gpu_vs_gfql_cpu' not in state.cells
-    assert _use('pagerank.gplus.gfql_gpu')
-    with open(os.path.join(SOURCE_DIR, 'gfql', 'benchmark_filter_pagerank.rst'), encoding='utf-8') as page:
-        assert ':bench-diag:`pagerank.gplus.gfql_gpu`\n     - :bench-elapsed:`gplus`' in page.read()
-
-
-@pytest.mark.parametrize('field,value', [
-    ('run', 'other'), ('measurement_profile', 'other'), ('measurement_contract', {}),
-    ('unit', 'ms'), ('status', 'failed'), ('value', 0), ('value', 2.5),
-    ('comparison_allowed', True), ('board_quotable', True), ('disclosures', []),
-])
-def test_gplus_annotation_rejects_other_measurements(payload, contract, field, value):
+@pytest.mark.parametrize('dataset', ['twitter', 'gplus'])
+def test_pagerank_ratios_use_matched_timings(payload, contract, dataset):
+    prefix = f'pagerank.{dataset}.gfql_'
+    cells = payload['cells']
+    ratio = cells[prefix + 'gpu_vs_gfql_cpu']
+    assert ratio['operands'] == [prefix + 'gpu', prefix + 'cpu']
     changed = json.loads(json.dumps(payload))
-    changed['cells']['pagerank.gplus.gfql_gpu'][field] = value
-    state = bench.State(changed, datetime.date.today())
-    with pytest.raises(bench.BenchDataError):
-        bench.gplus_elapsed_time(state, contract, 'doc', 1)
+    changed['cells'][prefix + 'cpu']['run'] = 'filter-pagerank-059-20260904'
+    with pytest.raises(bench.BenchDataError, match='PageRank timings must share'):
+        bench.reverify(changed, contract)
 
 
 def test_cross_profile_ratios_stay_unpublished(payload: bench.JSONObject) -> None:
@@ -796,3 +784,45 @@ def test_graphframes_charts_link_to_their_own_file():
         with open(os.path.join(folder, path), encoding='utf-8') as handle:
             width = re.search(r'<svg[^>]*\swidth="(\d+)"', handle.read()).group(1)
         assert re.search(r'^\s+:width: %spx$' % width, options, re.M), path
+
+
+def test_pagerank_times_render_without_hover_annotations(monkeypatch, payload):
+    pytest.importorskip('sphinx')
+    extension = importlib.import_module('gfql_bench')
+    state = bench.State(payload, datetime.date.today())
+    monkeypatch.setattr(extension, '_state', lambda: state)
+    env = types.SimpleNamespace(docname='gfql/benchmark_filter_pagerank')
+    settings = types.SimpleNamespace(env=env)
+    inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=settings))
+    for role, key, expected in (
+        (extension._bench_role(False), 'pagerank.gplus.gfql_gpu', '2.72 s'),
+        (extension._bench_role(False), 'pagerank.gplus.gfql_gpu_vs_gfql_cpu', '12.7x'),
+    ):
+        nodes, messages = role('bench', key, key, 1, inliner)
+        assert messages == [] and len(nodes) == 1
+        assert isinstance(nodes[0], extension.nodes.literal)
+        assert nodes[0].astext() == expected
+    assert not state.problems
+
+
+def test_pagerank_medians_and_selected_ids(payload):
+    import statistics
+
+    run = 'filter-pagerank-0631-20261229'
+    with open(os.path.join(SOURCE_DIR, '_data', run + '.json'), encoding='utf-8') as f:
+        receipts = json.load(f)
+    for dataset in ('twitter', 'gplus'):
+        prefix = f'pagerank.{dataset}.gfql_'
+        cpu, gpu = (receipts[prefix + device] for device in ('cpu', 'gpu'))
+        speedup = statistics.median(cpu['samples']) / statistics.median(gpu['samples'])
+        assert payload['cells'][prefix + 'gpu_vs_gfql_cpu']['value'] == round(speedup, 1)
+        assert cpu['selected_sha256'] == gpu['selected_sha256']
+        assert cpu['counts'] == gpu['counts']
+        for device in ('cpu', 'gpu'):
+            key = prefix + device
+            cell = payload['cells'][key]
+            assert cell['run'] == run
+            samples = receipts[key]['samples']
+            assert len(samples) == 5 and min(samples) > 0
+            assert cell['decimals'] == 2
+            assert cell['value'] == round(statistics.median(samples), 2)
