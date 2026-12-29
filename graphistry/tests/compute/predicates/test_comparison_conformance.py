@@ -3,6 +3,7 @@ from __future__ import annotations
 import operator
 from typing import Any, Callable, Dict, Iterable, List, Set, Tuple
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -180,3 +181,31 @@ def test_comparison_temporal_datetime_conformance(
 
     actual = _mask_to_bool_list(pred_factory(rhs)(s))
     assert actual == expected
+
+@pytest.mark.parametrize(
+    "values,expected",
+    [
+        ([], False),
+        ([None, pd.NA, np.nan], False),
+        ([True, False, None], True),
+        ([True, np.bool_(False)], False),
+        ([np.bool_(True), np.bool_(False)], False),
+        ([1, True, None], False),
+        ([True, "false", None], False),
+        ([False, 0.0], False),
+    ],
+)
+def test_object_boolean_detection_preserves_python_bool_semantics(values, expected) -> None:
+    series = pd.Series(values, dtype="object")
+    original = series.copy(deep=True)
+    assert gt(0)._series_is_boolean(series) is expected
+    pd.testing.assert_series_equal(series, original)
+
+
+def test_object_boolean_detection_does_not_materialize_mapped_series(monkeypatch) -> None:
+    def fail_map(*args, **kwargs):
+        raise AssertionError("Boolean detection should short-circuit without Series.map")
+
+    monkeypatch.setattr(pd.Series, "map", fail_map)
+    assert not gt(0)._series_is_boolean(pd.Series([0, True, None], dtype="object"))
+    assert gt(0)._series_is_boolean(pd.Series([True, False, None], dtype="object"))

@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- Short-circuit pandas object-column Boolean detection for ordered GFQL comparisons without allocating a mapped Series (#3203, part c).
+
 ## [0.63.1] - 2026-12-28
 
 ### Performance
