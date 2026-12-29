@@ -2152,6 +2152,9 @@ class _SyntheticRowGraph:
         self._gfql_index_registry = None
         self._gfql_shortest_path_backend: ShortestPathBackend = "auto"
         self._dataset_id = None
+        self._url = None
+        self._nodes_file_id = None
+        self._edges_file_id = None
 
     def bind(self) -> "_SyntheticRowGraph":
         return _SyntheticRowGraph(self._nodes.copy())
