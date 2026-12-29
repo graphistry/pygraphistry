@@ -1,3 +1,4 @@
+from __future__ import annotations
 import copy
 import numpy as np
 import os
@@ -62,41 +63,16 @@ def _featurize_otel_attrs(*args: Any, **kwargs: Any) -> Dict[str, Any]:
 
 if TYPE_CHECKING:
     MIXIN_BASE = ComputeMixin
-    try:
-        from sklearn.pipeline import Pipeline
-    except ImportError:
-        Pipeline = Any
-    try:
-        from sentence_transformers import SentenceTransformer
-    except ImportError:
-        SentenceTransformer = Any
-    try:
-        from skrub import (
-            TableVectorizer,
-            GapEncoder,
-            SimilarityEncoder,
-        )
-    except:
-        TableVectorizer = Any
-        GapEncoder = Any
-        SimilarityEncoder = Any
-    try:
-        from sklearn.preprocessing import FunctionTransformer
-        from sklearn.base import BaseEstimator, TransformerMixin
-    except ImportError:
-        FunctionTransformer = Any
-        BaseEstimator = object
-        TransformerMixin = object
+    from sklearn.pipeline import Pipeline
+    from sentence_transformers import SentenceTransformer
+    from skrub import TableVectorizer
+    from sklearn.preprocessing import FunctionTransformer
 else:
     MIXIN_BASE = object
     Pipeline = Any
     SentenceTransformer = Any
     TableVectorizer = Any
-    GapEncoder = Any
-    SimilarityEncoder = Any
     FunctionTransformer = Any
-    BaseEstimator = Any
-    TransformerMixin = Any
 
 
 def is_cudf_df(df: Any) -> bool:
@@ -1086,8 +1062,8 @@ def process_nodes_dataframes(
     Any,
     pd.DataFrame,
     Any,
-    TableVectorizer,
-    TableVectorizer,
+    Union[TableVectorizer, FunctionTransformer, Embedding],
+    Union[TableVectorizer, FunctionTransformer],
     Optional[Pipeline],
     Optional[Pipeline],
     Any,
