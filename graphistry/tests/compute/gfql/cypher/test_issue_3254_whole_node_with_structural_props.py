@@ -37,9 +37,12 @@ def _graph(nodes: pd.DataFrame, engine: str, node: str = "node_id", index: bool 
 
 def _rows(g: typing.Any, query: str, engine: str) -> typing.List[typing.Tuple[typing.Any, ...]]:
     out = g.gfql(query, engine=engine)._nodes
-    if engine == "cudf":
-        out = out.to_pandas()
-    return [tuple(None if pd.api.types.is_scalar(v) and pd.isna(v) else v for v in row) for row in out.itertuples(index=False)]
+    if engine == "cudf" and not isinstance(out, pd.DataFrame):
+        # not to_pandas(): it reads a nullable int64 column as float64 and hides or adds rounding
+        rows = [tuple(row.values()) for row in out.to_arrow().to_pylist()]
+    else:
+        rows = list(out.itertuples(index=False))
+    return [tuple(None if pd.api.types.is_scalar(v) and pd.isna(v) else v for v in row) for row in rows]
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -117,3 +120,53 @@ def test_entity_rendering_is_unchanged(engine: str) -> None:
     assert _rows(g, "MATCH (n) " + GROUP + "RETURN n, c ORDER BY n.name", engine) == [
         ("(:t1 {name: 'A'})", 1), ("(:t2 {name: 'B'})", 1),
     ]
+
+
+MIXED = "RETURN n.name AS nm, n.id AS id, n['type'] AS t, n.labels AS labels ORDER BY nm"
+
+
+def _three(keys: typing.List[typing.Any], ids: typing.Sequence[typing.Any] = ("001", "002", "003")) -> pd.DataFrame:
+    return pd.DataFrame({
+        "key": keys, "name": ["A", "B", "C"], "id": list(ids), "type": ["t1", "t2", "t3"], "labels": ["p", "q", "r"],
+    })
+
+
+# string keys only without an index: gfql_index_all cannot index string ids on cuDF
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("keys,index", [(["x", "x", "z"], False), ([1, 1, 3], False), ([1, 1, 3], True)])
+def test_a_repeated_key_leaves_unique_keys_readable(engine: str, keys: typing.List[typing.Any], index: bool) -> None:
+    g = _graph(_three(keys), engine, node="key", index=index)
+    assert _rows(g, "MATCH (n) " + GROUP + MIXED, engine) == [
+        ("A", None, None, None), ("B", None, None, None), ("C", "003", "t3", "r"),
+    ]
+    out = _rows(g, "MATCH (n) " + GROUP + "RETURN n.type AS t, count(*) AS k", engine)
+    assert set(out) == {(None, 2), ("t3", 1)} and len(out) == 2
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("keys,index", [(["x", "y", "z"], False), ([1, 2, 3], False), ([1, 2, 3], True)])
+def test_all_unique_keys_control(engine: str, keys: typing.List[typing.Any], index: bool) -> None:
+    g = _graph(_three(keys), engine, node="key", index=index)
+    assert _rows(g, "MATCH (n) " + GROUP + MIXED, engine) == [
+        ("A", "001", "t1", "p"), ("B", "002", "t2", "q"), ("C", "003", "t3", "r"),
+    ]
+    out = _rows(g, "MATCH (n) " + GROUP + "RETURN n.type AS t, count(*) AS k ORDER BY t", engine)
+    assert out == [("t1", 1), ("t2", 1), ("t3", 1)]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_repeated_key_does_not_round_large_integers(engine: str) -> None:
+    """The unresolved rows are null, which would turn an int64 column into float64."""
+    g = _graph(_three([1, 1, 3], ids=[BIG - 4, BIG - 2, BIG]), engine, node="key")
+    query = "RETURN n.name AS nm, n.id AS id ORDER BY nm"
+    assert _rows(g, "MATCH (n) " + GROUP + query, engine) == [("A", None), ("B", None), ("C", BIG)]
+    assert _rows(g, "MATCH (n) " + GROUP + f"WITH n WHERE n.id = {BIG} RETURN n.name AS nm", engine) == [("C",)]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("dtype,big", [("Int64", BIG), ("Int64", -BIG), ("UInt64", 2**63 + 1)])
+def test_large_integers_with_nulls_stay_exact_beside_a_text_property(engine: str, dtype: str, big: int) -> None:
+    """On cuDF, ``n.name`` is read from entity text on the host and takes the whole projection with it."""
+    nodes = pd.DataFrame({"key": [1, 2, 3], "name": ["A", "B", "C"], "w": pd.array([None, None, big], dtype=dtype)})
+    query = "MATCH (n) WITH n, max(n.w) AS m RETURN n.name AS nm, m ORDER BY nm"
+    assert _rows(_graph(nodes, engine, node="key"), query, engine) == [("A", None), ("B", None), ("C", big)]
