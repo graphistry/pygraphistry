@@ -154,6 +154,21 @@ def test_endpoint_membership_domain_accepts_abstract_cudf_engine(dtype, value):
         assert abstract_values == [None, value]
 
 
+@pytest.mark.parametrize("dtype,base", [("Int64", 2**53), ("UInt64", 2**63)])
+def test_pandas_hop_rejects_dangling_nullable_integer_endpoint(dtype, base):
+    # A null node ID must not let lossy coercion admit base + 2 (#3343).
+    def ids(values):
+        return pd.array(values, dtype=dtype)
+
+    nodes = pd.DataFrame({"id": ids([base, base + 1, None])})
+    edges = pd.DataFrame({"s": ids([base, base]), "d": ids([base + 1, base + 2])})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seed = pd.DataFrame({"id": ids([base])})
+    out = graph.hop(nodes=seed, hops=1, direction="forward", engine="pandas")
+    assert list(zip(out._edges["s"].tolist(), out._edges["d"].tolist())) == [(base, base + 1)]
+    assert sorted(out._nodes["id"].dropna().tolist()) == [base, base + 1]
+
+
 def test_endpoint_isin_rhs_domains_are_sanitized_or_explicitly_safe():
     """Keep direct GFQL ``isin`` calls from bypassing endpoint null handling."""
     root = Path(__file__).resolve().parents[4]
