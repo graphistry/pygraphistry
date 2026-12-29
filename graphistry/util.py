@@ -40,8 +40,7 @@ def setup_logger(name='', verbose=VERBOSE, fullpath=TRACE):
             logger.setLevel(logging.ERROR)
         env_level_used = None
     else:
-        # Precedence: GRAPHISTRY_LOG_LEVEL > LOG_LEVEL
-        # Treat empty strings as unset (not set)
+        # GRAPHISTRY_LOG_LEVEL takes precedence over LOG_LEVEL; empty strings are treated as unset
         env_level = os.environ.get('GRAPHISTRY_LOG_LEVEL', None)
         if not env_level:
             env_level = os.environ.get('LOG_LEVEL', None)
@@ -49,9 +48,7 @@ def setup_logger(name='', verbose=VERBOSE, fullpath=TRACE):
             env_level = None
         env_level_used = env_level
         if env_level is not None:
-            # logging.Logger.setLevel() only accepts uppercase level names (INFO, DEBUG, ...)
-            # or ints; normalize the env value so a common lowercase log level does not
-            # raise "ValueError: Unknown level: 'info'" at import time.
+            # setLevel() requires an uppercase level name or int; uppercase a common lowercase value
             level = env_level.upper()
             if level == 'TRACE':
                 logger.setLevel(logging.DEBUG)
