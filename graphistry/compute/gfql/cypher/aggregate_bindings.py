@@ -84,9 +84,7 @@ def requires_aggregate_bindings(
         relationship_count=relationship_count,
     ):
         return True
-    # A multi-hop pattern can reach a node by reusing one relationship for two hops,
-    # which the per-alias node table does not exclude; only per-path binding rows
-    # enforce relationship uniqueness, so count(DISTINCT ...) must run on them too.
+    # count(DISTINCT) over multi-hop patterns must run on per-path binding rows.
     if relationship_count >= 2 and any(
         spec.func == "count" and spec.distinct for spec in aggregate_specs
     ):
