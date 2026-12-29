@@ -116,3 +116,35 @@ def test_feature_utils_imports_without_optional_ml_packages(monkeypatch) -> None
     assert module.FunctionTransformer is Any
     assert isinstance(module.process_nodes_dataframes.__annotations__["return"], str)
     assert callable(module.process_nodes_dataframes)
+
+
+def test_resolve_y_and_resolve_X_accept_pandas_and_cudf_frames(monkeypatch) -> None:
+    pytest.importorskip("numpy")
+    pd = pytest.importorskip("pandas")
+    from graphistry import feature_utils
+
+    df = pd.DataFrame({"a": [1, 2]})
+    assert feature_utils.resolve_y(None, df) is df
+    assert feature_utils.resolve_X(None, df) is df
+
+    fake_cudf = object()
+    monkeypatch.setattr(feature_utils, "is_cudf_df", lambda obj: obj is fake_cudf)
+    assert feature_utils.resolve_y(None, fake_cudf) is fake_cudf  # type: ignore[arg-type]
+    assert feature_utils.resolve_X(None, fake_cudf) is fake_cudf  # type: ignore[arg-type]
+
+
+def test_group_columns_by_dtypes_and_embedding_transform() -> None:
+    pytest.importorskip("numpy")
+    pd = pytest.importorskip("pandas")
+    from graphistry import feature_utils
+
+    df = pd.DataFrame({"a": [1, 2], "b": [0.5, 1.5]})
+    groups = feature_utils.group_columns_by_dtypes(df, verbose=False)
+    assert all(isinstance(cols, list) for cols in groups.values())
+    assert sorted(col for cols in groups.values() for col in cols) == ["a", "b"]
+
+    emb = feature_utils.Embedding(df)
+    transformed = emb.fit_transform(2)
+    assert isinstance(transformed, pd.DataFrame)
+    assert list(transformed.columns) == ["emb_0", "emb_1"]
+    assert len(transformed) == 2

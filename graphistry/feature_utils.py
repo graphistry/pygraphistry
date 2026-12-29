@@ -120,8 +120,10 @@ YSymbolic = Optional[Union[List[str], str, pd.DataFrame]]
 
 def resolve_y(df: Optional[pd.DataFrame], y: YSymbolic) -> pd.DataFrame:
 
-    if isinstance(y, pd.DataFrame) or is_cudf_df(y):
+    if isinstance(y, pd.DataFrame):
         return y
+    if is_cudf_df(y):
+        return y  # type: ignore[return-value, unused-ignore]
 
     if df is None:
         raise ValueError("Missing data for featurization")
@@ -141,8 +143,10 @@ XSymbolic = Optional[Union[List[str], str, pd.DataFrame]]
 
 def resolve_X(df: Optional[pd.DataFrame], X: XSymbolic) -> pd.DataFrame:
 
-    if isinstance(X, pd.DataFrame) or is_cudf_df(X):
+    if isinstance(X, pd.DataFrame):
         return X
+    if is_cudf_df(X):
+        return X  # type: ignore[return-value, unused-ignore]
 
     if df is None:
         raise ValueError("Missing data for featurization")
@@ -313,8 +317,8 @@ def get_dataframe_by_column_dtype(df, include=None, exclude=None):
 def group_columns_by_dtypes(df: pd.DataFrame, verbose: bool = True) -> Dict:
     # very useful on large DataFrames, super useful
     # if we use a feature_column type transformer too
-    gtypes = df.columns.to_series().groupby(df.dtypes).groups
-    gtypes = {k.name: list(v) for k, v in gtypes.items()}
+    groups = df.columns.to_series().groupby(df.dtypes).groups
+    gtypes = {k.name: list(v) for k, v in groups.items()}
     if verbose:
         for k, v in gtypes.items():
             logger.debug(f"{k} has {len(v)} members")
@@ -487,9 +491,7 @@ class Embedding:
     def transform(self, ids) -> pd.DataFrame:
         mask = self.index.isin(ids)
         index = self.index[mask]
-        res = self.vectors[mask]
-        res = pd.DataFrame(res, index=index, columns=self.columns)
-        return res
+        return pd.DataFrame(self.vectors[mask], index=index, columns=self.columns)
 
     def fit_transform(self, n_dim: int):
         self.fit(n_dim)
