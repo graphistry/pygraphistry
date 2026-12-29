@@ -4,14 +4,29 @@ from typing import Any, Tuple
 
 from graphistry.compute.gfql.cache_registry import register_process_singleton
 from graphistry.compute.typing import DataFrameT
+from graphistry.utils.lazy_import import lazy_cudf_import
 
 
 @lru_cache(maxsize=1)
 def cudf_version() -> Tuple[int, int]:
     """Return the installed cuDF major/minor version, parsed once on first GPU use."""
-    import cudf
-
+    found, error, cudf = lazy_cudf_import()
+    if not found:
+        raise NotImplementedError("GFQL requires native cuDF for this operation.") from error
     parts = cudf.__version__.split(".")
+    return int(parts[0]), int(parts[1])
+
+
+@lru_cache(maxsize=1)
+def cudf_polars_version() -> Tuple[int, int]:
+    """Return the Polars GPU executor's release independently of native cuDF."""
+    try:
+        import cudf_polars
+    except Exception as error:
+        raise NotImplementedError(
+            "GFQL engine='polars-gpu' requires cudf_polars. Install it or use engine='polars'."
+        ) from error
+    parts = cudf_polars.__version__.split(".")
     return int(parts[0]), int(parts[1])
 
 
@@ -103,6 +118,10 @@ def uses_legacy_cudf_single_match_mask_selection() -> bool:
     return cudf_version() < (25, 10)
 
 
+register_process_singleton(
+    cudf_polars_version,
+    "The cuDF-Polars executor version is fixed for this Python process.",
+)
 register_process_singleton(
     cudf_version,
     "Installed cuDF version is fixed for this Python process and does not need clearing.",

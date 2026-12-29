@@ -442,6 +442,7 @@ html_theme_options = {
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ['static']  # '_static'
 # html_css_files = ['graphistry.css']
+html_css_files = ['gfql_bench.css']
 
 html_show_sphinx = False
 

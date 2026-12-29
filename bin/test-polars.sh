@@ -73,7 +73,10 @@ POLARS_TEST_FILES=(
     # polars single-alias lowering memo can only execute where polars is installed
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
+    graphistry/tests/compute/gfql/test_engine_polars_khop_ball.py
+    graphistry/tests/compute/gfql/routes/test_route_switch_khop.py
     graphistry/tests/compute/gfql/test_polars_gpu_off_engine_calls.py
+    graphistry/tests/compute/gfql/test_polars_gpu_without_cudf.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
     graphistry/tests/compute/gfql/test_policy_polars_hooks.py
     graphistry/tests/compute/gfql/test_gpu_policy_hooks.py
@@ -113,6 +116,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_conformance_matrix.py
     graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
     graphistry/tests/compute/gfql/test_relationship_parallel_edges_2720.py
+    graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows.py
+    graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows_bounds.py
+    graphistry/tests/compute/gfql/cypher/test_keyword_named_parameters.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
@@ -391,6 +397,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
+    graphistry/tests/compute/gfql/test_string_predicate_na.py
     graphistry/tests/compute/gfql/test_call_filter_predicates_json.py
     graphistry/tests/compute/gfql/cypher/test_whole_node_group_keeps_columns.py
     graphistry/tests/compute/gfql/cypher/test_optional_match_whole_node_columns_3064.py
