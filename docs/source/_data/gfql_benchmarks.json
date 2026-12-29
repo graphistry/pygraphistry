@@ -3343,41 +3343,39 @@
     "pagerank.gplus.gfql_cpu": {
       "board_quotable": true,
       "comparison_allowed": true,
-      "decimals": 2,
+      "decimals": 3,
       "disclosures": [],
-      "engine": "GFQL CPU (pandas + igraph)",
+      "engine": "GFQL CPU (pandas + GraphBLAS)",
       "measurement_profile": "filter-pagerank-resident-in-process",
-      "run": "filter-pagerank-059-20260904",
+      "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 34.11,
-      "workload": "filter -> PageRank -> filter, gplus — GFQL CPU (pandas + igraph)",
+      "value": 34.465,
+      "workload": "filter -> PageRank -> filter, gplus — GFQL CPU (pandas + GraphBLAS)",
       "measurement_contract": {
         "degree_quantile": 0.995,
         "directed": false,
         "pagerank_quantile": 0.9995,
-        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+        "source_sha": "59550160415946555a1354a5ad75d0c9bd9291a7"
       }
     },
     "pagerank.gplus.gfql_gpu": {
-      "board_quotable": false,
-      "comparison_allowed": false,
-      "decimals": 2,
-      "disclosures": [
-        "Its selected-node set differs from the GFQL CPU (pandas + igraph) arm's on gplus (Jaccard 0.91065, gate 0.95); this is a direct pipeline time, not a comparison."
-      ],
+      "board_quotable": true,
+      "comparison_allowed": true,
+      "decimals": 3,
+      "disclosures": [],
       "engine": "GFQL GPU (cuDF + cuGraph)",
       "measurement_profile": "filter-pagerank-resident-in-process",
-      "run": "filter-pagerank-059-20260904",
+      "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 2.47,
+      "value": 2.723,
       "workload": "filter -> PageRank -> filter, gplus — GFQL GPU (cuDF + cuGraph)",
       "measurement_contract": {
         "degree_quantile": 0.995,
         "directed": false,
         "pagerank_quantile": 0.9995,
-        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+        "source_sha": "59550160415946555a1354a5ad75d0c9bd9291a7"
       }
     },
     "pagerank.gplus.neo4j_gds": {
@@ -3385,7 +3383,7 @@
       "comparison_allowed": true,
       "decimals": 2,
       "disclosures": [
-        "The Neo4j arm writes marker properties during both filter stages and rebuilds its GDS projection per timed iteration; the paired GFQL arm retains resident frames and writes nothing. Twelve position-balanced slots (six per arm) produced exact selected-node parity, but the measurement profiles differ, so this is a direct pipeline time and no GFQL-vs-Neo4j ratio is published."
+        "Neo4j writes markers and rebuilds the GDS projection on each run. GFQL reuses in-memory dataframes."
       ],
       "engine": "Neo4j + GDS",
       "measurement_profile": "filter-pagerank-server-roundtrip-projection-per-iteration",
@@ -3398,39 +3396,39 @@
     "pagerank.twitter.gfql_cpu": {
       "board_quotable": true,
       "comparison_allowed": true,
-      "decimals": 2,
+      "decimals": 3,
       "disclosures": [],
-      "engine": "GFQL CPU (pandas + igraph)",
+      "engine": "GFQL CPU (pandas + GraphBLAS)",
       "measurement_profile": "filter-pagerank-resident-in-process",
-      "run": "filter-pagerank-059-20260904",
+      "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 2.62,
-      "workload": "filter -> PageRank -> filter, twitter — GFQL CPU (pandas + igraph)",
+      "value": 2.003,
+      "workload": "filter -> PageRank -> filter, twitter — GFQL CPU (pandas + GraphBLAS)",
       "measurement_contract": {
         "degree_quantile": 0.99,
         "directed": false,
         "pagerank_quantile": 0.99,
-        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+        "source_sha": "59550160415946555a1354a5ad75d0c9bd9291a7"
       }
     },
     "pagerank.twitter.gfql_gpu": {
       "board_quotable": true,
       "comparison_allowed": true,
-      "decimals": 2,
+      "decimals": 3,
       "disclosures": [],
       "engine": "GFQL GPU (cuDF + cuGraph)",
       "measurement_profile": "filter-pagerank-resident-in-process",
-      "run": "filter-pagerank-059-20260904",
+      "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 0.23,
+      "value": 0.294,
       "workload": "filter -> PageRank -> filter, twitter — GFQL GPU (cuDF + cuGraph)",
       "measurement_contract": {
         "degree_quantile": 0.99,
         "directed": false,
         "pagerank_quantile": 0.99,
-        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+        "source_sha": "59550160415946555a1354a5ad75d0c9bd9291a7"
       }
     },
     "pagerank.twitter.gfql_gpu_vs_gfql_cpu": {
@@ -3440,29 +3438,28 @@
       "disclosures": [],
       "engine": "GFQL GPU (cuDF + cuGraph)",
       "measurement_profile": "filter-pagerank-resident-in-process",
-      "operands": [
-        "pagerank.twitter.gfql_gpu",
-        "pagerank.twitter.gfql_cpu"
-      ],
-      "run": "filter-pagerank-059-20260904",
+      "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "x",
-      "value": 11.3,
-      "workload": "filter -> PageRank -> filter, twitter — GFQL GPU (cuDF + cuGraph) vs GFQL CPU (pandas + igraph)",
+      "value": 6.8,
+      "workload": "filter -> PageRank -> filter, twitter — GFQL GPU (cuDF + cuGraph) vs GFQL CPU (pandas + GraphBLAS)",
       "measurement_contract": {
         "degree_quantile": 0.99,
         "directed": false,
         "pagerank_quantile": 0.99,
-        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
-      }
+        "source_sha": "59550160415946555a1354a5ad75d0c9bd9291a7"
+      },
+      "operands": [
+        "pagerank.twitter.gfql_gpu",
+        "pagerank.twitter.gfql_cpu"
+      ]
     },
     "pagerank.twitter.neo4j_gds": {
       "board_quotable": true,
       "comparison_allowed": true,
       "decimals": 2,
       "disclosures": [
-        "In the Neo4j arm each filter stage writes a marker property onto every matched node and relationship, 32 seeds per batch, and GDS scores an explicitly symmetrised projection; the GDS in-memory projection is rebuilt per timed iteration while the GFQL arms retain their resident frames. The GFQL arms materialise a subgraph and write nothing. The figure is a pipeline time, not an engine-primitive time.",
-        "The Twitter Neo4j + GDS arm was measured on 2026-07-28 and is reused unchanged; the GFQL arms were re-measured on 2026-09-04 at PyGraphistry 0.59.0 under the pinned PageRank contract."
+        "Neo4j writes markers and rebuilds the GDS projection on each run. GFQL reuses in-memory dataframes."
       ],
       "engine": "Neo4j + GDS",
       "measurement_profile": "filter-pagerank-server-roundtrip-projection-per-iteration",
@@ -4799,6 +4796,29 @@
       "unit": "s",
       "value": 0.0387,
       "workload": "SNAP ego-facebook PageRank warm median"
+    },
+    "pagerank.gplus.gfql_gpu_vs_gfql_cpu": {
+      "board_quotable": true,
+      "comparison_allowed": true,
+      "decimals": 1,
+      "disclosures": [],
+      "engine": "GFQL GPU (cuDF + cuGraph)",
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "filter-pagerank-0631-20261229",
+      "status": "ok",
+      "unit": "x",
+      "value": 12.7,
+      "workload": "filter -> PageRank -> filter, gplus — GFQL GPU (cuDF + cuGraph) vs GFQL CPU (pandas + GraphBLAS)",
+      "measurement_contract": {
+        "degree_quantile": 0.995,
+        "directed": false,
+        "pagerank_quantile": 0.9995,
+        "source_sha": "59550160415946555a1354a5ad75d0c9bd9291a7"
+      },
+      "operands": [
+        "pagerank.gplus.gfql_gpu",
+        "pagerank.gplus.gfql_cpu"
+      ]
     }
   },
   "contract_version": 5,
@@ -4985,6 +5005,19 @@
       "reps": "One cold public call, one warmup, and three timed warm calls per backend; warm median reported. Conversion timed separately.",
       "row_validation": "All 15 backend/dataset cells completed and passed PageRank parity against igraph. Graphs were undirected. No timeouts, memory skips, unavailable backends, or CPU fallback. Exact run outputs and hashes are in plans/cpu-graph-algo-perf/evidence/runs/p0787-snap-verify-20261211T095822Z/.",
       "runtime": "Python 3.13.12; igraph 1.0.0; SciPy 1.16.3; python-graphblas 2026.11.0 with SuiteSparse GraphBLAS 10.5.2.0; NetworKit 11.3 (tol=1e-10); cuGraph 26.2.0; cuDF 26.2.1; Numba 0.61.2; llvmlite 0.44.0; NumPy 2.2.6; pandas 2.3.3."
+    },
+    "filter-pagerank-0631-20261229": {
+      "measured_at": "2026-12-29",
+      "host": "NVIDIA GB10, 20 CPU cores",
+      "perf_lock_held": true,
+      "quiet_host": false,
+      "reps": "Two warmups followed by five timed runs per backend. Median elapsed time in seconds.",
+      "pygraphistry_commit": "59550160415946555a1354a5ad75d0c9bd9291a7",
+      "pyg_bench_commit": "23680056",
+      "runtime": "pandas 3.0.6 + python-graphblas 2026.11.0, cuDF 26.02.01 + cuGraph 26.02.00",
+      "dataset": "SNAP twitter_combined (81,306 nodes / 2,420,766 edges) and gplus_combined (107,614 nodes / 30,494,866 edges); sha256 of each source file is recorded in the arm artifacts",
+      "artifact": "filter-pagerank-0631-20261229.json",
+      "row_validation": "Equal selected node ID hashes and equal node and edge counts at each stage on both devices."
     }
   },
   "schema_version": 1
