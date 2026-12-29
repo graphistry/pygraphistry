@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **GFQL Cypher `left()` and `right()` string functions** (#3341): support `left(s, n)` and `right(s, n)` for literal integer lengths in `[0, 2147483647]` on pandas and Polars (eager and lazy), handling ASCII, Unicode, supplementary codepoints, empty strings, nulls, zero, and overlong lengths. For example, `g.gfql("MATCH (n) RETURN left(n.s, 2) AS prefix, right(n.s, 2) AS suffix", engine="polars")` returns prefixes and suffixes. Negative, oversized, and non-integer literal lengths raise `ValueError`; dynamic lengths, explicit `null` lengths (deferred pending #3340), non-string inputs, and `cuDF` remain unsupported.
+
 ### Changed
 
 - **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.

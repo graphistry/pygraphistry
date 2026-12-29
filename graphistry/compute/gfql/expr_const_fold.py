@@ -293,6 +293,8 @@ DENIED_RESULT_TYPE: Mapping[str, str] = {
 DENIED_BY_POLICY: Mapping[str, str] = {
     "abs": "abs(-3)",
     "sign": "sign(-3)",
+    "left": "left('abc', 2)",
+    "right": "right('abc', 2)",
     # coalesce(1, 2) folds correctly to 1; the null case is already covered by the
     # driver's `result is None` decline and by NULL POLICY, so nothing here is unsafe.
     "coalesce": "coalesce(1, 2)",

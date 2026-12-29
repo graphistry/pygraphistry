@@ -50,6 +50,8 @@ GFQL_SCALAR_FUNCTIONS: Final[frozenset[str]] = frozenset(
         "lower",
         "upper",
         "substring",
+        "left",
+        "right",
         "tointeger",
         "tofloat",
         "toboolean",
