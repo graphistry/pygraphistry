@@ -86,6 +86,8 @@ def _bench_role(diagnostic: bool):
             return [nodes.strong(rawtext, '[MISSING BENCHMARK NUMBER: {}]'.format(key))], []
         text = format_cell(cell)
         result: List[nodes.Node] = [nodes.literal(rawtext, text)]
+        if diagnostic and key != "pagerank.gplus.gfql_gpu":
+            result = [nodes.abbreviation(rawtext, text, explanation='Diagnostic timing. See Benchmark details.')]
         if key in state.stale_keys:
             _log_stale(state, str(cell['run']))
         return result, []
@@ -325,7 +327,7 @@ def _disclosures(state: State, docname: str) -> List[str]:
             continue
         for item in raw:
             if (key == "pagerank.gplus.gfql_gpu" and isinstance(item, str)
-                    and "Jaccard 0.91065" in item):
+                    and item.startswith("Its selected-node set differs from the GFQL CPU")):
                 item = "On GPlus, the CPU and GPU pipelines select different sets of nodes."
             if isinstance(item, str) and item and item not in seen:
                 seen.append(item)

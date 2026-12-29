@@ -89,7 +89,7 @@ Neo4j + GDS analog
 The Neo4j version writes marker properties at each stage and projects a
 separate in-memory graph for GDS:
 
-.. code-block:: cypher
+.. code-block:: text
 
    // 1. Mark seed nodes by degree
    MATCH (n:Node)
