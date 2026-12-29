@@ -46,6 +46,12 @@ pandas object columns before timing. The first
 query selects high-degree accounts and their neighbors, then scores the
 subgraph. The second query keeps high-scoring accounts and their neighbors.
 
+Install ``python-graphblas`` for this CPU example.
+
+.. Tested in docs/test_cpu_backend_examples.py with the GraphBLAS dependencies.
+
+.. doc-test: skip
+
 .. code-block:: python
 
    # Twitter on CPU with pandas and GraphBLAS
