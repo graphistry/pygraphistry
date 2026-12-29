@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- Bolt spatial expansion no longer replaces an existing node or edge property: a point in `loc` beside a `loc_latitude` property keeps that property's values, and the generated latitude moves to the first unoccupied name (`loc_latitude_`, then `loc_latitude__`) (#3304).
+
 ## [0.63.1] - 2026-12-28
 
 ### Performance
