@@ -487,8 +487,8 @@ def normalize_graph(
     untouched: Set[str] = set()
     for frame, original, cluster, _ in bindings:
         literal = frame[cluster] == DEFAULT_VAL
-        untouched.update(frame.loc[literal, original].unique())
-        keys.update(frame.loc[~literal, cluster].unique())
+        untouched.update(np.asarray(frame.loc[literal, original].unique(), dtype=object))
+        keys.update(np.asarray(frame.loc[~literal, cluster].unique(), dtype=object))
 
     ids = _cluster_ids(keys, untouched, unwrap)
     for frame, original, cluster, final in bindings:
