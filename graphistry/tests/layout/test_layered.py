@@ -186,3 +186,16 @@ def test_tree_layout_rejects_cycles_on_request(edges: List[Tuple[str, str]]) -> 
     g = graphistry.edges(pd.DataFrame(edges, columns=["s", "d"]), "s", "d")
     with pytest.raises(ValueError, match="cycle"):
         g.tree_layout(allow_cycles=False)
+
+
+@pytest.mark.parametrize("node_dtype,edge_dtype", [
+    ("int64", "uint64"), ("uint64", "int64"), ("Int64", "UInt64"), ("UInt64", "Int64"),
+])
+def test_tree_layout_distinct_large_ids(node_dtype: str, edge_dtype: str) -> None:
+    ids = [2**53 + i for i in range(3)]
+    nodes = pd.DataFrame({"id": ids}, dtype=node_dtype)
+    edges = pd.DataFrame({"src": ids[:-1], "dst": ids[1:]}, dtype=edge_dtype)
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    result = g.tree_layout()._nodes
+    assert result["id"].tolist() == ids
+    assert result["level"].tolist() == [0, 1, 2]

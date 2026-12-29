@@ -129,8 +129,12 @@ class LayoutsMixin(Plottable):
         g2 = g.materialize_nodes()
         if not isinstance(g2._edges, pd.DataFrame):
             raise TypeError
-        codes, ids = pd.factorize(pd.concat(
-            [g2._nodes[g2._node], g2._edges[g2._source], g2._edges[g2._destination]], ignore_index=True))
+        parts = [g2._nodes[g2._node], g2._edges[g2._source], g2._edges[g2._destination]]
+        # Avoid converting mixed signed and unsigned identifiers to float64.
+        if (any(pd.api.types.is_unsigned_integer_dtype(p.dtype) and getattr(p.dtype, "itemsize", 8) == 8 for p in parts)
+                and any(pd.api.types.is_signed_integer_dtype(p.dtype) for p in parts)):
+            parts = [part.astype(object) for part in parts]
+        codes, ids = pd.factorize(pd.concat(parts, ignore_index=True))
         node_codes, src, dst = np.split(codes, [len(g2._nodes), len(g2._nodes) + len(g2._edges)])
         linked = (src >= 0) & (dst >= 0)
         src, dst = src[linked], dst[linked]
