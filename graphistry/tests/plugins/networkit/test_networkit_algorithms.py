@@ -80,6 +80,7 @@ def _fake_networkit():
             instances.append(self)
 
         def run(self):
+            self.max_iterations_at_run = self.maxIterations
             return self
 
         def scores(self):
@@ -295,9 +296,9 @@ def _fake_networkit():
 
 
 def _patch_networkit_fake(monkeypatch, fake):
-    from graphistry.plugins.networkit import _centrality, _community, _components, _conversion, _distance
+    from graphistry.plugins.networkit import _api, _centrality, _community, _components, _conversion, _distance
 
-    for module in (_centrality, _community, _components, _conversion, _distance):
+    for module in (_api, _centrality, _community, _components, _conversion, _distance):
         monkeypatch.setattr(module, "_networkit", lambda fake=fake: fake)
 
 
@@ -691,7 +692,7 @@ def test_networkit_empty_approximate_pagerank_uses_registry_float64(monkeypatch)
     from graphistry.plugins.networkit import _api
 
     monkeypatch.setattr(
-        _api, "validate_networkit_options", lambda *args, **kwargs: False
+        _api, "validate_networkit_options", lambda *args, **kwargs: (False, None, 0.85, 1e-9, None)
     )
 
     nodes = pd.DataFrame({"id": pd.Series([], dtype=object)})
@@ -1688,6 +1689,174 @@ def test_networkit_reports_missing_optional_dependency(monkeypatch):
         plugin.to_networkit(_graph())
 
 
+@pytest.mark.parametrize("backend", ["networkit", "auto"])
+def test_networkit_pagerank_dispatch_forwards_solver_controls(monkeypatch, backend):
+    from graphistry.plugins import dispatch
+
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("networkit",))
+    graph = _graph()
+    options = {"damping": 0.41, "tol": 0.0002, "max_iter": 9}
+    graph.compute_pagerank(backend=backend, **options)
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.41, "tol": 0.0002}
+    assert pagerank.max_iterations_at_run == 9
+
+
+def test_networkit_pagerank_nested_controls_take_precedence(monkeypatch):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    options = {"damping": 0.41, "max_iter": None}
+    _graph().compute_networkit("pagerank", damping=0.6, tol=0.02, max_iter=20, params=options)
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.41, "tol": 0.02}
+    assert pagerank.max_iterations_at_run is None
+    assert options == {"damping": 0.41, "max_iter": None}
+
+
+def test_networkit_pagerank_cypher_controls(monkeypatch):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    _graph().gfql(
+        "GRAPH { CALL graphistry.networkit.pagerank.write("
+        "{params: {damping: 0.41, tol: 0.0002, max_iter: 9}}) }"
+    )
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.41, "tol": 0.0002}
+    assert pagerank.max_iterations_at_run == 9
+
+
+def test_networkit_pagerank_nested_weights(monkeypatch):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    with pytest.raises(ValueError, match="absent_weight"):
+        _graph().compute_networkit("pagerank", params={"weights": "absent_weight"})
+
+
+def _assert_pagerank_weights(pagerank, expected):
+    # _graph() has two a -> b edges. They contribute 2 by default or 1 + 4 with explicit weights.
+    assert pagerank.graph.weighted is True
+    np.testing.assert_array_equal(np.sort(pagerank.graph.edge_input[0]), expected)
+
+
+@pytest.mark.parametrize("backend", ["networkit", "auto"])
+def test_networkit_pagerank_dispatch_auto_nested_controls_and_weights(monkeypatch, backend):
+    from graphistry.plugins import dispatch
+
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("networkit",))
+    weights = [1.0, 2.0, 3.0, 4.0]
+    _graph().compute_pagerank(
+        backend=backend,
+        damping=0.6,
+        tol=0.02,
+        max_iter=20,
+        params={"damping": 0.41, "tol": 0.0002, "max_iter": 9, "weights": weights},
+    )
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.41, "tol": 0.0002}
+    assert pagerank.max_iterations_at_run == 9
+    _assert_pagerank_weights(pagerank, [2.0, 3.0, 5.0])
+
+
+def test_networkit_pagerank_dispatch_defaults_take_effect(monkeypatch):
+    from graphistry.plugins import dispatch
+
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("networkit",))
+    _graph().compute_pagerank(backend="networkit")
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.85, "tol": 1e-6}
+    assert pagerank.max_iterations_at_run == 100
+    _assert_pagerank_weights(pagerank, [1.0, 1.0, 2.0])
+
+
+def test_networkit_pagerank_direct_defaults_preserve_native_defaults(monkeypatch):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    _graph().compute_networkit("pagerank")
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.85, "tol": 1e-9}
+    assert pagerank.max_iterations_at_run is None
+    _assert_pagerank_weights(pagerank, [1.0, 1.0, 2.0])
+
+
+def test_networkit_pagerank_nested_tol_takes_precedence(monkeypatch):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    _graph().compute_networkit(
+        "pagerank", damping=0.6, tol=0.02, max_iter=20, params={"tol": 0.0002}
+    )
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.6, "tol": 0.0002}
+    assert pagerank.max_iterations_at_run == 20
+
+
+def test_networkit_pagerank_valid_nested_weights_and_null_override(monkeypatch):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    weights = [1.0, 2.0, 3.0, 4.0]
+    options = {"damping": 0.41, "tol": 0.0002, "max_iter": 9}
+    graph = _graph()
+
+    graph.compute_networkit("pagerank", weights=weights, **options)
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.41, "tol": 0.0002}
+    assert pagerank.max_iterations_at_run == 9
+    _assert_pagerank_weights(pagerank, [2.0, 3.0, 5.0])
+
+    graph.compute_networkit("pagerank", params={"weights": weights})
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.85, "tol": 1e-9}
+    assert pagerank.max_iterations_at_run is None
+    _assert_pagerank_weights(pagerank, [2.0, 3.0, 5.0])
+
+    graph.compute_networkit("pagerank", params={**options, "weights": weights})
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.41, "tol": 0.0002}
+    assert pagerank.max_iterations_at_run == 9
+    _assert_pagerank_weights(pagerank, [2.0, 3.0, 5.0])
+
+    graph.compute_networkit("pagerank", weights=weights, params={"weights": None})
+    pagerank = nk._test_instances[-1]
+    _assert_pagerank_weights(pagerank, [1.0, 1.0, 2.0])
+
+
+def test_networkit_pagerank_cypher_top_level_controls(monkeypatch):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    _graph().gfql(
+        "GRAPH { CALL graphistry.networkit.pagerank.write("
+        "{directed: true, damping: 0.41, tol: 0.0002, max_iter: 9, "
+        "weights: [1.0, 2.0, 3.0, 4.0]}) }"
+    )
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.41, "tol": 0.0002}
+    assert pagerank.max_iterations_at_run == 9
+    _assert_pagerank_weights(pagerank, [2.0, 3.0, 5.0])
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"damping": True},
+        {"damping": 1.5},
+        {"tol": 0},
+        {"max_iter": -1},
+        {"max_iter": True},
+    ],
+)
+def test_networkit_pagerank_nested_invalid_controls_rejected(monkeypatch, params):
+    nk = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, nk)
+    with pytest.raises(ValueError):
+        _graph().compute_networkit("pagerank", params=params)
+    assert not nk._test_instances
+
+
 def test_networkit_exposes_pagerank_and_sampled_betweenness_parameters(monkeypatch):
     nk = _fake_networkit()
     _patch_networkit_fake(monkeypatch, nk)
@@ -1695,7 +1864,7 @@ def test_networkit_exposes_pagerank_and_sampled_betweenness_parameters(monkeypat
     graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
     pagerank = nk._test_instances[-1]
     assert pagerank.kwargs == {"damp": 0.7, "tol": 1e-7}
-    assert pagerank.maxIterations == 25
+    assert pagerank.max_iterations_at_run == 25
 
     graph.compute_networkit("betweenness", directed=False, params={"nSamples": 2, "normalized": True})
     assert nk._test_instances[-1].kwargs == {"nSamples": 2, "normalized": True}

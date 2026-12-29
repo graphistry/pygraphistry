@@ -60,11 +60,13 @@ def compute_networkit(
     Weighted betweenness keeps parallel edges as separate paths to match igraph.
     NetworKit's multiedge support is inconsistent; parity is pinned on upstream 11.3.
     """
-    directed = validate_networkit_options(
+    directed, resolved_weights, resolved_damping, resolved_tol, resolved_max_iter = validate_networkit_options(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params
     )
     if params is not None:
-        if alg == "betweenness":
+        if alg == "pagerank":
+            weights, damping, tol, max_iter = resolved_weights, resolved_damping, resolved_tol, resolved_max_iter
+        elif alg == "betweenness":
             sample_count = params.get("k", params.get("nSamples", k))
             if sample_count is None or (
                 isinstance(sample_count, int) and not isinstance(sample_count, bool)

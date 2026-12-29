@@ -18,18 +18,21 @@ from graphistry.plugins.networkit._registry import (
 )
 
 
+_Weights = Optional[Union[str, Sequence[float], np.ndarray, pd.Series, ArrowConvertibleSeries]]
+
+
 def validate_networkit_options(
     alg: str,
     out_col: Optional[str],
     directed: Optional[bool],
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series, ArrowConvertibleSeries]],
+    weights: _Weights,
     damping: float,
     tol: float,
     max_iter: Optional[int],
     k: Optional[int],
     normalized: bool,
     params: Optional[Mapping[str, OptionValue]],
-) -> bool:
+) -> tuple[bool, _Weights, float, float, Optional[int]]:
     if alg not in compute_algs:
         raise ValueError(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
@@ -116,4 +119,4 @@ def validate_networkit_options(
     validate_networkit_algorithm_options(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params
     )
-    return directed
+    return directed, weights, damping, tol, max_iter
