@@ -1,4 +1,4 @@
-"""String functions and operators on every GFQL engine (#3303, inventory for #3263).
+"""String functions and operators across GFQL engines (#3303, inventory for #3263).
 
 Expected values are written by hand from the Neo4j Cypher manual and the openCypher TCK
 (``tck/features/expressions/string``), never copied from another engine. Each expression is
@@ -9,7 +9,8 @@ in exactly one group:
   PANDAS_ONLY  pandas answers; Polars declines with ``NotImplementedError``
   UNSUPPORTED  no engine answers; the exact error is checked
 
-A wrong answer is a strict xfail. ``=~`` in ``RETURN`` is left to #2992.
+A wrong answer is a strict xfail. ``=~`` in ``RETURN`` is left to #2992. The cuDF and
+polars-gpu cases need their GPU lanes and have not been run yet.
 """
 import pandas as pd
 import pytest
@@ -18,6 +19,7 @@ import graphistry
 from graphistry.compute.exceptions import (
     GFQLCallExecutionError, GFQLSyntaxError, GFQLTypeError,
 )
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE, skip_unless_cudf
 
 pl = pytest.importorskip("polars")
 
@@ -41,15 +43,15 @@ def _frame(pdf, route):
         frame = pl.from_pandas(pdf)
         return frame.lazy() if route == "polars-lazy" else frame
     if route == "pandas-object":
-        return pdf.astype({c: object for c in ("s", "p") if c in pdf.columns})
+        return pdf.astype({"s": object, "p": object}) if "s" in pdf else pdf
     return pdf
 
 
 def _require_route(route):
-    if route in ("cudf", "polars-gpu"):
-        pytest.importorskip("cudf", reason=f"{route} needs a GPU")
-    if route == "polars-gpu":
-        pytest.importorskip("cudf_polars", reason="polars-gpu needs cudf_polars")
+    if route == "cudf":
+        skip_unless_cudf()
+    if route == "polars-gpu" and not POLARS_GPU_LANE:
+        pytest.skip("polars-gpu lane off: set TEST_POLARS_GPU=1")
 
 
 def _rows(query, route, monkeypatch):
@@ -97,7 +99,7 @@ SIMPLE_CASE_XFAIL = pytest.mark.xfail(
 )
 
 
-def _cases(cases, routes=ROUTES):
+def _cases(cases):
     """Cross cases with routes; ``case_mapping`` cases are known wrong on pandas>=3 text."""
     return [
         pytest.param(
@@ -105,7 +107,7 @@ def _cases(cases, routes=ROUTES):
             marks=[SIMPLE_CASE_XFAIL] if route == "pandas" and case_mapping else [],
         )
         for expr, expected, case_mapping in cases
-        for route in routes
+        for route in ROUTES
     ]
 
 
@@ -119,7 +121,7 @@ ANSWERED = [
     ("upper(n.s)", UPPER, True),
     ("toLower(n.s)", LOWER, True),
     ("lower(n.s)", LOWER, True),
-    # String1 [1]; a start past the end gives the empty string
+    # String1 [1]; Neo4j clamps a start past the end, which gives the empty string
     ("substring(n.s, 1)", ["", "s", "ΔΟΣ", ".b", "", None], False),
     ("substring(n.s, 0, 2)", ["ß", "ss", "ΟΔ", "a.", "", None], False),
     ("substring(n.s, 9, 2)", ["", "", "", "", "", None], False),
@@ -217,6 +219,7 @@ def test_unsupported_syntax(expr, route, monkeypatch):
 @pytest.mark.parametrize("route", [
     pytest.param(route, marks=pytest.mark.xfail(
         reason="#3331: a negative start or length is read as a Python slice",
+        raises=pytest.fail.Exception,  # only "did not raise", not some other crash
         strict=route != "cudf",  # not yet run on cuDF
     )) if route in PANDAS_ROUTES else route
     for route in ROUTES
