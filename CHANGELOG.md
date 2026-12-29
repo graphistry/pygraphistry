@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GEXF export rejects node ids that collide as XML text** (#3289): ids such as `1` and `"1"`, or `b"a"` and `"b'a'"`, passed the raw uniqueness check and were both written with the same node `id`, replacing any existing file at the target path with XML the reader then refused. Export now checks the exact text it writes for each node id, keeps the raw duplicate check (`1` vs `True` still rejected), and raises before touching the destination. Ids whose written text differs, such as `b"a"` and `"a"`, still export and round-trip.
+
 - **GEXF reader node/edge id attribute collisions**: `gexf_to_dfs()` and `from_gexf()` now protect `node_col` (default `node_id`) and `edge_id_col` (default `edge_id`) when a GEXF node or edge `<attribute>` has a colliding title, moving the structural id column to a safe `__gexf_*__` name and recording it in `meta` instead of letting `<attvalue>` overwrite the structural ids.
 
 - **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
