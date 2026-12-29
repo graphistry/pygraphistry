@@ -100,7 +100,9 @@ def from_igraph(self: Plottable,
 
     When merge_if_existing with preexisting nodes/edges df and shapes match ig, combine attributes
 
-    For merge_if_existing to work with edges, must set g._edge and have corresponding edge index attribute in igraph.Graph 
+    For reordered or filtered edges, bind an edge ID and retain that attribute in igraph.
+    Without a shared ID, missing attributes are restored by original row position.
+    Use merge_if_existing=False if the edge order has changed and no ID is available.
 
     :param ig: Source igraph object
     :type ig: igraph
@@ -351,39 +353,19 @@ def from_igraph(self: Plottable,
 
         if g._edges is not None and merge_if_existing:
 
-            g_indexed = g
-
-            if g._edge is None:
-                g_edges_original = ensure_pandas(g._edges)
-                g_indexed = g.edges(
-                    g_edges_original.reset_index().rename(
-                        columns={g_edges_original.index.name or 'index': '__edge_index__'}
-                    ),
-                    g._source, g._destination, '__edge_index__'
-                )
-                logger.warning('edge index g._edge not set so using edge index as ID; set g._edge via g.edges(), or change merge_if_existing to False')
-
-            if g_indexed._edge not in edges_df:
-                logger.warning('edge index g._edge %s missing as attribute in ig; using ig edge order for IDs', g_indexed._edge)
-                edges_df = edges_df.reset_index().rename(columns={edges_df.index.name or 'index': g_indexed._edge})
-
-            g_edges_frame = ensure_pandas(g_indexed._edges)
-            if len(g_edges_frame.columns) == 3 and (len(g_edges_frame) == len(edges_df)):
-                #opt: skip merge: no old columns
-                pass
-            elif ((len(edges_df.columns) == 3) or len(edges_df.columns) == 0) and (len(g_edges_frame) == len(edges_df)):
-                #opt: skip merge: no new columns
-                edges_df = g_edges_frame
-            else:
-                if len(g_edges_frame) != len(edges_df):
-                    logger.warning('edge tables do not match in length; switch merge_if_existing to False or load_edges to False or add missing edges')
-                g_edges_trimmed = g_edges_frame[
-                    [x for x in g_edges_frame if x not in edges_df or x == g_indexed._edge]
-                ]
-                edges_df = edges_df.merge(ensure_pandas(g_edges_trimmed), how='left', on=g_indexed._edge)
-
-            if g._edge is None:
-                edges_df = edges_df[[x for x in edges_df if x != g_indexed._edge]]
+            g_edges_frame = ensure_pandas(g._edges)
+            edge_key = g._edge
+            if len(g_edges_frame) != len(edges_df):
+                logger.warning('edge tables do not match in length; switch merge_if_existing to False or load_edges to False or add missing edges')
+            missing = [col for col in g_edges_frame if col not in edges_df]
+            if missing:
+                if edge_key is not None and edge_key in edges_df:
+                    edges_df = edges_df.merge(g_edges_frame[[edge_key, *missing]], how='left', on=edge_key)
+                else:
+                    logger.warning('No shared edge ID; assuming igraph preserved the original edge order')
+                    edges_df = edges_df.reset_index(drop=True).join(
+                        g_edges_frame[missing].reset_index(drop=True), how='left'
+                    )
 
         g = g.edges(edges_df, src_col, dst_col)
 

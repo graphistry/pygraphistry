@@ -404,6 +404,14 @@ def resolve_index_engine(engine: EngineAbstractType, g: Plottable) -> Engine:
     return eng
 
 
+def _coerce_for_index(g: Plottable, engine: Engine) -> Plottable:
+    """Coerce ``g`` to the index engine. When both frames come back as the same
+    objects, return ``g`` itself: rebinding them would clear its dataset ID."""
+    from graphistry.compute.ComputeMixin import _coerce_input_formats
+    out = _coerce_input_formats(g, engine)
+    return g if out._nodes is g._nodes and out._edges is g._edges else out
+
+
 def _is_resident_index_valid(
     g: Plottable,
     kind: IndexKind,
@@ -450,10 +458,9 @@ def create_index(
     eng = resolve_index_engine(engine, g)
     # Build over frames already in the target engine so the index arrays land on
     # the right backend (cupy for cudf, numpy otherwise). No-op when already in-engine.
-    from graphistry.compute.ComputeMixin import _coerce_input_formats
     if eng in POLARS_ENGINES and kind in ALL_KINDS:
         _reject_lazy_frame(g, kind)
-    g = _coerce_input_formats(g, eng)
+    g = _coerce_for_index(g, eng)
     registry = get_registry(g)
 
     if kind in ADJ_KINDS:
@@ -769,14 +776,12 @@ def gfql_index_edges(
         if direction in ("reverse", "both"):
             g = create_index(g, EDGE_IN_ADJ, engine=engine)
         return g
-    from graphistry.compute.ComputeMixin import _coerce_input_formats
-
     eng = resolve_index_engine(engine, g)
     if eng in POLARS_ENGINES and is_polars_df(g._edges) and not _is_eager_polars(g._edges):
         raise GfqlIndexNotImplementedError(
             "Cannot build typed adjacency over a polars LazyFrame. Call .collect() and re-bind the edges."
         )
-    g = _coerce_input_formats(g, eng)
+    g = _coerce_for_index(g, eng)
     edges, src, dst = g._edges, g._source, g._destination
     if edges is None or src is None or dst is None or typed_column not in edges.columns:
         raise ValueError("edge type index requires bound edges and a present type column")
@@ -853,10 +858,8 @@ def gfql_index_node_types(
     values = _parse_type_partition("node", type_column, type_values, allow_bool=True)
     if not values or type_column is None:
         return g
-    from graphistry.compute.ComputeMixin import _coerce_input_formats
-
     eng = resolve_index_engine(engine, g)
-    g = _coerce_input_formats(g, eng)
+    g = _coerce_for_index(g, eng)
     nodes = g._nodes
     if nodes is None or type_column not in nodes.columns:
         raise ValueError("node type index requires bound nodes and a present type column")
@@ -1012,8 +1015,7 @@ def gfql_index_col_stats(g: Plottable,
     """
     from .build import _MAX_COL_STATS_PARTITIONS, build_col_stats_fact, build_col_stats_facts_by_type
     eng = resolve_index_engine(engine, g)  # AUTO keeps polars frames (#1843)
-    from graphistry.compute.ComputeMixin import _coerce_input_formats
-    g = _coerce_input_formats(g, eng)
+    g = _coerce_for_index(g, eng)
     registry = get_registry(g)
     if g._nodes is not None and g._node is not None:
         fact = build_col_stats_fact(g._nodes, g._node, "nodes", eng)

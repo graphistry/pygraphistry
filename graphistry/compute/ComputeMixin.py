@@ -3,6 +3,7 @@ import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.compute.dataframe_utils import comparable_endpoints
 from graphistry.compute.device_order import (
     attach_ordered_node_columns,
     device_ordered_output,
@@ -278,6 +279,7 @@ class ComputeMixin(Plottable):
             return g.nodes(empty_nodes_df, node_id)
 
         concat_fn = df_concat(engine_concrete)
+        edges = comparable_endpoints(edges, g._source, g._destination)
         concat_df = concat_fn([edges[g._source], edges[g._destination]])
         if engine_concrete in POLARS_ENGINES:
             # polars Series has no row index and uses .unique() (== pandas drop_duplicates
@@ -383,8 +385,9 @@ class ComputeMixin(Plottable):
             except (AttributeError, ImportError, NotImplementedError, TypeError, ValueError):
                 pass
 
-        in_df = _degree_agg(g._edges, g._destination, degree_in, node_id)
-        out_df = _degree_agg(g._edges, g._source, degree_out, node_id)
+        ends = comparable_endpoints(g._edges, g._source, g._destination)
+        in_df = _degree_agg(ends, g._destination, degree_in, node_id)
+        out_df = _degree_agg(ends, g._source, degree_out, node_id)
         deg = safe_merge(in_df, out_df, on=node_id, how="outer")
         deg = deg.assign(**{
             degree_in: deg[degree_in].fillna(0).astype("int32"),
@@ -519,7 +522,9 @@ class ComputeMixin(Plottable):
 
         g2 = g2.edges(g2._edges.drop_duplicates([g2._source, g2._destination]))
         if remove_self_loops:
-            non_self_loops = g2._edges[g2._source] != g2._edges[g2._destination]
+            assert g2._source is not None and g2._destination is not None  # drop_duplicates raises otherwise
+            ends = comparable_endpoints(g2._edges, g2._source, g2._destination)
+            non_self_loops = ends[g2._source] != ends[g2._destination]
             g2 = g2.edges(g2._edges[non_self_loops])
 
         nodes_with_levels: List[Any] = []
@@ -641,7 +646,14 @@ class ComputeMixin(Plottable):
             import polars as pl
             return self.edges(edges.filter(
                 (pl.col(self._source) != pl.col(self._destination)).fill_null(True)))  # #1913 finding-4
-        return self.edges(edges[ edges[self._source] != edges[self._destination] ])
+        try:
+            keep = edges[self._source] != edges[self._destination]
+        except TypeError:
+            ends = comparable_endpoints(edges, self._source, self._destination)
+            if ends is edges:
+                raise
+            keep = ends[self._source] != ends[self._destination]
+        return self.edges(edges[keep])
 
     def collapse(
         self,
@@ -876,10 +888,21 @@ class ComputeMixin(Plottable):
         *,
         index_policy: 'IndexPolicy' = 'use',
         engine: EngineAbstractType = 'auto',
+        include_engine_plans: bool = False,
     ) -> 'GfqlExplainReport':
-        """Explain how the GFQL planner would run ``query``: per-hop index-vs-scan choice, cost-gate numbers, and resident-index validity. Read-only (no execution). Returns a report object; print it for a human-readable plan."""
+        """Explain how the GFQL planner runs ``query``: per-hop index-vs-scan choice, cost-gate numbers, resident-index validity, and optionally Polars / polars-gpu operator plans and collect timings when ``include_engine_plans=True``.
+
+        This executes the query locally. Remote graph and shape endpoints do not
+        return diagnostic reports. Plan text may expose paths and filter values.
+        """
         from graphistry.compute.gfql.index.explain import gfql_explain as _ge
-        return _ge(self, query, index_policy=index_policy, engine=engine)
+        return _ge(
+            self,
+            query,
+            index_policy=index_policy,
+            engine=engine,
+            include_engine_plans=include_engine_plans,
+        )
 
     def gfql_validate(self, *args, **kwargs):
         return gfql_validate_base(self, *args, **kwargs)
