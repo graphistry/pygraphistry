@@ -287,3 +287,124 @@ def test_variable_length_and_filtered_relationship_aggregates(query: str, expect
     nodes = pd.DataFrame({"id": ["a", "b", "c", "d"], "k": ["X", "Y", "X", "Y"]})
     edges = pd.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "c", "d", "a"], "w": [1.0, 2.0, 4.0, 8.0, 16.0]})
     assert _rows(_run(nodes, edges, query, "pandas")) == sorted(expected, key=repr)
+
+
+# ---- a bound edge id is data: it may repeat or be null, and r still counts and groups by edge ----
+
+CUDF = pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="TEST_CUDF GPU test lane"))
+
+
+def _bind_eid(nodes: pd.DataFrame, edges: pd.DataFrame, engine: str = "pandas", indexed: bool = False) -> Any:
+    g: Any
+    if engine == "polars":
+        g = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d", edge="eid")
+    elif engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        g = graphistry.nodes(cudf.from_pandas(nodes), "id").edges(cudf.from_pandas(edges), "s", "d", edge="eid")
+    else:
+        g = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    return g.gfql_index_all(engine=engine) if indexed else g
+
+
+def _eid_frames(s: List[int], d: List[int], eid: List[Any]) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    return pd.DataFrame({"id": [1, 2, 3]}), pd.DataFrame({
+        "s": pd.Series(s, dtype="int64"), "d": pd.Series(d, dtype="int64"), "eid": pd.Series(eid, dtype="Int64"),
+    })
+
+
+REPEATED = ([1, 2, 1], [2, 3, 3], [7, 7, 9])
+PARALLEL = ([1, 1, 2], [2, 2, 3], [7, 7, 9])
+LOOPS = ([1, 1, 2], [1, 1, 3], [7, 7, 7])
+NULLS = ([1, 1, 2], [2, 2, 3], [None, None, 9])
+BIG = ([1, 1, 2], [2, 2, 3], [2**53, 2**53 + 1, 2**53 + 1])
+
+
+@pytest.mark.parametrize("indexed", [False, True], ids=["scan", "indexed"])
+@pytest.mark.parametrize("graph, query, expected", [
+    (REPEATED, "MATCH (a)-[r]->(b) RETURN count(r) AS c", [(3,)]),
+    (REPEATED, "MATCH (a)-[r]->(b) RETURN count(DISTINCT r) AS c", [(3,)]),
+    (REPEATED, "MATCH (a)-[r]->(b) RETURN count(DISTINCT r.eid) AS c", [(2,)]),
+    (REPEATED, "MATCH (a)-[r]->(b) RETURN count(DISTINCT r) AS c, count(DISTINCT r.eid) AS e", [(3, 2)]),
+    (REPEATED, "MATCH (a)-[r]->(b) RETURN count(r) AS n, count(DISTINCT r) AS c", [(3, 3)]),
+    (REPEATED, "MATCH (a)-[r]-(b) RETURN count(DISTINCT r) AS c", [(3,)]),
+    (REPEATED, "MATCH (a)-[r]->(b) UNWIND [1, 2] AS x RETURN count(DISTINCT r) AS c", [(3,)]),
+    (REPEATED, "MATCH (a)-[r]->(b) WITH r RETURN count(DISTINCT r) AS c", [(3,)]),
+    (REPEATED, "MATCH (a)-[r]->(b {id: 2}) RETURN count(DISTINCT r) AS c", [(1,)]),
+    (REPEATED, "MATCH (a)-[r]->(b) WHERE b.id = 2 RETURN count(DISTINCT r) AS c", [(1,)]),
+    (REPEATED, "MATCH (a)-[r]->(b)-[q]->(c) RETURN count(DISTINCT r) AS c", [(1,)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) RETURN count(DISTINCT r) AS c", [(3,)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) WHERE a.id < b.id RETURN count(DISTINCT r) AS c", [(3,)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) RETURN a.id AS k, count(DISTINCT r) AS c", [(1, 2), (2, 1)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) WITH a, count(DISTINCT r) AS c RETURN a.id AS k, c", [(1, 2), (2, 1)]),
+    (PARALLEL, "MATCH (a)-[`my r`]->(b) RETURN a.id AS k, count(DISTINCT `my r`) AS c", [(1, 2), (2, 1)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) RETURN r.eid AS k, count(DISTINCT r) AS c", [(7, 2), (9, 1)]),
+    (LOOPS, "MATCH (n)-[r]-(n) RETURN count(DISTINCT r) AS c", [(2,)]),
+    (LOOPS, "MATCH (a)-[r]-(b) RETURN count(DISTINCT r) AS c", [(3,)]),
+    (BIG, "MATCH (a)-[r]->(b) RETURN count(DISTINCT r) AS c, count(DISTINCT r.eid) AS e", [(3, 2)]),
+    (([], [], []), "MATCH (a)-[r]->(b) RETURN count(DISTINCT r) AS c", [(0,)]),
+    (NULLS, "MATCH (a)-[r]->(b) RETURN count(DISTINCT r) AS c", [(3,)]),
+    (NULLS, "MATCH (a)-[r]->(b) RETURN a.id AS k, count(DISTINCT r) AS c", [(1, 2), (2, 1)]),
+    (NULLS, "MATCH (a)-[r]->(b) RETURN count(r) AS n, count(DISTINCT r) AS c", [(3, 3)]),
+    (NULLS, "MATCH (a {id: 1})-[r]->(b) WHERE a.id < b.id RETURN count(DISTINCT r) AS c", [(2,)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) RETURN r, count(*) AS c", [("[]", 1), ("[]", 1), ("[]", 1)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) WITH r, count(*) AS c RETURN c", [(1,), (1,), (1,)]),
+    (PARALLEL, "MATCH (a)-[r]-(b) WITH r, count(*) AS c RETURN c", [(2,), (2,), (2,)]),
+    (PARALLEL, "MATCH (a)-[r]->(b) WITH r, count(*) AS c RETURN r.eid AS k, c", [(7, 1), (7, 1), (9, 1)]),
+    (NULLS, "MATCH (a)-[r]->(b) WITH r, count(*) AS c RETURN c", [(1,), (1,), (1,)]),
+    (NULLS, "MATCH (a)-[r]->(b) RETURN a.id AS i, b.id AS j", [(1, 2), (1, 2), (2, 3)]),
+])
+def test_distinct_relationship_count_is_by_edge_not_by_bound_edge_id(
+    graph: Any, query: str, expected: List[tuple], indexed: bool,
+) -> None:
+    g = _bind_eid(*_eid_frames(*graph), indexed=indexed)
+    before = g._edges.copy()
+    result = g.gfql(query, engine="pandas")
+    assert _rows(result._nodes) == expected
+    assert not [c for c in [*result._nodes.columns, *result._edges.columns] if "__gfql_" in c]
+    assert g._edge == "eid"
+    pd.testing.assert_frame_equal(g._edges, before)
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, CUDF])
+@pytest.mark.parametrize("indexed", [False, True], ids=["scan", "indexed"])
+@pytest.mark.parametrize("query, key, undirected", [
+    ("MATCH (a)-[r]->(b) RETURN count(DISTINCT r) AS c", None, False),
+    ("MATCH (a)-[r]-(b) RETURN count(DISTINCT r) AS c", None, True),
+    ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(DISTINCT r) AS c", A_ID, False),
+    ("MATCH (a)-[r]-(b) RETURN a.id AS k, count(DISTINCT r) AS c", A_ID, True),
+    ("MATCH (a)-[r]->(b) RETURN b.kind AS k, count(DISTINCT r) AS c", lambda p: p["b"]["kind"], False),
+], ids=["all", "all-undirected", "by-node", "by-node-undirected", "by-property"])
+def test_distinct_relationship_count_matches_path_oracle_with_repeated_and_null_edge_ids(
+    engine: str, indexed: bool, query: str, key: Any, undirected: bool,
+) -> None:
+    if engine == "cudf" and indexed:
+        pytest.skip("cuDF adjacency indexes need numeric ids")
+    for seed in range(25):
+        nodes, edges = _graph(seed)
+        eid = pd.Series([[7, 7, None][i % 3] for i in range(len(edges))], dtype="Int64")
+        edges = edges.assign(row=range(len(edges)), eid=eid)
+        paths = _paths(nodes, edges, undirected)
+        count: Callable[[List[Path]], Any] = lambda v: len({p["r"]["row"] for p in v})  # noqa: E731
+        expected = [(count(paths),)] if key is None else sorted(_grouped(paths, key, [count]), key=repr)
+        edges = edges.drop(columns=["row"])
+        g = _bind_eid(nodes, edges, engine, indexed)
+        if engine == "polars" and key is None:
+            with pytest.raises(NotImplementedError):
+                g.gfql(query, engine=engine)
+            continue
+        out = g.gfql(query, engine=engine)._nodes
+        assert _rows(out.to_pandas() if engine == "cudf" else out) == expected, f"seed={seed}"
+
+
+@pytest.mark.parametrize("graph", [PARALLEL, NULLS], ids=["repeated", "null"])
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[r]->(b) RETURN collect(r) AS v",
+    "MATCH (a)-[r]->(b) WHERE a.id < b.id RETURN collect(r) AS v",
+    "MATCH (a)-[r]->(b) RETURN a.id AS k, keys(r) AS v, count(b) AS n",
+])
+def test_distinct_relationship_count_leaves_other_relationship_values_as_they_were(graph: Any, query: str) -> None:
+    g = _bind_eid(*_eid_frames(*graph))
+    alone = g.gfql(query, engine="pandas")._nodes
+    counted = g.gfql(query + ", count(DISTINCT r) AS c", engine="pandas")._nodes
+    assert counted["v"].tolist() == alone["v"].tolist()
+    assert counted["c"].sum() == 3

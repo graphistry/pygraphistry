@@ -5429,7 +5429,7 @@ class RowPipelineMixin:
         if base_edges_frame is not None:
             identified_edges = base_edges_frame.copy(deep=False)
             identified_edges[ident_col] = range(len(base_edges_frame))
-            base_graph = base_graph.edges(identified_edges)
+            base_graph = base_graph.edges(identified_edges, edge=ident_col)
             # same rows, same order, one column added: the resident adjacency stays valid
             from graphistry.compute.gfql.index import get_registry, set_registry
             registry = get_registry(base_graph)

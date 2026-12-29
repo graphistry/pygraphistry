@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Distinct relationship counts with a bound edge ID** (#3281): on pandas and cuDF, when `edges(..., edge="eid")` holds one `eid` on several rows, or a null, `MATCH (a)-[r]->(b) RETURN count(DISTINCT r)` counted the distinct `eid` values. It now counts relationships, grouped or not; `count(DISTINCT r.eid)` still counts the values. Also there, grouping by `r`, as in `WITH r, count(*) AS c RETURN c`, gives one row per relationship, and queries such as `RETURN a.id, b.id` or `RETURN count(r)` keep relationships with a null `eid`.
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
