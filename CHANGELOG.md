@@ -13,7 +13,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL Cypher node properties after grouping by a whole node on Polars** (#3031): with `engine="polars"`, `MATCH (a) WITH a, count(*) AS c RETURN a.id, a.name, c` raised `NotImplementedError`. It now returns the values of each matched node, also in `WHERE` and `ORDER BY`. With `engine="auto"` and Polars input, the result is now a Polars frame instead of a pandas one. With `strict="strict"`, reading a property that no node has raises `GFQLSchemaError`. The query is still refused when any node property is a float, date, list, categorical or all-null column, and when nodes that share an id, or have a null id, make the property ambiguous.
 - **GFQL Polars `ORDER BY` keeps the order of tied rows** (#3031): `MATCH (n) RETURN n.id, n.score ORDER BY n.score DESC LIMIT 1` could return another of the tied rows than pandas when the column was marked as sorted, for example with `set_sorted()`. Tied rows now stay in the order they had before the sort.
 
+- **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
+
+- GFQL `rows()` clears the uploaded dataset ID, URL and invalid file IDs on pandas and Polars. Unchanged node rows can reuse their node file. The original graph keeps its upload information (#3278).
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
 
