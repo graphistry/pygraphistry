@@ -1,3 +1,5 @@
+import sys
+
 import pandas as pd
 import pytest
 from common import NoAuthTestCase
@@ -506,6 +508,167 @@ class TestCollapse(NoAuthTestCase):
         g3 = g2.collapse(node="0", attribute="2", column="level", unwrap=False)
         g4 = g3.collapse(node="0", attribute="0", column="level", unwrap=False)
         self._test_graph_chain_collapse(g, g4)
+
+    def test_collapse_start_self_loop_is_order_independent(self):
+        nodes = pd.DataFrame({"id": ["a", "b", "c"], "color": ["other", "red", "red"]})
+        cases = [
+            (
+                [("a", "a"), ("a", "b"), ("b", "c")],
+                [("a", "a"), ("a", "~b~ ~c~"), ("~b~ ~c~", "~b~ ~c~")],
+            ),
+            (
+                [("a", "b"), ("a", "a"), ("b", "c")],
+                [("a", "~b~ ~c~"), ("a", "a"), ("~b~ ~c~", "~b~ ~c~")],
+            ),
+            (
+                [("a", "b"), ("b", "c")],
+                [("a", "~b~ ~c~"), ("~b~ ~c~", "~b~ ~c~")],
+            ),
+        ]
+
+        for edge_rows, expected_edges in cases:
+            g = (
+                CGFull()
+                .nodes(nodes, "id")
+                .edges(pd.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+            )
+            g2 = g.collapse(node="a", attribute="red", column="color", unwrap=False)
+            assert g2._nodes["node_final"].tolist() == ["a", "~b~ ~c~", "~b~ ~c~"]
+            assert list(zip(g2._edges["src_final"], g2._edges["dst_final"])) == expected_edges
+
+    def test_collapse_nonmatching_cycle_terminates_without_matching_nodes(self):
+        cases = [
+            (["a", "b"], [("a", "b")]),
+            (["a", "b"], [("a", "b"), ("b", "a")]),
+            (["a", "b", "c"], [("a", "b"), ("b", "c"), ("c", "a")]),
+        ]
+        old_limit = sys.getrecursionlimit()
+        try:
+            sys.setrecursionlimit(150)
+            for node_ids, edge_rows in cases:
+                nodes = pd.DataFrame({"id": node_ids, "color": ["other"] * len(node_ids)})
+                g = (
+                    CGFull()
+                    .nodes(nodes, "id")
+                    .edges(pd.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+                )
+                g2 = g.collapse(node="a", attribute="red", column="color", unwrap=False)
+                assert g2._nodes["node_final"].tolist() == node_ids
+                assert list(zip(g2._edges["src_final"], g2._edges["dst_final"])) == edge_rows
+        finally:
+            sys.setrecursionlimit(old_limit)
+
+    def test_collapse_nonmatching_cycle_visits_reachable_matching_branch(self):
+        nodes = pd.DataFrame(
+            {"id": ["a", "b", "c", "d"], "color": ["other", "other", "red", "red"]}
+        )
+        cases = [
+            (
+                [("a", "b"), ("b", "a"), ("b", "c"), ("c", "d")],
+                [("a", "b"), ("b", "a"), ("b", "~c~ ~d~"), ("~c~ ~d~", "~c~ ~d~")],
+            ),
+            (
+                [("a", "b"), ("b", "c"), ("b", "a"), ("c", "d")],
+                [("a", "b"), ("b", "~c~ ~d~"), ("b", "a"), ("~c~ ~d~", "~c~ ~d~")],
+            ),
+            (
+                [("a", "b"), ("b", "b"), ("b", "c"), ("c", "d")],
+                [("a", "b"), ("b", "b"), ("b", "~c~ ~d~"), ("~c~ ~d~", "~c~ ~d~")],
+            ),
+            (
+                [("a", "b"), ("b", "c"), ("b", "b"), ("c", "d")],
+                [("a", "b"), ("b", "~c~ ~d~"), ("b", "b"), ("~c~ ~d~", "~c~ ~d~")],
+            ),
+        ]
+        old_limit = sys.getrecursionlimit()
+        try:
+            sys.setrecursionlimit(150)
+            for edge_rows, expected_edges in cases:
+                g = (
+                    CGFull()
+                    .nodes(nodes, "id")
+                    .edges(pd.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+                )
+                g2 = g.collapse(node="a", attribute="red", column="color", unwrap=False)
+                assert g2._nodes["node_final"].tolist() == ["a", "b", "~c~ ~d~", "~c~ ~d~"]
+                assert list(zip(g2._edges["src_final"], g2._edges["dst_final"])) == expected_edges
+        finally:
+            sys.setrecursionlimit(old_limit)
+
+    def test_collapse_preserves_distinct_incoming_paths_matching_cycles_and_repeat(self):
+        nodes = pd.DataFrame(
+            {
+                "id": ["a", "x", "y", "m", "n"],
+                "color": ["other", "other", "other", "red", "red"],
+            }
+        )
+        edges = pd.DataFrame(
+            [("a", "a"), ("a", "x"), ("a", "y"), ("x", "m"), ("y", "m"), ("m", "n"), ("n", "m")],
+            columns=["s", "d"],
+        )
+        g = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        g2 = g.collapse(node="a", attribute="red", column="color", unwrap=False)
+        assert g2._nodes["node_final"].tolist() == ["a", "x", "y", "~m~ ~n~", "~m~ ~n~"]
+        assert list(zip(g2._edges["src_final"], g2._edges["dst_final"])) == [
+            ("a", "a"),
+            ("a", "x"),
+            ("a", "y"),
+            ("x", "~m~ ~n~"),
+            ("y", "~m~ ~n~"),
+            ("~m~ ~n~", "~m~ ~n~"),
+            ("~m~ ~n~", "~m~ ~n~"),
+        ]
+
+        chain_nodes = pd.DataFrame(
+            {"id": ["a", "b", "c", "d", "e"], "level": ["0", "1", "1", "2", "2"]}
+        )
+        chain_edges = pd.DataFrame(
+            [("a", "b"), ("b", "c"), ("c", "b"), ("c", "d"), ("d", "e")],
+            columns=["s", "d"],
+        )
+        g_chain = CGFull().nodes(chain_nodes, "id").edges(chain_edges, "s", "d")
+        g_step1 = g_chain.collapse(node="a", attribute="1", column="level", unwrap=False)
+        assert g_step1._nodes["node_final"].tolist() == ["a", "~b~ ~c~", "~b~ ~c~", "d", "e"]
+
+        g_from_root = g_step1.collapse(node="a", attribute="2", column="level", unwrap=False)
+        assert g_from_root._nodes["node_final"].tolist() == [
+            "a",
+            "~b~ ~c~",
+            "~b~ ~c~",
+            "~d~ ~e~",
+            "~d~ ~e~",
+        ]
+
+        g_from_supernode = g_step1.collapse(
+            node="~b~ ~c~", attribute="2", column="level", unwrap=False
+        )
+        assert g_from_supernode._nodes["node_final"].tolist() == [
+            "a",
+            "~b~ ~c~",
+            "~b~ ~c~",
+            "~d~ ~e~",
+            "~d~ ~e~",
+        ]
+
+        mixed_nodes = pd.DataFrame(
+            {
+                "id": ["a", "x", "y", "m"],
+                "color": ["other", "other", "red", "red"],
+            }
+        )
+        mixed_edges = pd.DataFrame(
+            [("a", "x"), ("x", "m"), ("a", "y"), ("y", "m")],
+            columns=["s", "d"],
+        )
+        g_mixed = CGFull().nodes(mixed_nodes, "id").edges(mixed_edges, "s", "d")
+        g_mixed_out = g_mixed.collapse(node="a", attribute="red", column="color", unwrap=False)
+        assert g_mixed_out._nodes["node_final"].tolist() == ["a", "x", "~m~ ~y~", "~m~ ~y~"]
+        assert list(zip(g_mixed_out._edges["src_final"], g_mixed_out._edges["dst_final"])) == [
+            ("a", "x"),
+            ("x", "~m~ ~y~"),
+            ("a", "~m~ ~y~"),
+            ("~m~ ~y~", "~m~ ~y~"),
+        ]
 
 
 @pytest.mark.parametrize("unwrap", [False, True])
