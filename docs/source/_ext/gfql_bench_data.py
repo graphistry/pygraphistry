@@ -97,6 +97,10 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
     statuses = _strings(contract.get('cell_status'), 'contract.cell_status')
     units = _strings(contract.get('cell_unit'), 'contract.cell_unit')
     key_re = re.compile(str(contract.get('key_pattern')))
+    gfql_pagerank_key_re = re.compile(str(contract.get('gfql_pagerank_key_pattern')))
+    gfql_measurement_contract_required = _strings(
+        contract.get('gfql_measurement_contract_required'),
+        'contract.gfql_measurement_contract_required')
     date_re = re.compile(str(contract.get('date_pattern')))
     max_decimals = contract.get('max_decimals')
     if not isinstance(max_decimals, int) or isinstance(max_decimals, bool):
@@ -166,6 +170,33 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
             problems.append('cells.{}: caveated but carries no disclosure'.format(key))
         if cell['unit'] == 'x' and not comparable:
             problems.append('cells.{}: a ratio over figures never established as comparable'.format(key))
+        if gfql_pagerank_key_re.match(key):
+            metadata = cell.get('measurement_contract')
+            if not isinstance(metadata, dict):
+                problems.append('cells.{}: GFQL PageRank cell needs measurement_contract'.format(key))
+            else:
+                missing_metadata = [
+                    field for field in gfql_measurement_contract_required
+                    if field not in metadata
+                ]
+                if missing_metadata:
+                    problems.append(
+                        'cells.{}: measurement_contract is missing {}'.format(
+                            key, ', '.join(sorted(missing_metadata))))
+                for field in ('degree_quantile', 'pagerank_quantile'):
+                    quantile = metadata.get(field)
+                    if (isinstance(quantile, bool) or not isinstance(quantile, (int, float))
+                            or not math.isfinite(float(quantile)) or not 0 < float(quantile) <= 1):
+                        problems.append(
+                            'cells.{}: measurement_contract.{} must be in (0, 1]'.format(
+                                key, field))
+                if not isinstance(metadata.get('directed'), bool):
+                    problems.append(
+                        'cells.{}: measurement_contract.directed must be a boolean'.format(key))
+                source_sha = metadata.get('source_sha')
+                if not isinstance(source_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', source_sha):
+                    problems.append(
+                        'cells.{}: measurement_contract.source_sha must be a full lowercase Git SHA'.format(key))
         value = cell['value']
         decimals = cell['decimals']
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -212,6 +243,12 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
                 'cells.{}: operands name unpublished cells {}'.format(
                     key, ', '.join(sorted(missing_operands))))
             continue
+
+        if gfql_pagerank_key_re.match(key):
+            for operand in operand_cells:
+                if (operand.get('run') != cell.get('run')
+                        or operand.get('measurement_contract') != cell.get('measurement_contract')):
+                    problems.append(f'cells.{key}: PageRank timings must share a run and workload')
 
         raw_profiles = [cell.get('measurement_profile')] + [
             operand.get('measurement_profile') for operand in operand_cells
@@ -264,6 +301,7 @@ class State:
         self.provenance: typing.Dict[str, typing.List[str]] = {}
         self.disclosed: typing.List[str] = []
         self.stale_keys: typing.Set[str] = set()
+        self.stale_runs_logged: typing.Set[str] = set()
 
         policy = _obj(payload.get('policy'), 'policy')
         max_age = policy.get('max_age_days')
@@ -348,7 +386,7 @@ def format_cell(cell: JSONObject) -> str:
     unit = cell['unit']
     assert isinstance(value, (int, float)) and isinstance(decimals, int) and isinstance(unit, str)
     text = '{:.{}f}'.format(float(value), decimals)
-    return '{}{}'.format(text, unit) if unit == 'x' else '{} {}'.format(text, unit)
+    return text if unit == 'fraction' else ('{}{}'.format(text, unit) if unit == 'x' else '{} {}'.format(text, unit))
 
 
 def check_reference(state: State, key: str, docname: str, lineno: int,
@@ -378,8 +416,7 @@ def check_reference(state: State, key: str, docname: str, lineno: int,
             if reasons and not state.remeasure_issue:
                 state.fail(
                     '{}:{}: {!r} is stale but policy.remeasure_issue is missing; stale '
-                    'numbers stay published only with their measured date, staleness label, '
-                    'and linked re-measure issue'.format(docname, lineno, key))
+                    'numbers stay published only while a re-measure issue tracks them'.format(docname, lineno, key))
             elif reasons:
                 state.stale_keys.add(key)
 

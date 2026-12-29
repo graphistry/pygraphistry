@@ -29,6 +29,9 @@ class TestClientSession:
     # Basic config proxy                                                    #
     # --------------------------------------------------------------------- #
 
+    def test_api_version_reads_default_client(self):
+        assert graphistry.api_version() == PyGraphistry.api_version() == 3
+
     def test_config_dict_access(self):
         """
         The session proxy still behaves like a mapping for read access.

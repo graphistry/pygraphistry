@@ -241,6 +241,13 @@ It is easy to turn arbitrary data into insightful graphs. PyGraphistry comes wit
     G3 = g.to_cugraph()
     ```
 
+* Choose a PageRank backend from the dataframe engine or explicitly
+
+    ```python
+    g.compute_pagerank(backend='auto')                  # CPU prefers GraphBLAS, SciPy, NetworKit, then igraph
+    g.compute_pagerank(backend='cugraph', engine='cudf') # GPU
+    ```
+
 * [Apache Arrow](https://arrow.apache.org/)
 
     ```python
@@ -338,7 +345,7 @@ It is easy to turn arbitrary data into insightful graphs. PyGraphistry comes wit
     ```
 
     ```python
-    g.endpoint('my_fn', {'arg': 'val'}, {'edges': '@@eList'}).plot()
+    g.gsql_endpoint('my_fn', {'arg': 'val'}, {'edges': '@@eList'}).plot()
     ```
 
 * [igraph](http://igraph.org)
@@ -1568,9 +1575,9 @@ g.layout_graphviz('dot', render_to_disk=True, path='./graph.png', format='render
 assert 'color' in g._edges.columns and 'shape' in g._nodes.columns
 g.layout_graphviz(
   'dot',
-  graph_attrs={},
-  node_attrs={'color': 'green'},
-  edge_attrs={}).plot()
+  graph_attr={},
+  node_attr={'color': 'green'},
+  edge_attr={}).plot()
 
 help(g.layout_graphviz)
 ```

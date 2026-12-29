@@ -198,7 +198,10 @@ ordinary adjacency indexes and retain the same results. GFQL still applies the
 complete edge predicate after lookup.
 The ``typed:`` rows in ``show_indexes()`` report incremental CSR bytes; they
 share the ordinary adjacency's neighbor arrays. Build for the engine used by
-the query, and rebuild after binding a new edge frame or changing edges in place.
+the query. Binding a replacement edge frame invalidates prior sidecars
+automatically; after an in-place edit on the same bound frame, recover with
+``g = g.drop_index().gfql_index_all()`` and request the typed sidecars again
+if needed.
 
 Select node types or labels
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -401,15 +404,20 @@ When indexes go stale
 
 An index serves a graph only while that graph has the tables the index was built from:
 
-- If you bind new edges with ``.edges(...)``, the edge indexes become invalid. If you
-  bind new nodes with ``.nodes(...)``, the node indexes become invalid. GFQL ignores an
-  invalid index.
-- If you change a bound table in place, rebuild its indexes. GFQL may not detect
-  in-place edits.
+- Bound tables are treated as immutable. An ordinary ``gfql_index_all()`` builds the
+  standard indexes without content comparisons and preserves valid optional indexes
+  (such as typed adjacency sidecars).
+- If you bind a replacement edges frame with ``.edges(...)``, the edge indexes become
+  invalid (and likewise ``.nodes(...)`` invalidates node indexes). GFQL ignores an
+  invalid index, and calling ``gfql_index_all()`` rebuilds the standard indexes for the
+  new frame.
+- If you change a bound table in place, GFQL does not compare frame contents and may
+  reuse stale indexes. Recover explicitly with ``g = g.drop_index().gfql_index_all()``,
+  and request any optional typed indexes again (for example,
+  ``gfql_index_edges(..., type_column=..., type_values=...)``) if needed.
 - ``g.show_indexes()`` shows this in the ``valid`` column. The ``usable`` column also
   checks that the index was built for the engine the query will run on; when it is
   ``False``, ``reason`` says why. ``show_indexes(engine=...)`` checks a specific engine.
-- To rebuild, call ``gfql_index_all()`` again on the new graph.
 
 .. doc-test: skip
 
@@ -521,6 +529,43 @@ tests:
 - ``col_stats_absent`` / ``col_stats_stale`` / ``col_stats_insufficient`` /
   ``col_stats_served`` -- the column statistics (below) are missing, out of date, not
   enough for this query, or used to answer it.
+
+Inspect local Polars collections
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``gfql_explain`` executes the query locally. To inspect the Polars work that GFQL
+collects, request a trace on a local graph:
+
+.. code-block:: python
+
+   import graphistry
+   import polars as pl
+   from graphistry import n, e_forward
+
+   plan_edges = pl.DataFrame({"s": [1, 2], "d": [2, 3]}).lazy()
+   plan_nodes = pl.DataFrame({"id": [1, 2, 3], "kind": ["a", "b", "b"]}).lazy()
+   plan_graph = graphistry.edges(plan_edges, "s", "d").nodes(plan_nodes, "id")
+   plan_report = plan_graph.gfql_explain(
+       [n({"kind": "a"}), e_forward(), n()],
+       engine="polars", include_engine_plans=True,
+   )
+   print(plan_report["error"], plan_report["total_ms"], plan_report["collect_ms"])
+   for step in plan_report["engine_plans"]:
+       print(step["op"], step["engine"], step["output_shape"], step["elapsed_ms"])
+       print(step["plan"])
+
+For example, a node collection on Polars 1.42 can show
+``DF ["id", "kind"]; PROJECT */2 COLUMNS`` with shape ``(3, 2)``.
+A ``collect_all`` entry has a list of shapes. The engine indicates the requested
+collection mode. A GPU label alone cannot confirm GPU execution. Plan text varies
+by version and may contain paths or filter values. Review it before sharing.
+
+``total_ms`` includes planning and tracing. ``collect_ms`` sums the timed GFQL
+collections. Other work, including plan formatting, contributes to the difference.
+On pandas and cuDF the list is empty. Omit the flag to omit all three extra fields.
+
+The flag applies only to local ``gfql_explain``. Remote GFQL graph and shape calls
+return data or counts and do not provide this diagnostic report.
 
 Column statistics
 ~~~~~~~~~~~~~~~~~

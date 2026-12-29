@@ -7,6 +7,8 @@ parsed every source as an expression, splitting ``analysis.cohorts.Activist`` at
 missing columns ``analysis`` and ``Vax``.
 """
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -26,9 +28,9 @@ except ImportError:
 ENGINES = [
     "pandas",
     pytest.param("cudf", marks=pytest.mark.skipif(
-        os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1 and a CUDA device")),
+        not CUDF_LANE, reason="requires TEST_CUDF=1 and a CUDA device")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
-        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1 and cudf-polars")),
+        not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")),
     pytest.param("polars", marks=pytest.mark.skipif(not HAS_POLARS, reason="polars not installed")),
 ]
 
@@ -63,6 +65,13 @@ def _max_per_kind(g, query, engine):
     assert type(df).__module__.split(".")[0] == expected_module
     pdf = df.to_pandas() if hasattr(df, "to_pandas") else df
     return sorted((r["kind"], r["m"]) for r in pdf.to_dict("records"))
+
+
+def _cudf_polars_supports_coalesce() -> bool:
+    from importlib.metadata import version
+
+    major, minor = (int(part) for part in version("cudf-polars").split(".")[:2])
+    return (major, minor) >= (26, 10)
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -188,7 +197,7 @@ def test_removed_literal_source_falls_back_to_visible_expression_operands(engine
     assert _max_per_kind(g, query, engine) == [("a", 24), ("b", 48)]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
 def test_dotted_aggregate_after_graph_path_uses_strict_gpu_collect(monkeypatch):
     import polars as pl
 
@@ -224,7 +233,7 @@ def test_dotted_aggregate_after_graph_path_uses_strict_gpu_collect(monkeypatch):
 
 @pytest.mark.parametrize("connected", [False, True])
 @pytest.mark.parametrize("source", ["plain", "x.y.Dotted", "a + b"])
-@pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
 def test_aggregate_itself_collects_on_gpu(monkeypatch, connected, source):
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
@@ -558,7 +567,7 @@ def test_literal_looking_numeric_columns_execute_without_type_rejection(engine, 
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("source,expected,gpu_supported", [
     ("x.y + 1", [31, 41], True),
-    # cudf-polars 26 declines coalesce; validation must still accept the expression.
+    # cudf-polars 26.02 declines coalesce; 26.10+ executes it on GPU.
     ("coalesce(x.y, 0) + a", [33, 44], False),
     ("CASE WHEN a > 2 THEN x.y ELSE 0 END", [30, 40], True),
 ])
@@ -573,6 +582,12 @@ def test_qualified_aggregate_expression_uses_visible_full_column(
     query = _max_by_kind(source)
     assert _validates_clean(g, query)
     if engine == "polars-gpu" and not gpu_supported:
+        if _cudf_polars_supports_coalesce():
+            assert _max_per_kind(g, query, engine) == (
+                [] if empty else list(zip(["a", "b"], expected))
+            )
+            return
+
         from graphistry.compute.exceptions import GFQLUnsupportedError
 
         with pytest.raises(GFQLUnsupportedError) as exc:

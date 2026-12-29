@@ -180,7 +180,6 @@ Quick Start
 ::
 
     import graphistry
-    from graphistry import KeplerLayer
     import pandas as pd
 
     cities = pd.DataFrame({
@@ -193,7 +192,7 @@ Quick Start
          .nodes(cities, "id")
          .bind(point_latitude="latitude", point_longitude="longitude")
          .encode_kepler_dataset(id="cities", type="nodes")
-         .encode_kepler_layer(KeplerLayer({
+         .encode_kepler_layer({
              "id": "city-points",
              "type": "point",
              "config": {
@@ -201,7 +200,7 @@ Quick Start
                  "columns": {"lat": "latitude", "lng": "longitude"},
                  "visConfig": {"radius": 10, "opacity": 0.8}
              }
-         }))
+         })
          .layout_settings(play=0))
 
     g.plot()
@@ -222,7 +221,7 @@ Visualize nodes as points on a map with explicit layer configuration:
     g = (graphistry
         .nodes(cities, "city")
         .encode_kepler_dataset(id="nodes", type="nodes", label="Cities")
-        .encode_kepler_layer(KeplerLayer({
+        .encode_kepler_layer({
             "id": "node-layer",
             "type": "point",
             "config": {
@@ -231,7 +230,7 @@ Visualize nodes as points on a map with explicit layer configuration:
                 "color": [255, 0, 0],
                 "columns": {"lat": "latitude", "lng": "longitude"}
             }
-        }))
+        })
         .layout_settings(play=0))
     g.plot()
 
@@ -253,15 +252,15 @@ Visualize edges as arcs between locations:
          .bind(point_latitude="latitude", point_longitude="longitude")
          .encode_kepler_dataset(id="cities", type="nodes")
          .encode_kepler_dataset(id="flights", type="edges", map_node_coords=True)
-         .encode_kepler_layer(KeplerLayer({
+         .encode_kepler_layer({
              "id": "points",
              "type": "point",
              "config": {
                  "dataId": "cities",
                  "columns": {"lat": "latitude", "lng": "longitude"}
              }
-         }))
-         .encode_kepler_layer(KeplerLayer({
+         })
+         .encode_kepler_layer({
              "id": "arcs",
              "type": "arc",
              "config": {
@@ -273,7 +272,7 @@ Visualize edges as arcs between locations:
                      "lng1": "edgeTargetLongitude"
                  }
              }
-         }))
+         })
          .layout_settings(play=0))
     g.plot()
 
@@ -293,7 +292,7 @@ Aggregate points into hexagonal bins for density visualization:
     g = (graphistry
         .nodes(locations, "location")
         .encode_kepler_dataset(id="nodes", type="nodes", label="Locations")
-        .encode_kepler_layer(KeplerLayer({
+        .encode_kepler_layer({
             "id": "density-layer",
             "type": "hexagon",
             "config": {
@@ -305,7 +304,7 @@ Aggregate points into hexagonal bins for density visualization:
                     "elevationScale": 5
                 }
             }
-        }))
+        })
         .layout_settings(play=0))
     g.plot()
 
@@ -329,14 +328,14 @@ Visualize countries and states with built-in geographic data:
              resolution=10,  # High resolution
              filter_countries_by_col="country"
          )
-         .encode_kepler_layer(KeplerLayer({
+         .encode_kepler_layer({
              "id": "choropleth",
              "type": "geojson",
              "config": {
                  "dataId": "countries",
                  "columns": {"geojson": "_geojson"}
              }
-         })))
+         }))
 
 Options and Config
 ~~~~~~~~~~~~~~~~~~

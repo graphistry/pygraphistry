@@ -3,15 +3,137 @@
 # ruff: noqa: F821
 from __future__ import annotations
 
-from typing import Mapping, Tuple
+import re
+from dataclasses import replace
+from typing import AbstractSet, Any, List, Mapping, Optional, Sequence, Set, Tuple
 
-from graphistry.compute.ast import ASTNode, ASTObject
+from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, distinct, return_, with_
+from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher import lowering as _lowering
-from graphistry.compute.gfql.cypher.ast import CypherQuery
-from graphistry.compute.gfql.cypher.lowering import _ProjectionPlan
+from graphistry.compute.gfql.cypher.ast import CypherQuery, OrderByClause, ReturnItem
+from graphistry.compute.gfql.cypher.lowering import ResultProjectionColumn, ResultProjectionPlan, _ProjectionPlan
+from graphistry.compute.gfql.cypher.return_order import written_return_order
+from graphistry.compute.gfql.expr_parser import (
+    ExprNode,
+    GFQLExprParseError,
+    Identifier,
+    PropertyAccessExpr,
+    iter_expr_children,
+)
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
 globals().update(vars(_lowering))
+
+def _node_property_expr_aliases(
+    expr_text: str,
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, object]],
+    line: int,
+    column: int,
+) -> Optional[Set[str]]:
+    """Node aliases read as ``alias.prop`` in a scalar expression over node properties.
+
+    Returns ``None`` for anything else: bare alias refs, edge aliases, nested
+    property chains, or expressions that do not parse here. Those keep the
+    conservative source-table path.
+    """
+    try:
+        node = _lowering._parse_row_expr(
+            expr_text,
+            params=params,
+            alias_targets=alias_targets,
+            allow_missing_params=True,
+            field="RETURN",
+            line=line,
+            column=column,
+        )
+    except (GFQLValidationError, GFQLExprParseError, ImportError):
+        return None
+    aliases: Set[str] = set()
+    valid = True
+
+    def _visit(current: ExprNode) -> None:
+        nonlocal valid
+        if not valid:
+            return
+        if isinstance(current, PropertyAccessExpr):
+            if (
+                isinstance(current.value, Identifier)
+                and current.value.name in alias_targets
+                and isinstance(alias_targets[current.value.name], ASTNode)
+            ):
+                aliases.add(current.value.name)
+                return
+            valid = False
+            return
+        if isinstance(current, Identifier):
+            if current.name in alias_targets:
+                valid = False
+            return
+        for child in iter_expr_children(current):
+            _visit(child)
+
+    _visit(node)
+    return aliases if valid else None
+
+
+def _projection_reads_node_properties(
+    items: Sequence[ReturnItem],
+    order_by: Optional[OrderByClause],
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    relationship_count: int,
+    params: Optional[Mapping[str, object]],
+    bag_preserving_whole_row_aliases: AbstractSet[str],
+    allow_shadowed_order_by_aliases: bool = False,
+) -> bool:
+    """Check projection and ordering expressions for binding-row eligibility."""
+    texts = [(item.expression.text, item.span.line, item.span.column, alias_targets) for item in items]
+    if order_by is not None:
+        # A projected name shadows a MATCH variable in ORDER BY, including inside expressions.
+        order_targets = alias_targets
+        if allow_shadowed_order_by_aliases:
+            outputs = {item.alias for item in items if item.alias is not None}
+            order_targets = {name: target for name, target in alias_targets.items() if name not in outputs}
+        texts.extend(
+            (order_item.expression.text, order_item.span.line, order_item.span.column, order_targets)
+            for order_item in order_by.items
+        )
+    saw_node_prop_ref = False
+    for text, line, column, targets in texts:
+        stripped = text.strip()
+        if stripped in bag_preserving_whole_row_aliases and isinstance(targets.get(stripped), ASTNode):
+            saw_node_prop_ref = True
+            continue
+        if stripped == "*" or stripped in targets:
+            return False
+        tokens = {
+            tok for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", stripped)
+            if tok in targets
+        }
+        if not tokens:
+            continue
+        bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
+        if bare is not None and bare.group(1) in targets:
+            if isinstance(targets[bare.group(1)], ASTEdge) and relationship_count < 2:
+                return False
+            if not isinstance(targets[bare.group(1)], (ASTNode, ASTEdge)):
+                return False
+            saw_node_prop_ref = True
+            continue
+        prop_aliases = _node_property_expr_aliases(
+            stripped,
+            alias_targets=targets,
+            params=params,
+            line=line,
+            column=column,
+        )
+        if not prop_aliases:
+            return False
+        saw_node_prop_ref = True
+    return saw_node_prop_ref
+
 
 def _split_qualified_name(expr: str, *, line: int, column: int) -> Tuple[str, Optional[str]]:
     parts = expr.split(".")
@@ -208,6 +330,7 @@ def _build_projection_plan(
             node = _parse_row_expr(
                 item.expression.text,
                 params=params,
+                alias_targets=alias_targets,
                 field=f"{clause.kind}.items",
                 line=item.span.line,
                 column=item.span.column,
@@ -678,7 +801,7 @@ def _optional_projection_row_guard_plan(
             span=base_clause.span,
             optional=False,
             pattern_aliases=((base_clause.pattern_aliases[idx] if idx < len(base_clause.pattern_aliases) else None),),
-            pattern_alias_kinds=(_match_pattern_alias_kinds(base_clause)[idx],),
+            pattern_alias_kinds=(base_clause.resolved_pattern_alias_kinds[idx],),
         )
         base_chains.append(Chain(lower_match_clause(pattern_clause, params=params)))
     return OptionalProjectionRowGuardPlan(base_chains=tuple(base_chains))
@@ -769,6 +892,75 @@ def _whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
         [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
         + _whole_node_distinct_temporary_names(plan)
     )
+
+
+def _joined_rows_return(
+    query: CypherQuery,
+    *,
+    plan: _ProjectionPlan,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- user query parameters
+) -> Tuple[List[ASTObject], Optional[ResultProjectionPlan]]:
+    """RETURN over the joined rows of a connected OPTIONAL MATCH, and how to read its result.
+
+    A whole node is read from the joined rows after the row steps ran, so its other columns
+    wait under temporary names that no joined column has.
+    """
+    row_steps: List[ASTObject] = []
+    projection: Optional[ResultProjectionPlan] = None
+    if plan.whole_row_output_names:
+        temporary = {
+            name: temporary_name
+            for (name, _), temporary_name in zip(plan.projection_items, _whole_node_distinct_temporary_names(plan))
+        }
+        if temporary:
+            row_steps.append(with_(_whole_node_distinct_temporary_items(plan), extend=True))
+        if query.return_.distinct:
+            row_steps.append(distinct(subset=_whole_node_distinct_keys(plan)))
+        projection = _result_projection_plan(plan, alias_targets=alias_targets)
+        dotted = {temporary[name]: name for name in temporary if _returned_node_with_prefix_of(plan, name) is not None}
+        columns = [column for column in projection.columns if column.kind == "whole_row"] + [
+            ResultProjectionColumn(
+                output_name=temporary_name if temporary_name in dotted else name, kind="expr", source_name=temporary_name,
+            )
+            for name, temporary_name in temporary.items()
+        ]
+        entity_alias = plan.whole_row_sources[plan.whole_row_output_names[0]]
+        projection = replace(
+            projection,
+            alias=entity_alias,
+            table="nodes" if isinstance(alias_targets[entity_alias], ASTNode) else "edges",
+            columns=tuple(written_return_order(
+                query.return_, columns, name=lambda column: dotted.get(column.output_name, column.output_name),
+            )),
+            dotted_columns=tuple(
+                (temporary_name, name, _is_field_of_a_returned_node(query, plan=plan, name=name))
+                for temporary_name, name in dotted.items()
+            ),
+        )
+        plan = replace(plan, output_to_source_property=temporary, output_to_expr_source={})
+    else:
+        row_steps.append(return_(plan.projection_items))
+        if query.return_.distinct:
+            row_steps.append(distinct())
+    if query.order_by is not None:
+        row_steps.append(
+            _lowering._lower_order_by_clause(query.order_by, plan=plan, alias_targets=alias_targets, params=params)
+        )
+    _lowering._append_page_ops(row_steps, query=query, params=params)
+    return row_steps, projection
+
+
+def _returned_node_with_prefix_of(plan: _ProjectionPlan, name: str) -> Optional[str]:
+    """The whole node ``a`` when column ``name`` is written like one of its fields, ``a.x``."""
+    return next((output for output in plan.whole_row_output_names if name.startswith(f"{output}.")), None)
+
+
+def _is_field_of_a_returned_node(query: CypherQuery, *, plan: _ProjectionPlan, name: str) -> bool:
+    """Whether column ``name``, written like a field of a returned node, holds that field."""
+    output_name = _returned_node_with_prefix_of(plan, name)
+    item = next(item for item in query.return_.items if (item.alias or item.expression.text) == name)
+    return item.expression.text == plan.whole_row_sources[output_name] + name[len(output_name):]
 
 
 def _plan_with_visible_projected_columns(

@@ -7,12 +7,14 @@ from typing import Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING, cast
 
 from graphistry.Engine import Engine, EngineAbstract, df_concat, resolve_engine
 from graphistry.Plottable import Plottable
+from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, Direction
 from graphistry.compute.chain_fast_paths import (
     _ids_to_key_array, _index_edge_rows, _index_node_rows, _record_native_seed_lane,
     _resident_node_id_index, _resident_seed_indexes, _seed_node_rows, _seeded_scalar_filters, _seeded_seed_filters,
     _tag_fast_path_aliases, SeededReturn,
 )
+from graphistry.compute.predicates.is_in import integer_column_isin_options
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT, ScalarFilterDict, SeriesT
 from .admission import _indexed_kernel_admits, native_fast_path_admits
 
@@ -58,6 +60,7 @@ def _seeded_typed_hop_pandas_cudf(
     pandas/cuDF DataFrame API (no numpy array drops) so the same body runs on both
     engines. Returns None to fall back for anything it does not cover (predicates,
     undirected, missing columns) — the caller then runs the general branch."""
+    from graphistry.compute.filter_by_dict import _pandas_eq_scalar
     if direction == "undirected":
         return None
 
@@ -81,9 +84,9 @@ def _seeded_typed_hop_pandas_cudf(
         if edges is not None:
             if ef:
                 for k, v in ef.items():
-                    edges = edges[edges[k] == v]
+                    edges = edges[_pandas_eq_scalar(edges[k], v)]
             if 'cudf' in str(type(edges).__module__):
-                import cudf as _cd  # type: ignore
+                import cudf as _cd
                 endpoint_ids = _cd.concat([edges[src], edges[dst]])
             else:
                 import pandas as _pd
@@ -96,13 +99,13 @@ def _seeded_typed_hop_pandas_cudf(
         if n0f:
             seed_nodes = nodes_df
             for seed_col, seed_val in sorted(n0f.items(), key=lambda kv: 0 if kv[0] == node else 1):
-                seed_nodes = seed_nodes[seed_nodes[seed_col].isin(list(seed_val))] if isinstance(seed_val, tuple) else seed_nodes[seed_nodes[seed_col] == seed_val]
+                seed_nodes = seed_nodes[seed_nodes[seed_col].isin(integer_column_isin_options(seed_nodes[seed_col], list(seed_val)))] if isinstance(seed_val, tuple) else seed_nodes[_pandas_eq_scalar(seed_nodes[seed_col], seed_val)]
             edges = candidates[candidates[from_col].isin(seed_nodes[node].dropna())]
         else:
             edges = candidates
         if ef:  # typed edge (edge_match) — now on the reduced frontier
             for k, v in ef.items():
-                edges = edges[edges[k] == v]
+                edges = edges[_pandas_eq_scalar(edges[k], v)]
 
         # membership sets are dropna()'d: null ids never link, matching the full path's joins
         cand = nodes_df[
@@ -119,14 +122,17 @@ def _seeded_typed_hop_pandas_cudf(
     if n2f:  # destination-node filter (to-side)
         n2_cand = cand
         for k, v in n2f.items():
-            n2_cand = n2_cand[n2_cand[k] == v]
+            n2_cand = n2_cand[_pandas_eq_scalar(n2_cand[k], v)]
         n2_ok = n2_cand[node]
     else:
         n2_ok = cand[node]
     to_vals = edges[to_col]
     keep = edges[src].isin(cand[node].dropna()) & edges[dst].isin(cand[node].dropna()) & to_vals.isin(n2_ok.dropna())
     edges = edges[keep]
-    cand = cand[cand[node].isin(edges[src]) | cand[node].isin(edges[dst])]
+    engine = resolve_engine(EngineAbstract.AUTO, edges)
+    src_ids = endpoint_membership_domain(edges[src], engine)
+    dst_ids = endpoint_membership_domain(edges[dst], engine)
+    cand = cand[cand[node].isin(src_ids) | cand[node].isin(dst_ids)]
     return g.nodes(cand).edges(edges)
 
 
@@ -136,6 +142,7 @@ def _seeded_hop_tail_numeric(
     """Validate numeric endpoints using arrays native to the frame backend."""
     import pandas as pd
     from graphistry.Engine import resolve_engine
+    from graphistry.compute.filter_by_dict import _pandas_eq_scalar
     from graphistry.compute.gfql.index.engine_arrays import array_namespace
 
     pandas_frames = isinstance(cand, pd.DataFrame) and isinstance(edges, pd.DataFrame)
@@ -160,7 +167,7 @@ def _seeded_hop_tail_numeric(
         col = cand[k]
         if col.dtype.kind not in "iufb" and not isinstance(v, str):
             return None
-        matches = (col == v).fillna(False)
+        matches = _pandas_eq_scalar(col, v).fillna(False)
         n2_mask &= matches.to_numpy(dtype=bool) if pandas_frames else matches.values
     valid = ids[~xp.isnan(ids)] if ids.dtype.kind == "f" else ids
     n2_ok = ids[n2_mask]
@@ -182,6 +189,7 @@ def _seeded_typed_return_dst_pandas_cudf(
     seed-node gather, no Plottable round-trip — so the seeded cypher projection
     lands sub-ms. Engine-generic (pandas + cuDF): only the shared DataFrame API,
     no numpy array drops. Returns ``(dst_node_rows, edges)`` or None to fall back."""
+    from graphistry.compute.filter_by_dict import _pandas_eq_scalar
     if direction == "undirected":
         return None
     nodes_df, edges_df = g._nodes, g._edges
@@ -209,7 +217,7 @@ def _seeded_typed_return_dst_pandas_cudf(
         if edges is not None:
             if ef:
                 for k, v in ef.items():
-                    edges = edges[edges[k] == v]
+                    edges = edges[_pandas_eq_scalar(edges[k], v)]
             dstn = _index_node_rows(nid, edges[to_col], xp, idx_engine, nodes_df)
     if dstn is None:
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
@@ -217,7 +225,7 @@ def _seeded_typed_return_dst_pandas_cudf(
         edges = candidates[candidates[from_col].isin(seed_nodes[node].dropna())]
         if ef:
             for k, v in ef.items():
-                edges = edges[edges[k] == v]
+                edges = edges[_pandas_eq_scalar(edges[k], v)]
         # destination nodes: real nodes that are to-endpoints of the surviving edges
         dstn = nodes_df[nodes_df[node].isin(edges[to_col].dropna())]
     assert edges is not None and dstn is not None  # both branches above assign
@@ -229,7 +237,7 @@ def _seeded_typed_return_dst_pandas_cudf(
             )
     if n2f:
         for k, v in n2f.items():
-            dstn = dstn[dstn[k] == v]
+            dstn = dstn[_pandas_eq_scalar(dstn[k], v)]
     edges = edges[edges[to_col].isin(dstn[node].dropna())]
     dstn = dstn[dstn[node].isin(edges[to_col].dropna())].drop_duplicates(subset=[node])
     return dstn, edges, seed_nodes, kernel_admits
@@ -322,7 +330,8 @@ def _try_chain_fast_path(
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
         edges = property_candidate_frame(g, "edges", g._edges, e1.edge_match, engine_concrete)
         if n0.filter_dict:
-            from_ids = filter_by_dict(g._nodes, n0.filter_dict, engine_abs)[node]
+            from_ids = endpoint_membership_domain(
+                filter_by_dict(g._nodes, n0.filter_dict, engine_abs)[node], engine_concrete)
             edges = edges[edges[from_col].isin(from_ids)]
         if e1.edge_match:
             edges = filter_by_dict(edges, e1.edge_match, engine_abs)
@@ -330,26 +339,27 @@ def _try_chain_fast_path(
             to_present = edges[to_col].dropna().unique()
             to_nodes = filter_by_dict(
                 g._nodes[g._nodes[node].isin(to_present)], n2.filter_dict, engine_abs)
-            edges = edges[edges[to_col].isin(to_nodes[node])]
+            edges = edges[endpoint_isin(edges[to_col], to_nodes[node], engine_concrete)]
         ep = concat([
             edges[[src]].rename(columns={src: node}),
             edges[[dst]].rename(columns={dst: node}),
         ]).drop_duplicates()
-        cand = g._nodes[g._nodes[node].isin(ep[node])].drop_duplicates(subset=[node])
+        cand = g._nodes[endpoint_isin(
+            g._nodes[node], ep[node], engine_concrete)].drop_duplicates(subset=[node])
         valid = cand[node].dropna()
         edges = edges[edges[src].isin(valid) & edges[dst].isin(valid)]
         final = concat([
             edges[[src]].rename(columns={src: node}),
             edges[[dst]].rename(columns={dst: node}),
         ]).drop_duplicates()
-        nodes = cand[cand[node].isin(final[node])]
+        nodes = cand[endpoint_isin(cand[node], final[node], engine_concrete)]
         return _tag_fast_path_aliases(
             g.nodes(nodes).edges(edges), alias_n0, alias_e1, alias_n2, src, dst, node, direction)
     endpoints = concat([
         edges[[src]].rename(columns={src: node}),
         edges[[dst]].rename(columns={dst: node}),
     ]).drop_duplicates()
-    nodes = g._nodes[g._nodes[node].isin(endpoints[node])]
+    nodes = g._nodes[endpoint_isin(g._nodes[node], endpoints[node], engine_concrete)]
     nodes = nodes.drop_duplicates(subset=[node])  # the full path's merge collapses duplicate node-id rows
     return _tag_fast_path_aliases(
         g.nodes(nodes).edges(edges), alias_n0, alias_e1, alias_n2, src, dst, node, direction)

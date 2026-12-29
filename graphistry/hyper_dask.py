@@ -3,7 +3,7 @@
 #
 
 from types import FrameType
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Hashable, List, Optional, Sequence, Tuple
 from typing_extensions import Literal
 from .Engine import Engine, EngineAbstractType, DataframeLike, DataframeLocalLike, resolve_input_engine, df_to_engine
 import numpy as np, pandas as pd, pyarrow as pa, sys, warnings
@@ -154,7 +154,7 @@ def format_entities_from_col(
             [(
                 c,
                 base_df[c].dtype.name,
-                meta[c].dtype.name  # type: ignore
+                meta[c].dtype.name
             ) for c in missing_cols])
         for c in base_df:
             logger.debug('test base_df2 col [ %s ]: %s', c, base_df[c].dtype)
@@ -169,7 +169,7 @@ def format_entities_from_col(
         c: coerce_col_safe(
             base_df[c],
             meta[c].dtype)
-            if base_df[c].dtype.name != meta[c].dtype.name  # type: ignore
+            if base_df[c].dtype.name != meta[c].dtype.name
             else base_df[c]
         for c in missing_cols
     })
@@ -431,18 +431,21 @@ def format_hyperedges(
         if drop_na:
             logger.debug('dropping na [ %s ] from available [ %s]  (fields: [ %s ])', col, raw.columns, fields)
             raw = raw.dropna(subset=[col])
-        raw = raw.copy()
-        if is_using_categories:
-            raw[defs.edge_type] = col2cat(cat_lookup, col)
-            raw[defs.category] = col
-        else:
-            raw[defs.edge_type] = col
+        # Read the entity before writing: ``col`` can have the name of a column written here.
         try:
-            raw[defs.attrib_id] = (col2cat(cat_lookup, col) + defs.delim) + raw[col].astype(str).fillna(defs.null_val).astype(str)
+            attrib_ids = (col2cat(cat_lookup, col) + defs.delim) + raw[col].astype(str).fillna(defs.null_val).astype(str)
         except NotImplementedError:
             logger.warning('Did not create hyperedges for column %s as does not support astype(str)', col)
             continue
-        if drop_edge_attrs:
+        written = {
+            defs.edge_type: col2cat(cat_lookup, col) if is_using_categories else col,
+            **({defs.category: col} if is_using_categories else {}),
+            defs.attrib_id: attrib_ids,
+        }
+        raw = raw.copy()
+        for name, values in written.items():
+            raw[name] = values
+        if drop_edge_attrs and col not in written:
             logger.debug('dropping val col [ %s ] from [ %s ]', col, raw.columns)
             raw = raw.drop(columns=[col])
             logger.debug('dropped => [ %s ]', raw.columns)
@@ -501,16 +504,21 @@ def format_direct_edges(
             raw = events[ fields ]
             if drop_na:
                 raw = raw.dropna(subset=[col1, col2])
+            # Read both entities before writing: a column can have the name of one written here.
+            written = {
+                defs.edge_type: (
+                    col2cat(cat_lookup, col1) + defs.delim + col2cat(cat_lookup, col2)
+                    if is_using_categories else col1 + defs.delim + col2
+                ),
+                **({defs.category: col1 + defs.delim + col2} if is_using_categories else {}),
+                defs.source: (col2cat(cat_lookup, col1) + defs.delim) + raw[col1].astype(str).fillna(defs.null_val),
+                defs.destination: (col2cat(cat_lookup, col2) + defs.delim) + raw[col2].astype(str).fillna(defs.null_val),
+            }
             raw = raw.copy()
-            if is_using_categories:
-                raw[defs.edge_type] = col2cat(cat_lookup, col1) + defs.delim + col2cat(cat_lookup, col2)
-                raw[defs.category] = col1 + defs.delim + col2
-            else:
-                raw[defs.edge_type] = col1 + defs.delim + col2
-            raw[defs.source] = (col2cat(cat_lookup, col1) + defs.delim) + raw[col1].astype(str).fillna(defs.null_val)
-            raw[defs.destination] = (col2cat(cat_lookup, col2) + defs.delim) + raw[col2].astype(str).fillna(defs.null_val)
+            for name, values in written.items():
+                raw[name] = values
             if drop_edge_attrs:
-                raw = raw.drop(columns=[col1, col2])
+                raw = raw.drop(columns=[col for col in (col1, col2) if col not in written])
             if debug and (engine in [Engine.DASK, Engine.DASK_CUDF]):
                 raw = raw.persist()
                 raw.compute()
@@ -648,7 +656,7 @@ def df_coercion(  # noqa: C901
     if engine == Engine.DASK:
         import dask.dataframe
         if isinstance(df, pd.DataFrame):
-            out = dask.dataframe.from_pandas(df, **{  # type: ignore[call-overload]
+            out = dask.dataframe.from_pandas(df, **{
                 **({'npartitions': npartitions} if npartitions is not None else {}) , 
                 **({'chunksize': chunksize} if chunksize is not None else {})
             })
@@ -772,6 +780,27 @@ class Hypergraph():
             .bind(point_title=defs.title))
 
 
+def stringify_column_names(
+    events: DataframeLike, entity_types: Optional[Sequence[Hashable]], defs: HyperBindings, engine: Engine
+) -> Tuple[DataframeLike, Optional[List[str]]]:
+    """Node IDs are built from column names, so non-string names are converted up front, in the options too."""
+    names = [str(c) for c in events.columns]
+    if len(set(names)) != len(names):
+        raise ValueError('hypergraph(): column names must stay unique when converted to strings, got %s' % list(events.columns))
+    renamed = dict(zip(events.columns, names))
+
+    def to_names(columns: Sequence[Hashable]) -> List[str]:
+        return [renamed.get(c, str(c)) for c in columns]
+
+    defs.skip = to_names(defs.skip)
+    defs.categories = {k: to_names(cols) for k, cols in defs.categories.items()}
+    if defs.edges is not None:
+        defs.edges = {renamed.get(k, str(k)): to_names(cols) for k, cols in defs.edges.items()}
+    events = shallow_copy(events, engine)
+    events.columns = names
+    return events, None if entity_types is None else to_names(entity_types)
+
+
 def hypergraph(
     g,
     raw_events: Optional[DataframeLike] = None,
@@ -841,6 +870,8 @@ def hypergraph(
 
     event_id_omitted = 'EVENTID' not in opts
     defs = HyperBindings(**opts)
+    if not isinstance(raw_events, pa.Table) and any(not isinstance(c, str) for c in raw_events.columns):
+        raw_events, entity_types = stringify_column_names(raw_events, entity_types, defs, engine_resolved)
     if event_id_omitted and defs.event_id in raw_events.columns:
         warnings.warn(
             f"hypergraph(): using input column '{defs.event_id}' as the event key because EVENTID is omitted. "
@@ -849,11 +880,11 @@ def hypergraph(
             stacklevel=_caller_stacklevel()
         )
     entity_types = [i for i in screen_entities(raw_events, entity_types, defs) if i != defs.event_id]
-    events = clean_events(raw_events, defs, dropna=drop_na, engine=engine_resolved, npartitions=npartitions, chunksize=chunksize, debug=debug)  # type: ignore
+    events = clean_events(raw_events, defs, dropna=drop_na, engine=engine_resolved, npartitions=npartitions, chunksize=chunksize, debug=debug)
     if debug and (engine in [ Engine.DASK, Engine.DASK_CUDF ]):
         logger.debug('==== events: %s', events.compute())
     
-    entities = format_entities(events, entity_types, defs, direct, drop_na, engine_resolved, npartitions, chunksize, debug)  # type: ignore
+    entities = format_entities(events, entity_types, defs, direct, drop_na, engine_resolved, npartitions, chunksize, debug)
 
     event_entities = None
     edges = None
@@ -872,9 +903,9 @@ def hypergraph(
         logger.debug('==== edges: %s', edges.compute() if engine_resolved in [Engine.DASK, Engine.DASK_CUDF] else edges)
 
     if verbose:
-        print('# links', len(edges))
-        print('# events', len(events))
-        print('# attrib entities', len(entities))
+        logger.debug('# links %s', len(edges))
+        logger.debug('# events %s', len(events))
+        logger.debug('# attrib entities %s', len(entities))
     return Hypergraph(
         g,
         defs, entities, event_entities, edges,

@@ -1,5 +1,5 @@
 {
- "contract_version": 4,
+ "contract_version": 5,
  "title": "pyg-bench published docs numbers",
  "summary": [
   "The boundary between this repository and the pygraphistry docs. pyg-bench MEASURES and",
@@ -59,12 +59,20 @@
  "cell_unit": [
   "ms",
   "s",
-  "x"
+  "x",
+  "fraction"
  ],
  "key_pattern": "^[a-z0-9][a-z0-9_]*(\\.[a-z0-9][a-z0-9_]*)+$",
  "date_pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
  "remeasure_issue_pattern": "^https://github\\.com/graphistry/pyg-bench/issues/[1-9][0-9]*$",
  "max_decimals": 4,
+ "gfql_pagerank_key_pattern": "^pagerank\\.(twitter|gplus)\\.gfql_[a-z0-9_]+(?:_vs_[a-z0-9_]+)?$",
+ "gfql_measurement_contract_required": [
+  "degree_quantile",
+  "pagerank_quantile",
+  "directed",
+  "source_sha"
+ ],
  "invariants": [
   {
    "id": "cell_names_a_known_run",
@@ -102,6 +110,11 @@
    "why": "pandas and polars are not interchangeable and the reader must be told which one ran"
   },
   {
+   "id": "gfql_pagerank_workload_is_pinned",
+   "rule": "Twitter and GPlus GFQL PageRank cells carry degree_quantile, pagerank_quantile, directed, and source_sha",
+   "why": "a PageRank timing is comparable only when its dataset selection and code source are explicit"
+  },
+  {
    "id": "measurement_is_dated",
    "rule": "run.measured_at matches date_pattern",
    "why": "staleness is checked against the MEASUREMENT date, not the export date"
@@ -133,7 +146,20 @@
   "why": "a stale measurement is a caveat, not permission to erase public evidence"
  }
  ],
+ "gplus_elapsed_time": {
+  "run": "filter-pagerank-059-20260904",
+  "measurement_contract": {
+   "degree_quantile": 0.995,
+   "directed": false,
+   "pagerank_quantile": 0.9995,
+   "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+  },
+  "measurement_profile": "filter-pagerank-resident-in-process",
+  "cpu_seconds": 34.1091,
+  "gpu_seconds": 2.4732
+ },
  "consumer_obligations": [
+  "For the exact gplus_elapsed_time record only, consumers may annotate pipeline timings with CPU seconds divided by GPU seconds. Keep selection disclosures and label the timing via a tooltip or equivalent. This annotation is ineligible for rankings and equivalent-result comparisons. Retire with pygraphistry#2022.",
   "Refuse to render a key the artifact does not contain \u2014 a missing number is a build failure, never blank text.",
   "When age (policy.max_age_days) or compute-drift staleness applies, render the cell with its value, measured date, a staleness label, and policy.remeasure_issue; never remove or refuse it.",
   "Refuse to render a non-board_quotable cell as a bare number; it may appear only through a role that labels it diagnostic-only.",

@@ -2,7 +2,21 @@
 from contextlib import contextmanager
 from typing import Iterable, Iterator, List, Tuple
 
-ROUTES = ("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-seeded", "polars-plain", "index-hop", "indexed-kernel", "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit")
+ROUTES = (
+    "polars-point-rows", "point-rows", "native-fast", "polars-single-node",
+    "polars-seeded", "polars-plain", "index-hop", "indexed-kernel",
+    "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit",
+    "bindings-skip-traversal", "edge-where-semijoin", "edge-where-pushdown",
+    "polars-order-insensitive",
+    "polars-row-finish-aggregate",
+    "q2-scheduled-precollect",
+    "polars-seed-first",
+    "polars-destination-first",
+    "polars-open-endpoint",
+    "polars-single-pass-hop",
+    "polars-open-node",
+    "polars-khop",
+)
 
 
 def _none(*a, **k):
@@ -30,6 +44,7 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
         out.append((chain_mod, "_try_chain_fast_path"))
     if "polars-single-node" in routes:
         out.append((pchain, "_single_node_polars"))
+        out.append((unified, "_execute_single_node_grouped_fast_path"))
     if "polars-seeded" in routes:
         out.append((pchain, "_try_seeded_chain_polars"))
     if "polars-plain" in routes:
@@ -43,13 +58,51 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "indexed-kernel" in routes:
         out.append((bindings, "_try_indexed_connected_bindings_state"))
     if "cypher-fast" in routes:
+        import graphistry.compute.gfql_fast_paths as gfql_fast_paths
         out += [(unified, name) for name in (
             "_execute_seeded_node_lookup_fast_path", "_execute_seeded_typed_hop_fast_path",
-            "_execute_single_hop_grouped_aggregate_fast_path", "_execute_two_hop_count_fast_path")]
+            "_execute_single_hop_grouped_aggregate_fast_path", "_execute_two_hop_count_fast_path",
+            "_execute_single_node_grouped_fast_path")]
+        out += [(gfql_fast_paths, name) for name in (
+            "_seeded_two_hop_distinct_count_polars",
+            "_seeded_two_hop_grouped_aggregate_polars")]
     if "cross-alias-or" in routes or "cypher-fast" in routes:
         out.append((or_bindings, "prepare_indexed_or_bindings"))
+    if "bindings-skip-traversal" in routes:
+        import graphistry.compute.gfql.rows_skip_traversal as rows_skip
+        out.append((rows_skip, "may_skip_unread_middle_traversal"))
     if "binding-limit" in routes or "cypher-fast" in routes:
         out.append((limit_bindings, "try_limited_bindings_state"))
+    if "edge-where-semijoin" in routes:
+        from graphistry.compute.gfql.same_path import multihop, where_filter
+        out += [(where_filter, "semijoin_eval_pairs"), (multihop, "semijoin_eval_pairs")]
+    if "edge-where-pushdown" in routes:
+        from graphistry.compute.gfql.cypher import row_pushdown
+        out.append((row_pushdown, "prepare_edge_join_predicates"))
+    if "polars-order-insensitive" in routes:
+        out.append((pchain, "_rows_order_unobserved"))
+    if "polars-row-finish-aggregate" in routes:
+        out.append((pchain, "_fused_row_finish_aggregate"))
+    if "q2-scheduled-precollect" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_apply_pre_collect_predicates"))
+    if "polars-seed-first" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_seed_first_restrict"))
+    if "polars-destination-first" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_destination_first_restrict"))
+    if "polars-open-endpoint" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths as hotpaths
+        out.append((hotpaths, "_open_endpoint_column"))
+    if "polars-single-pass-hop" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.hop_eager as hop_eager
+        out.append((hop_eager, "_single_hop_checking_matched_nodes"))
+    if "polars-open-node" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_defers_destination_check"))
+    if "polars-khop" in routes:
+        out.append((pchain, "try_khop_ball"))
     return out
 
 

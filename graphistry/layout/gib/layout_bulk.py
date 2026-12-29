@@ -71,8 +71,10 @@ def layout_bulk_mode(
     else:
         raise ValueError(f"Unsupported engine: {engine}")
 
-    positioned_graph = positioned_graph.nodes(
-        positioned_graph._nodes.assign(type=layout_name)
-    )
+    # record the layout used, unless the nodes already have their own 'type' column
+    if 'type' not in self._nodes.columns:
+        positioned_graph = positioned_graph.nodes(
+            positioned_graph._nodes.assign(type=layout_name)
+        )
 
     return positioned_graph._nodes

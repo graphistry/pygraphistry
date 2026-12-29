@@ -8,6 +8,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.Engine import Engine, s_cons
 from graphistry.compute.typing import SeriesT
 
@@ -279,6 +280,9 @@ def order_detect_native_temporal_mode(series: Any) -> Optional[str]:  # hygiene-
     dtype = getattr(series, "dtype", None)
     if dtype is None or not hasattr(series, "astype"):
         return None
+    # Arrow dates also report kind 'M', but compare as calendar dates, not instants.
+    if str(dtype).startswith(("date32[", "date64[")):
+        return "date"
     # pandas datetime64[ns] and DatetimeTZDtype both report kind 'M'; so does cuDF.
     if getattr(dtype, "kind", None) == "M":
         return "datetime_native"
@@ -386,11 +390,11 @@ def build_list_sort_columns(
             rename_map[col] = f"{key_prefix}_{int(col)}"
         key_wide = key_wide.rename(columns=rename_map)
         key_cols = [col for col in key_wide.columns if col != row_col]
-        key_frame = base[[row_col]].merge(key_wide, on=row_col, how="left", sort=False)
+        key_frame = gfql_merge_preserve_integer_payloads(base[[row_col]], key_wide, on=row_col, how="left", sort=False)
         for col in key_cols:
             key_frame[col] = key_frame[col].fillna("")
 
-    merged = work_df.assign(**{row_col: range(len(work_df))}).merge(
+    merged = gfql_merge_preserve_integer_payloads(work_df.assign(**{row_col: range(len(work_df))}),
         key_frame[[row_col] + key_cols],
         on=row_col,
         how="left",
@@ -522,15 +526,16 @@ def build_temporal_sort_columns(
             raise ValueError("date order_by duration support currently requires whole-day offsets")
         day_time_shift = nanosecond_shift // day_nanos
     else:
-        assert (
-            hour is not None
-            and minute is not None
-            and second is not None
-            and nanos is not None
-            and off_sign is not None
-            and off_hours is not None
-            and off_minutes is not None
-        )
+        if (  # pragma: no cover - every non-date mode parses time fields
+            hour is None
+            or minute is None
+            or second is None
+            or nanos is None
+            or off_sign is None
+            or off_hours is None
+            or off_minutes is None
+        ):
+            raise RuntimeError(f'temporal sort mode {mode!r} must parse time fields')
         sign_mult = off_sign.eq("-").astype("int64")
         sign_mult = sign_mult.where(sign_mult == 0, -1)
         sign_mult = sign_mult.where(sign_mult != 0, 1)
@@ -552,7 +557,8 @@ def build_temporal_sort_columns(
         out = work_df.assign(**{key_col: normalized_time_nanos.where(~null_mask, 9_223_372_036_854_775_000)})
         return out, [key_col]
 
-    assert year is not None and month is not None and day is not None
+    if year is None or month is None or day is None:
+        raise RuntimeError(f'temporal sort mode {mode!r} must parse date fields')
     if month_shift != 0:
         total_months = year * 12 + (month - 1) + month_shift
         year = total_months // 12

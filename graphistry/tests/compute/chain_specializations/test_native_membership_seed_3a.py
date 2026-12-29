@@ -13,7 +13,7 @@ import pytest
 
 import graphistry
 from graphistry import e_forward, n
-from graphistry.compute.chain_fast_paths import _seeded_seed_filters
+from graphistry.compute.chain_fast_paths import _index_answered_cudf_integral_membership, _seeded_seed_filters
 from graphistry.compute.predicates.is_in import is_in
 
 try:
@@ -212,3 +212,10 @@ def test_the_single_node_lane_records_its_decline_too(engine):
     indexed = bare.gfql_index_all()
     used, code, seams = _explain(indexed, ops, engine, "use")
     assert (used, code) == (True, "index_selected") and seams == ["native_seed_lookup"]
+
+
+def test_index_answered_integral_membership_helper():
+    seed = pd.DataFrame({"id": pd.Series([1, 2, 3], dtype="int64")})
+    assert _index_answered_cudf_integral_membership(seed, {"id": is_in([1, 2, 3])}, {"id": (1, 2, 3)})
+    assert _index_answered_cudf_integral_membership(seed, {"id": [1, 2, 3]}, {"id": (1, 2, 3)})
+    assert not _index_answered_cudf_integral_membership(seed, {"id": is_in([1, 2])}, {"id": (1, 2, 3)})

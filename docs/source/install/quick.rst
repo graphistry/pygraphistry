@@ -10,7 +10,7 @@ Before installing PyGraphistry, ensure your system meets the following minimum r
 
 - **Operating System**: Windows, macOS, Linux, or any Python-capable environment
 
-- **Python Version**: Python 3.8 or higher
+- **Python Version**: Python 3.8 or higher. Python 3.8 support is deprecated and will be removed in a future release, so use a newer version for new installs.
 
 - **Hardware**:
 

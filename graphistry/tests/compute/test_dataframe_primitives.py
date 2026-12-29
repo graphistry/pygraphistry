@@ -4,13 +4,14 @@ Tests for DataFrame type coercion primitives (safe_concat, safe_merge).
 These tests demonstrate the problem: raw pandas/cuDF operations fail when
 mixing DataFrame types. The primitives should handle type conversion automatically.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 import unittest
 import pandas as pd
 import pytest
 
 _CUDF = pytest.mark.skipif(
-    not (os.environ.get("TEST_CUDF") == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1"
 )
 

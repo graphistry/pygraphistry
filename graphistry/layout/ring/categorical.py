@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Collection, Dict, List, Optional, Union
 import numpy as np
 import pandas as pd
 
@@ -16,7 +16,7 @@ MAX_R_DEFAULT = 1000
 def gen_axis(
     order: List[str],  # if combine_unhandled, missing those, else, with
     val_to_r: Dict[Any, float],
-    unhandled: Set[Any],
+    unhandled: Collection[Any],
     combine_unhandled: bool,
     append_unhandled: bool,
     axis: Optional[Dict[Any, str]],
@@ -87,7 +87,7 @@ def ring_categorical(
 
     Uses GPU when cudf nodes are used, otherwise pandas
 
-    min_r, max_r are the first/last axis positions
+    min_r, max_r are the first/last axis positions; with a single ring, all nodes sit at min_r
 
     :g: Plottable
     :ring_col: Optional[str] Column name of nodes numerica-typed column; defaults to first numeric node column
@@ -180,37 +180,40 @@ def ring_categorical(
 
     @lru_cache()
     def unique() -> List[Any]:
-        s = g._nodes[ring_col].unique()
         if engine_concrete == Engine.PANDAS:
-            return list(s)
+            return list(g._nodes[ring_col].unique())
         elif engine_concrete == Engine.CUDF:
-            return list(s.to_pandas())
+            # drop_duplicates(keep='first') preserves first-appearance order across cuDF versions
+            return list(g._nodes[ring_col].drop_duplicates(keep='first').to_pandas())
         else:
             raise ValueError(f'Unexpected engine, expected "all", "pandas", or "cudf", received: {engine} => {engine_concrete}')
 
     if order is None:
-        order = unique()
+        order = list(unique())
     else:
         assert len(order) == len(set(order)), "order must not contain duplicate values"
+        order = list(order)
 
     if drop_empty:
         order_hits = set(order) & set(unique())
         order = [x for x in order if x in order_hits]
     
-    unhandled = set(unique()) - set(order)
-    if len(unhandled) > 0:
+    order_set = set(order)
+    # keep first-appearance order so ring assignment and combined labels do not depend on set/hash order
+    unhandled_ordered = [v for v in unique() if v not in order_set]
+    if unhandled_ordered:
         if not combine_unhandled:
             if append_unhandled:
-                order += list(unhandled)
+                order = order + unhandled_ordered
             else:
-                order = list(unhandled) + order
+                order = unhandled_ordered + order
 
     val_to_ring: Dict[Any, int] = {
         v: i if not reverse else len(order) - i - 1
         for i, v in enumerate(order)
     }
 
-    if len(unhandled) > 0 and combine_unhandled:
+    if unhandled_ordered and combine_unhandled:
         if (append_unhandled and not reverse) or (not append_unhandled and reverse):
             unhandled_ring = len(order)
         else:
@@ -219,17 +222,19 @@ def ring_categorical(
                 k: ring + 1
                 for k, ring in val_to_ring.items()
             }
-        for v in unhandled:
+        for v in unhandled_ordered:
             val_to_ring[v] = unhandled_ring
     
     num_rings = len(set(val_to_ring.values())) - 1
-    scalar = (max_r - min_r) / num_rings
+    # One distinct ring (single category, all-null column): all nodes on the min_r ring
+    scalar = (max_r - min_r) / num_rings if num_rings > 0 else 0.0
     val_to_r = {
         val: ring * scalar + min_r
         for val, ring in val_to_ring.items()
     }
 
-    r = g._nodes[ring_col].map(val_to_r)
+    # float even when empty: mapping an empty string-typed column keeps its string dtype
+    r = g._nodes[ring_col].map(val_to_r).astype('float64')
 
     angle = r.reset_index(drop=True).index.to_series()
     x, y = polar_to_xy(g, r, angle, engine_concrete)
@@ -237,7 +242,7 @@ def ring_categorical(
     axis_out = gen_axis(
         order,
         val_to_r,
-        unhandled,
+        unhandled_ordered,
         combine_unhandled,
         append_unhandled,
         axis,

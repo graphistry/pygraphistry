@@ -363,3 +363,107 @@ class TestHypergraphPlain(NoAuthTestCase):
         edges_err = pa.Table.from_pandas(hg["graph"]._edges)
         assert len(hg["graph"]._edges) == 9
         assert len(edges_err) == 9
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_hypergraph_integer_column_names_match_string_names(direct):
+    rows = [["a", "b"], ["c", "d"]]
+    by_int = graphistry.hypergraph(pd.DataFrame(rows), direct=direct, verbose=False)
+    by_str = graphistry.hypergraph(pd.DataFrame(rows, columns=["0", "1"]), direct=direct, verbose=False)
+    for key, columns in (("nodes", ["nodeID", "type"]), ("edges", ["edgeType", "src", "dst"] if direct else ["edgeType", "attribID"])):
+        pd.testing.assert_frame_equal(by_int[key][columns], by_str[key][columns])
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_hypergraph_mixed_column_names_and_categories(direct):
+    events = pd.DataFrame({0: ["a", "c"], "name": ["b", "d"]})
+    out = graphistry.hypergraph(events, direct=direct, verbose=False, opts={"CATEGORIES": {"k": [0, "name"]}})
+    assert {"k::a", "k::b", "k::c", "k::d"} <= set(out["nodes"]["nodeID"])
+
+
+def test_hypergraph_integer_column_names_work_with_edges_option():
+    events = pd.DataFrame([["a", "b", "c"]])
+    out = graphistry.hypergraph(events, direct=True, verbose=False, opts={"EDGES": {0: [2]}})
+    assert out["edges"][["src", "dst"]].values.tolist() == [["0::a", "2::c"]]
+
+
+def test_hypergraph_rejects_column_names_that_collide_as_strings():
+    with pytest.raises(ValueError, match="unique"):
+        graphistry.hypergraph(pd.DataFrame({0: ["a"], "0": ["b"]}), verbose=False)
+
+
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("options", [
+    {"entity_types": ["name", "city"]},
+    {"opts": {"SKIP": [0]}},
+    {"opts": {"EVENTID": "0"}},
+    {"opts": {"EDGES": {0: ["name"]}}},
+])
+def test_hypergraph_integer_name_on_any_column_matches_string_names(options, direct):
+    rows = [["e1", "a", "x"], ["e2", "b", "x"]]
+    as_strings = {**options, "opts": {
+        k: [str(c) for c in v] if k == "SKIP" else {str(c): d for c, d in v.items()} if k == "EDGES" else v
+        for k, v in options.get("opts", {}).items()
+    }}
+    events = pd.DataFrame(rows, columns=[0, "name", "city"])
+    by_int = graphistry.hypergraph(events, direct=direct, verbose=False, **options)["graph"]
+    by_str = graphistry.hypergraph(pd.DataFrame(rows, columns=["0", "name", "city"]), direct=direct, verbose=False, **as_strings)["graph"]
+    assert sorted(by_int._nodes["nodeID"]) == sorted(by_str._nodes["nodeID"])
+    assert len(by_int._edges) == len(by_str._edges)
+    assert list(events.columns) == [0, "name", "city"]
+
+
+def test_hypergraph_multi_level_column_names():
+    events = pd.DataFrame({("a", "x"): ["1"], ("b", "y"): ["2"]})
+    nodes = graphistry.hypergraph(events, direct=True, verbose=False)["graph"]._nodes
+    assert sorted(nodes["nodeID"]) == ["('a', 'x')::1", "('b', 'y')::2"]
+
+
+def test_hypergraph_options_match_non_string_names_by_value():
+    events = pd.DataFrame({2020.0: ["x"], "a": ["1"], "b": ["2"]})
+    opts = {"SKIP": [2020]}
+    g = graphistry.hypergraph(events, direct=True, verbose=False, opts=opts)["graph"]
+    assert sorted(g._nodes["nodeID"]) == ["a::1", "b::2"]
+    assert "2020.0" in g._edges.columns and 2020.0 not in g._edges.columns
+    assert opts == {"SKIP": [2020]}
+
+
+BINDING_NAMED_COLUMNS = [
+    ["user", "src"], ["dst", "src"], ["src", "dst"], ["port", "src", "dst"],
+    ["edgeType", "user"], ["src", "edgeType"], ["attribID", "user"], ["category", "user"],
+]
+
+
+@pytest.mark.parametrize("drop_edge_attrs", [False, True])
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("columns", BINDING_NAMED_COLUMNS, ids=lambda columns: "-".join(columns))
+def test_entity_column_named_like_an_edge_binding(columns, direct, drop_edge_attrs):
+    """A column such as ``src`` is still an entity: every edge ends at a node made from its own value."""
+    rows = pd.DataFrame({column: [f"{column}1", f"{column}2"] for column in columns})
+    result = graphistry.hypergraph(rows, direct=direct, drop_edge_attrs=drop_edge_attrs, verbose=False)
+    graph = result["graph"]
+    ends = list(zip(graph._edges[graph._source], graph._edges[graph._destination]))
+    entity = {column: [f"{column}::{value}" for value in rows[column]] for column in columns}
+    if direct:
+        expected = [pair for i, a in enumerate(columns) for b in columns[i + 1:] for pair in zip(entity[a], entity[b])]
+    else:
+        expected = [(f"{value}", f"EventID::{row}") for column in columns for row, value in enumerate(entity[column])]
+    assert sorted(ends) == sorted(expected)
+    assert set(sum(map(list, ends), [])) == set(graph._nodes[graph._node])
+
+
+def test_entity_column_named_like_an_edge_binding_with_categories():
+    rows = pd.DataFrame({"category": ["c1", "c2"], "src": ["10.0.0.1", "10.0.0.2"]})
+    graph = graphistry.hypergraph(
+        rows, direct=True, opts={"CATEGORIES": {"ip": ["src"]}}, verbose=False)["graph"]
+    ends = zip(graph._edges[graph._source], graph._edges[graph._destination])
+    assert sorted(ends) == [("category::c1", "ip::10.0.0.1"), ("category::c2", "ip::10.0.0.2")]
+
+
+@pytest.mark.parametrize("opts", [{"SOURCE": "b"}, {"DESTINATION": "a"}, {"EDGETYPE": "a"}, {"SOURCE": 5}, {"EDGETYPE": 7}])
+def test_edge_binding_named_by_an_option(opts):
+    """An option can give an edge column the name of an entity column, or a name that is not a string."""
+    rows = pd.DataFrame({"a": ["1", "2"], "b": ["x", "y"]})
+    graph = graphistry.hypergraph(rows, direct=True, opts=opts, verbose=False)["graph"]
+    ends = zip(graph._edges[graph._source], graph._edges[graph._destination])
+    assert sorted(ends) == [("a::1", "b::x"), ("a::2", "b::y")]

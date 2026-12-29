@@ -8,7 +8,7 @@ from datetime import timezone as py_timezone
 from datetime import tzinfo as py_tzinfo
 import re
 import sys
-from typing import Callable, Optional, cast
+from typing import Callable, Optional, Protocol, cast, runtime_checkable
 
 if sys.version_info >= (3, 9):
     from zoneinfo import ZoneInfo
@@ -19,6 +19,16 @@ try:
     from dateutil.tz import gettz as _dateutil_gettz  # type: ignore[import-untyped]
 except Exception:
     _dateutil_gettz = None
+
+try:
+    from pytz import timezone as _pytz_timezone  # type: ignore[import-untyped]
+except Exception:
+    _pytz_timezone = None  # pragma: no cover - pytz is a pandas dependency
+
+
+@runtime_checkable
+class _LocalizingTimezone(Protocol):
+    def localize(self, value: py_datetime) -> py_datetime: ...
 
 _TEMPORAL_FUNC_RE = re.compile(
     r"^(?P<fn>date|localtime|time|localdatetime|datetime|duration)\((?P<arg>.*)\)$"
@@ -237,11 +247,24 @@ def _named_timezone(zone_name: str) -> Optional[py_tzinfo]:
             return cast(py_tzinfo, ZoneInfo(zone_name))
         except Exception:
             pass
+    if _pytz_timezone is not None:
+        # pandas 2.0.3 cannot consume dateutil 3.0.0 tzfile objects, so use pytz.
+        try:
+            return _pytz_timezone(zone_name)
+        except Exception:
+            pass
     if _dateutil_gettz is not None:
         tzinfo = cast(Callable[[str], Optional[py_tzinfo]], _dateutil_gettz)(zone_name)
         if tzinfo is not None:
             return tzinfo
     return None
+
+
+def _local_datetime_with_timezone(local_dt: py_datetime, zone: py_tzinfo) -> py_datetime:
+    """Attach a zone to a local datetime, using pytz's localization protocol when needed."""
+    if isinstance(zone, _LocalizingTimezone):
+        return zone.localize(local_dt)
+    return local_dt.replace(tzinfo=zone)
 
 
 def _neo4j_historical_zone_offset(zone_name: str, local_dt: py_datetime) -> Optional[timedelta]:
@@ -711,7 +734,7 @@ def _zone_suffix(zone_name: str, local_text: str) -> Optional[str]:
     zone = _named_timezone(zone_name)
     if zone is None:
         return None
-    delta = local_dt.replace(tzinfo=zone).utcoffset()
+    delta = _local_datetime_with_timezone(local_dt, zone).utcoffset()
     if delta is None:
         return None
     return f"{_format_offset(delta)}[{zone_name}]"

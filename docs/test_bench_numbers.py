@@ -17,10 +17,12 @@ renderer.
 """
 
 import datetime
+import importlib
 import json
 import os
 import re
 import sys
+import types
 import typing
 
 import pytest
@@ -100,7 +102,7 @@ def _synthetic_cell_key(payload):
     return 'synthetic.' + template_key
 
 
-def test_a_stale_published_number_stays_labeled_and_linked(payload):
+def test_a_stale_published_number_stays_published_and_tracked(payload):
     """Staleness is a rendered caveat, not permission to erase public evidence."""
     doc, run_id = _with_synthetic_run(payload, quotable=True)
     doc['policy']['remeasure_issue'] = REMEASURE_ISSUE
@@ -121,7 +123,7 @@ def test_a_stale_published_number_without_a_remeasure_link_fails(payload):
     assert any('policy.remeasure_issue is missing' in problem for problem in state.problems)
 
 
-def test_a_compute_drifted_number_stays_labeled_and_linked(monkeypatch, payload):
+def test_a_compute_drifted_number_stays_published_and_tracked(monkeypatch, payload):
     doc, run_id = _with_synthetic_run(payload, quotable=True)
     doc['policy']['remeasure_issue'] = REMEASURE_ISSUE
     doc['policy']['max_compute_commit_drift'] = 12
@@ -201,6 +203,25 @@ def test_a_run_missing_provenance_is_rejected(payload, contract):
     assert "missing provenance 'host'" in str(excinfo.value)
 
 
+def test_a_gfql_pagerank_cell_without_measurement_contract_is_rejected(payload, contract):
+    broken = json.loads(json.dumps(payload))
+    del broken['cells']['pagerank.twitter.gfql_cpu']['measurement_contract']
+    with pytest.raises(bench.BenchDataError) as excinfo:
+        bench.reverify(broken, contract)
+    assert 'GFQL PageRank cell needs measurement_contract' in str(excinfo.value)
+
+
+def test_a_gfql_pagerank_cell_rejects_invalid_workload_metadata(payload, contract):
+    broken = json.loads(json.dumps(payload))
+    metadata = broken['cells']['pagerank.twitter.gfql_cpu']['measurement_contract']
+    metadata['pagerank_quantile'] = 1.1
+    metadata['source_sha'] = '3fb216dd'
+    with pytest.raises(bench.BenchDataError) as excinfo:
+        bench.reverify(broken, contract)
+    assert 'measurement_contract.pagerank_quantile must be in (0, 1]' in str(excinfo.value)
+    assert 'measurement_contract.source_sha must be a full lowercase Git SHA' in str(excinfo.value)
+
+
 def test_a_caveated_number_without_its_caveat_is_rejected(payload, contract):
     broken = json.loads(json.dumps(payload))
     key = sorted(broken['cells'])[0]
@@ -238,7 +259,7 @@ def test_a_published_key_renders_cleanly(payload):
 
 
 def test_a_number_older_than_the_policy_still_renders(payload):
-    """The old hard refusal is reversed; stale evidence remains visible and dated."""
+    """The old hard refusal is reversed; staleness is kept in the data and the build log."""
     oldest = min(
         datetime.datetime.strptime(run['measured_at'], '%Y-%m-%d').date()
         for run in payload['runs'].values())
@@ -360,6 +381,18 @@ def test_operand_disclosures_travel_to_the_derived_cell(
     with pytest.raises(bench.BenchDataError) as excinfo:
         bench.reverify(broken, contract)
     assert 'operand disclosure did not travel' in str(excinfo.value)
+
+
+@pytest.mark.parametrize('dataset', ['twitter', 'gplus'])
+def test_pagerank_ratios_use_matched_timings(payload, contract, dataset):
+    prefix = f'pagerank.{dataset}.gfql_'
+    cells = payload['cells']
+    ratio = cells[prefix + 'gpu_vs_gfql_cpu']
+    assert ratio['operands'] == [prefix + 'gpu', prefix + 'cpu']
+    changed = json.loads(json.dumps(payload))
+    changed['cells'][prefix + 'cpu']['run'] = 'filter-pagerank-059-20260904'
+    with pytest.raises(bench.BenchDataError, match='PageRank timings must share'):
+        bench.reverify(changed, contract)
 
 
 def test_cross_profile_ratios_stay_unpublished(payload: bench.JSONObject) -> None:
@@ -539,6 +572,27 @@ def _tally_payload(**cells: float) -> bench.JSONObject:
     }
 
 
+def test_a_stale_number_renders_as_the_number_alone(monkeypatch):
+    pytest.importorskip('sphinx')
+    extension = importlib.import_module('gfql_bench')
+    payload = _tally_payload(q1__polars=1.0, q1__kuzu=2.0)
+    payload['policy']['remeasure_issue'] = REMEASURE_ISSUE
+    payload['policy']['max_compute_commit_drift'] = 12
+    monkeypatch.setattr(bench, 'compute_commit_drift', lambda commit, repo_root=None: 274)
+    state = bench.State(payload, datetime.date.today())
+    logged = []
+    monkeypatch.setattr(extension, '_state', lambda: state)
+    monkeypatch.setattr(extension.logger, 'info', lambda message, *args: logged.append(message % args))
+    monkeypatch.setattr(extension.logger, 'warning', lambda message, *args: pytest.fail(message % args))
+    inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=types.SimpleNamespace(env=types.SimpleNamespace(docname='doc'))))
+    role = extension._bench_role(diagnostic=False)
+    for key in ('gb.q1.polars', 'gb.q1.kuzu'):
+        nodes, messages = role('bench', key, key, 1, inliner)
+        assert [node.astext() for node in nodes] == [bench.format_cell(state.payload['cells'][key])] and messages == []
+    assert len(logged) == 1 and 'stale run r' in logged[0] and REMEASURE_ISSUE in logged[0]
+    assert state.stale_keys == {'gb.q1.polars', 'gb.q1.kuzu'}
+
+
 def test_tally_counts_strict_wins_and_registers_every_cell_it_read():
     state = bench.State(_tally_payload(
         q1__polars=1.0, q1__kuzu=2.0,
@@ -625,3 +679,150 @@ def test_every_bench_provenance_names_a_published_run(payload):
                             stale.append('{}:{}: {}'.format(
                                 os.path.relpath(path, source), number, run_id))
     assert stale == [], 'bench-provenance names runs absent from the artifact: {}'.format(stale)
+
+
+def test_the_snb_summary_sentences_match_the_published_rankings(payload):
+    """The overview and performance pages name the one SNB row GFQL Polars does not win; the rows and columns are the page's own tables."""
+    def page(name):
+        with open(os.path.join(SOURCE_DIR, 'gfql', name), encoding='utf-8') as handle:
+            return handle.read()
+
+    boards = re.findall(r'\.\. bench-board:: (snb\.\w+)\n\s+:rows: (\S+)\n\s+:columns: (.+)', page('performance.rst'))
+    rankings, exceptions = 0, []
+    for board, rows, columns in boards:
+        keys = [column.split('=')[0].strip() for column in columns.split(',')]
+        for row in rows.split(','):
+            values = {key: payload['cells'].get('{}.{}.{}'.format(board, row, key), {}).get('value') for key in keys}
+            numbers = {key: value for key, value in values.items() if isinstance(value, (int, float))}
+            winners = [key for key, value in numbers.items() if value == min(numbers.values())]
+            rankings += 1
+            if winners != ['gfql_polars_idx']:
+                exceptions.append((board, row, winners))
+    assert rankings == 10 and exceptions == [('snb.sf01', 'recent_replies', ['neo4j'])]
+
+    overview, performance = (' '.join(page(name).split()) for name in ('overview.rst', 'performance.rst'))
+    assert 'except one: recent replies at SF 0.1, where Neo4j is faster' in overview
+    assert 'fastest in every row of the two SNB tables except one. For recent replies at SF 0.1, Neo4j took' in performance
+    assert not re.search(r'with one tie|are level', overview + performance)
+
+
+def test_graphframes_ratios_agree_with_their_own_times(payload):
+    """A chart takes "faster" or "slower" from the published ratio, so a ratio left behind by a changed time must not pass."""
+    cells, checked = payload['cells'], 0
+    for key, cell in cells.items():
+        if not key.endswith('_vs_graphframes'):
+            continue
+        stem, system = key.rsplit('.', 1)
+        value = cells[stem + '.' + system[:-len('_vs_graphframes')]]['value']
+        base = cells[stem + '.graphframes']['value']
+        assert abs(cell['value'] - base / value) <= 0.05 + 0.01 * cell['value'], key  # ratios and times are each rounded
+        checked += 1
+    assert checked
+
+
+def _ratio(value):
+    return {'value': value, 'decimals': 1, 'unit': 'x', 'status': 'ok'}
+
+
+@pytest.mark.parametrize('ms,baseline', [(66.6, 66.1), (66.1, 66.6)])
+def test_a_ratio_that_reads_one_claims_neither_faster_nor_slower(ms, baseline):
+    assert charts._gf_ratio_text(_ratio(1.0), ms, baseline) == '1.0x vs GraphFrames'
+
+
+def test_equal_published_times_are_the_same_time_and_a_visible_ratio_keeps_its_direction():
+    assert charts._gf_ratio_text(_ratio(1.0), 66.1, 66.1) == 'same time as GraphFrames'
+    assert charts._gf_ratio_text(_ratio(1.1), 57.7, 66.1) == '1.1x faster than GraphFrames'
+    assert charts._gf_ratio_text(_ratio(0.8), 4277.8, 3632.2) == '0.8x, slower'
+
+
+def test_committed_charts_give_a_ratio_that_reads_one_neither_word(payload):
+    """Driven by the data, so a re-measured board stays checkable: wherever a ratio against GraphFrames reads 1.0x, the chart says
+    "1.0x vs GraphFrames", and no chart ever calls a 1.0x faster or slower."""
+    cells = payload['cells']
+    for name, chart in charts.GF_CHARTS.items():
+        with open(os.path.join(SOURCE_DIR, 'gfql', '_static', 'graphframes', name), encoding='utf-8') as handle:
+            drawn = handle.read()
+        assert '1.0x faster' not in drawn and '1.0x, slower' not in drawn, name
+        prefix = 'graphframes.{}.'.format(chart.dataset)
+        for key, cell in cells.items():
+            if key.startswith(prefix) and key.endswith('_vs_graphframes') and cell['value'] == 1:
+                gfql, rival = (cells[o]['value'] for o in cell['operands'])
+                if gfql != rival:
+                    assert '1.0x vs GraphFrames<' in drawn, '{}: {}'.format(name, key)
+
+
+@pytest.mark.parametrize('name', sorted(charts.GF_CHARTS))
+def test_graphframes_chart_labels_end_inside_the_chart(name):
+    """No browser here: the width of a bar label or footnote is estimated at 6.3 px a character plus its gaps, just above what Chrome draws
+    them at (median 6.0). Titles are set larger and are not covered."""
+    with open(os.path.join(SOURCE_DIR, 'gfql', '_static', 'graphframes', name), encoding='utf-8') as handle:
+        chart = handle.read()
+    too_long = []
+    for x, inner in re.findall(r'<text[^>]* x="([0-9.]+)"[^>]*>(.*?)</text>', chart):
+        gaps = sum(int(d) for d in re.findall(r' dx="(\d+)"', inner))
+        text = re.sub(r'<[^>]+>', '', inner)
+        if ('<tspan class="n">' in inner or text.startswith('Bars ')) and float(x) + gaps + 6.3 * len(text) > charts.WIDTH:
+            too_long.append(text)
+    assert not too_long, 'past the right edge of {}: {}'.format(name, too_long)
+
+
+def test_the_recent_replies_sentence_names_each_system_beside_its_own_number():
+    """Both bench roles in place: swapped or borrowed roles would still render a sentence, with each system given the other's time."""
+    with open(os.path.join(SOURCE_DIR, 'gfql', 'performance.rst'), encoding='utf-8') as handle:
+        page = ' '.join(handle.read().split())
+    assert ('For recent replies at SF 0.1, Neo4j took :bench:`snb.sf01.recent_replies.neo4j` and GFQL Polars took '
+            ':bench:`snb.sf01.recent_replies.gfql_polars_idx`.') in page
+
+
+def test_graphframes_charts_link_to_their_own_file():
+    """A :width: makes Sphinx wrap an image in a link to the file, so a chart shrunk on a narrow screen can be opened on its own."""
+    folder = os.path.join(SOURCE_DIR, 'gfql')
+    with open(os.path.join(folder, 'benchmark_graphframes.rst'), encoding='utf-8') as handle:
+        images = re.findall(r'^\.\. image:: (_static/graphframes/\w+_tasks\.svg)\n((?:[ \t]+:.*\n)+)', handle.read(), re.M)
+    assert len(images) == 3
+    for path, options in images:
+        with open(os.path.join(folder, path), encoding='utf-8') as handle:
+            width = re.search(r'<svg[^>]*\swidth="(\d+)"', handle.read()).group(1)
+        assert re.search(r'^\s+:width: %spx$' % width, options, re.M), path
+
+
+def test_pagerank_times_render_without_hover_annotations(monkeypatch, payload):
+    pytest.importorskip('sphinx')
+    extension = importlib.import_module('gfql_bench')
+    state = bench.State(payload, datetime.date.today())
+    monkeypatch.setattr(extension, '_state', lambda: state)
+    env = types.SimpleNamespace(docname='gfql/benchmark_filter_pagerank')
+    settings = types.SimpleNamespace(env=env)
+    inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=settings))
+    for role, key, expected in (
+        (extension._bench_role(False), 'pagerank.gplus.gfql_gpu', '2.72 s'),
+        (extension._bench_role(False), 'pagerank.gplus.gfql_gpu_vs_gfql_cpu', '12.7x'),
+    ):
+        nodes, messages = role('bench', key, key, 1, inliner)
+        assert messages == [] and len(nodes) == 1
+        assert isinstance(nodes[0], extension.nodes.literal)
+        assert nodes[0].astext() == expected
+    assert not state.problems
+
+
+def test_pagerank_medians_and_selected_ids(payload):
+    import statistics
+
+    run = 'filter-pagerank-0631-20261229'
+    with open(os.path.join(SOURCE_DIR, '_data', run + '.json'), encoding='utf-8') as f:
+        receipts = json.load(f)
+    for dataset in ('twitter', 'gplus'):
+        prefix = f'pagerank.{dataset}.gfql_'
+        cpu, gpu = (receipts[prefix + device] for device in ('cpu', 'gpu'))
+        speedup = statistics.median(cpu['samples']) / statistics.median(gpu['samples'])
+        assert payload['cells'][prefix + 'gpu_vs_gfql_cpu']['value'] == round(speedup, 1)
+        assert cpu['selected_sha256'] == gpu['selected_sha256']
+        assert cpu['counts'] == gpu['counts']
+        for device in ('cpu', 'gpu'):
+            key = prefix + device
+            cell = payload['cells'][key]
+            assert cell['run'] == run
+            samples = receipts[key]['samples']
+            assert len(samples) == 5 and min(samples) > 0
+            assert cell['decimals'] == 2
+            assert cell['value'] == round(statistics.median(samples), 2)

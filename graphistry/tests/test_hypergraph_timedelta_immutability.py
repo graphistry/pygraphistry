@@ -1,4 +1,5 @@
 """GPU timedelta coercion must not rewrite the caller's event frame (#2291)."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -10,7 +11,7 @@ from graphistry.Engine import Engine
 from graphistry.hyper_dask import HyperBindings, clean_events
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")
 @pytest.mark.parametrize("engine", [Engine.CUDF, Engine.DASK_CUDF])
 @pytest.mark.parametrize("entrypoint", ["clean_events", "hypergraph"])
 @pytest.mark.parametrize("has_event_id", [True, False])

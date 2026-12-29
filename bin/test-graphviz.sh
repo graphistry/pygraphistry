@@ -10,4 +10,5 @@ set -ex
 python -m pytest --version
 
 python -B -m pytest -vv \
-    graphistry/tests/plugins/test_graphviz.py
+    graphistry/tests/plugins/test_graphviz.py \
+    "$@"
