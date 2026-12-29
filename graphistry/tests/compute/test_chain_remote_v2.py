@@ -218,6 +218,27 @@ class TestCypherStringSupport:
                 _send("MATCH (n) RETURN n AS v UNION MATCH (m) RETURN m AS v")
 
 
+class TestUnserializableCypherShapes:
+    """Regression tests for #3043: never send a truncated Cypher query."""
+
+    @pytest.mark.parametrize("query", [
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b",
+        "MATCH (a)-[r:R]->(b), (a)-[q:S]->(c) RETURN count(*) AS n",
+        "MATCH (a {id: 1}) WITH a MATCH (a)-[r]->(b) RETURN b.id AS b",
+    ])
+    def test_incomplete_query_raises_before_sending(self, query: str) -> None:
+        with patch("graphistry.compute.chain_remote.requests.post") as mock_post:
+            with pytest.raises(GFQLValidationError) as exc:
+                chain_remote_generic(_mock_plottable(), query, format="json")
+        mock_post.assert_not_called()
+        assert exc.value.context["field"] == "query"
+
+    def test_plain_match_still_sends(self) -> None:
+        body = _send("MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b")
+        assert body["gfql_query"]["type"] == "Chain"
+        assert len(body["gfql_operations"]) > 0
+
+
 class TestBackwardCompat:
     """Backward compatibility: old-format dict input still works."""
 

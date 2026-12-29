@@ -14,7 +14,8 @@ from graphistry.Plottable import Plottable
 from graphistry.client_session import DatasetInfo
 from graphistry.compute.ast import ASTLet, ASTObject
 from graphistry.compute.chain import Chain
-from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+from graphistry.compute.gfql.cypher.lowering import (
+    CompiledCypherGraphQuery, CompiledCypherQuery, CompiledCypherUnionQuery, compile_cypher_query)
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.strictness import (
     DEFAULT_STRICT_LEVEL, StrictInput, resolve_strict_level, schema_declared_names, strictness_scope)
@@ -77,6 +78,39 @@ def _is_compiled_union_query_shape(compiled: Any) -> TypeGuard[CompiledUnionLike
 
 def _is_compiled_query_shape(compiled: Any) -> TypeGuard[CompiledQueryLike]:
     return _has_attrs(compiled, "chain", "graph_bindings", "procedure_call", "use_ref", "graph_residual_filters")
+
+
+def _reject_unserializable_execution_extras(
+    compiled: Union[CompiledCypherQuery, CompiledCypherUnionQuery, CompiledCypherGraphQuery],
+) -> None:
+    """Decline compiled plans whose meaning lives outside the serialized chain.
+
+    Connected OPTIONAL MATCH, connected comma-pattern joins, and a
+    MATCH ... WITH ... MATCH start-nodes subquery are carried in
+    ``execution_extras``; serializing only ``compiled.chain`` would send a
+    truncated query that returns plausible but wrong rows.
+    """
+    if not isinstance(compiled, CompiledCypherQuery):
+        return
+    extras = compiled.execution_extras
+    if extras is None:
+        return
+    shape: Optional[str] = None
+    if extras.connected_optional_match is not None:
+        shape = "MATCH ... OPTIONAL MATCH"
+    elif extras.connected_match_join is not None:
+        shape = "comma-pattern MATCH"
+    elif extras.start_nodes_query is not None:
+        shape = "MATCH ... WITH ... MATCH"
+    if shape is not None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            "The remote wire format cannot preserve this Cypher query shape",
+            field="query",
+            value=shape,
+            suggestion="Execute locally with g.gfql() instead of gfql_remote().",
+            language="cypher",
+        )
 
 
 def _step_to_json(
@@ -235,6 +269,7 @@ def chain_remote_generic(
             )
         if not _is_compiled_query_shape(compiled):
             raise TypeError(f"Unexpected compiled Cypher type: {type(compiled)}")
+        _reject_unserializable_execution_extras(compiled)
         if compiled.graph_bindings or compiled.use_ref:
             chain_json = _compiled_to_let_json(compiled)
             is_let = True
