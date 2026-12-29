@@ -989,10 +989,13 @@ def safe_concat(
 
 
 def without_index_names(df: "DataFrameT", keys: Iterable[object]) -> "DataFrameT":
-    """Unname a pandas index that shares a name with a key column, which pandas refuses to merge on."""
-    if isinstance(df, pd.DataFrame) and not set(df.index.names).isdisjoint(keys):
-        return df.rename_axis(index=[None] * df.index.nlevels)
-    return df
+    """Unname the pandas index levels that share their name with a key column, which pandas refuses to merge on. A key that is only an index level keeps its name."""
+    if not isinstance(df, pd.DataFrame):
+        return df
+    ambiguous = {key for key in keys if key in df.index.names and key in df.columns}
+    if not ambiguous:
+        return df
+    return df.rename_axis(index=[None if name in ambiguous else name for name in df.index.names])
 
 
 def safe_merge(

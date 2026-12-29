@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple, Union
 
 import pandas as pd
 import pytest
 
 import graphistry
 from graphistry import e_undirected, n
+from graphistry.Engine import safe_merge
 from graphistry.Plottable import Plottable
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 
 NODES = pd.DataFrame({"id": ["a", "b", "c", "d"], "kind": ["x", "y", "x", "y"], "val": [1, 2, 3, 4]})
 EDGES = pd.DataFrame({"eid": [10, 11, 12, 13], "s": ["a", "b", "c", "a"], "d": ["b", "c", "d", "c"], "w": [5, 6, 7, 8]})
@@ -65,3 +67,21 @@ def test_the_callers_index_keeps_its_name() -> None:
     nodes = NODES.set_index("id", drop=False)
     _graph(nodes, EDGES).get_degrees()
     assert nodes.index.name == "id"
+
+
+@pytest.mark.parametrize("merge", [safe_merge, gfql_merge_preserve_integer_payloads])
+@pytest.mark.parametrize("on", ["id", ["id", "kind"]], ids=["id", "id and kind"])
+@pytest.mark.parametrize("index, dropped", [
+    (["id"], []), (["id"], ["id"]), (["id", "kind"], []), (["id", "kind"], ["id"]), (["id", "kind"], ["kind"]),
+], ids=["column too", "index only", "both columns too", "id in the index only", "kind in the index only"])
+def test_merge_on_keys_that_are_columns_or_index_levels(
+    merge: Callable[..., pd.DataFrame], on: Union[str, List[str]], index: List[str], dropped: List[str]
+) -> None:
+    indexed = NODES.set_index(index, drop=False).drop(columns=dropped)
+    other = NODES.rename(columns={"val": "other"})[1:]
+    keys = [on] if isinstance(on, str) else on
+    expected = NODES[keys + ["val"]].merge(other[keys + ["other"]], on=on)
+    for left, right in ((indexed, other), (other, indexed)):
+        result = merge(left, right, on=on, how="inner").reset_index()
+        assert _rows(result[["val", "other"]]) == _rows(expected[["val", "other"]])
+    assert list(indexed.index.names) == index
