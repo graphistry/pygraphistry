@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL on pandas with repeated edge DataFrame index labels** (#3338): when no explicit edge ID column is bound, `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= 2 }", engine="pandas")` and `g.hop(...)` now assign unique positional internal edge IDs instead of reusing `edges.index`, preventing unrelated or duplicate edges from being pulled into the result while keeping caller indexes unchanged.
+
 - **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
 
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
