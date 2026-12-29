@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
 
+- **GFQL undirected multi-hop with the node id named like an edge endpoint, or `index`**: with `g.edges(edges, 'src', 'dst').nodes(nodes, 'src')`, `MATCH (a {src: 'a'})-[*1..2]-(b) RETURN b.src` and `e_undirected(hops=2)` raised `KeyError` on pandas. The same happened with a node id column named `index`, as `reset_index()` makes.
+
 ### Changed
 
 - **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
