@@ -164,3 +164,99 @@ def test_optional_shortest_path_grouped_count_preserves_multiplicity(engine):
     assert _rows(g, q, engine) == [
         {"aid": "a1", "c": 3, "matched": 0},
     ]
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_dual_where_optional_shortest_path_rejects_all_paths(engine):
+    nodes = pd.DataFrame({"id": ["A", "b0", "b1", "b2"], "k": ["A", "B", "B", "B"]})
+    edges = pd.DataFrame({"s": ["A", "A"], "d": ["b0", "b1"], "type": ["R", "R"]})
+    g = _make_graph(engine, nodes_df=nodes, edges_df=edges)
+    q = (
+        "MATCH (a {k:'A'}), (b {k:'B'}) WHERE b.id <> 'b0' "
+        "OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) WHERE length(p) = 99 "
+        "RETURN a.id AS aid, b.id AS bid, length(p) AS hops ORDER BY bid"
+    )
+    assert _rows(g, q, engine) == [
+        {"aid": "A", "bid": "b1", "hops": None},
+        {"aid": "A", "bid": "b2", "hops": None},
+    ]
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_dual_where_optional_shortest_path_keeps_unmatched_required_binding(engine):
+    nodes = pd.DataFrame({"id": ["A", "b0", "b1", "b2"], "k": ["A", "B", "B", "B"]})
+    edges = pd.DataFrame({"s": ["A", "A"], "d": ["b0", "b1"], "type": ["R", "R"]})
+    g = _make_graph(engine, nodes_df=nodes, edges_df=edges)
+    q = (
+        "MATCH (a {k:'A'}), (b {k:'B'}) WHERE b.id <> 'b0' "
+        "OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) WHERE length(p) = 1 "
+        "RETURN a.id AS aid, b.id AS bid, length(p) AS hops ORDER BY bid"
+    )
+    assert _rows(g, q, engine) == [
+        {"aid": "A", "bid": "b1", "hops": 1},
+        {"aid": "A", "bid": "b2", "hops": None},
+    ]
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_dual_where_multiple_required_clauses_and_zero_matches(engine):
+    nodes = pd.DataFrame({"id": ["A", "A2", "b0", "b1", "b2"], "k": ["A", "A", "B", "B", "B"]})
+    edges = pd.DataFrame({"s": ["A", "A"], "d": ["b0", "b1"], "type": ["R", "R"]})
+    g = _make_graph(engine, nodes_df=nodes, edges_df=edges)
+    q = (
+        "MATCH (a {k:'A'}) WHERE a.id = 'A' "
+        "MATCH (b {k:'B'}) WHERE b.id <> 'b0' "
+        "OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) WHERE length(p) = 99 "
+        "RETURN a.id AS aid, b.id AS bid, length(p) AS hops ORDER BY bid"
+    )
+    assert _rows(g, q, engine) == [
+        {"aid": "A", "bid": "b1", "hops": None},
+        {"aid": "A", "bid": "b2", "hops": None},
+    ]
+    q_empty = (
+        "MATCH (a {k:'A'}), (b {k:'B'}) WHERE b.id = 'missing' "
+        "OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) WHERE length(p) = 99 "
+        "RETURN a.id AS aid, b.id AS bid, length(p) AS hops"
+    )
+    assert _rows(g, q_empty, engine) == []
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_dual_where_3vl_or_parallel_edges_and_params(engine):
+    nodes = pd.DataFrame({
+        "id": ["A", "A2", "b0", "b1", "b2"],
+        "k": ["A", "A", "B", "B", "B"],
+        "score": [None, None, 1.0, 2.0, None],
+    })
+    edges = pd.DataFrame({"s": ["A", "A", "A"], "d": ["b0", "b1", "b1"], "type": ["R", "R", "R"]})
+    g = _make_graph(engine, nodes_df=nodes, edges_df=edges)
+    q_3vl = (
+        "MATCH (a {k:'A'}), (b {k:'B'}) WHERE a.id = 'A' AND b.score <> 1 "
+        "OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) WHERE length(p) = 99 "
+        "RETURN a.id AS aid, b.id AS bid, length(p) AS hops ORDER BY bid"
+    )
+    assert _rows(g, q_3vl, engine) == [{"aid": "A", "bid": "b1", "hops": None}]
+    q_or = (
+        "MATCH (a {k:'A'}), (b {k:'B'}) WHERE a.id = 'A' AND (b.id = 'b1' OR b.id = 'b2') "
+        "OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) WHERE length(p) = 1 "
+        "RETURN a.id AS aid, b.id AS bid, length(p) AS hops ORDER BY bid"
+    )
+    assert _rows(g, q_or, engine) == [
+        {"aid": "A", "bid": "b1", "hops": 1},
+        {"aid": "A", "bid": "b2", "hops": None},
+    ]
+    q_param = (
+        "MATCH (a {k:'A'}), (b {k:'B'}) WHERE a.id = 'A' AND b.id <> $skip "
+        "OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) WHERE length(p) = 99 "
+        "RETURN a.id AS aid, b.id AS bid, length(p) AS hops ORDER BY bid"
+    )
+    df = g.gfql(q_param, engine=engine, params={"skip": "b0"})._nodes
+    if engine == "cudf":
+        df = df.to_pandas()
+    got = [{"aid": r["aid"], "bid": r["bid"], "hops": None if pd.isna(r["hops"]) else int(r["hops"])} for r in df.to_dict("records")]
+    assert got == [
+        {"aid": "A", "bid": "b1", "hops": None},
+        {"aid": "A", "bid": "b2", "hops": None},
+    ]
+
+
