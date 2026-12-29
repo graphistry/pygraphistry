@@ -5,7 +5,7 @@ from typing_extensions import Literal
 import pandas as pd
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall
-from graphistry.compute.filter_by_dict import resolve_filter_column, _is_numeric_dtype_safe, _is_string_dtype_safe
+from graphistry.compute.filter_by_dict import _label_flag_membership_columns, resolve_filter_column, _is_numeric_dtype_safe, _is_string_dtype_safe
 
 if TYPE_CHECKING:
     from graphistry.compute.chain import Chain
@@ -229,6 +229,8 @@ def _validate_filter_dict(
 
     errors = []
     for col, val in filter_dict.items():
+        if _label_flag_membership_columns(sorted(columns), col, val) is not None:
+            continue
         try:
             try:
                 resolved_col, resolved_val = resolve_filter_column(df, col, val)

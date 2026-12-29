@@ -26,7 +26,7 @@ from graphistry.compute.predicates.numeric import (
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.predicates.is_in import IsIn
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
-from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
+from graphistry.compute.filter_by_dict import _label_flag_membership_columns, resolve_filter_column_or_absent
 from graphistry.compute.gfql.strictness import absent_column_matches
 from .dtypes import is_int as _dtype_integer, is_lazy, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
 from .membership import _integer_bounds, is_in_values
@@ -980,6 +980,17 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
         return _schema_memo[0].get(name)
 
     for col, val in filter_dict.items():
+        if not _schema_memo:
+            _schema_memo.append(df.collect_schema() if isinstance(df, pl.LazyFrame) else df.schema)
+        flag_cols = _label_flag_membership_columns(_schema_memo[0].names(), col, val)
+        if flag_cols is not None:
+            if not flag_cols:
+                return pl.lit(False)
+            flag_expr = _literal_polars_column(flag_cols[0]).eq(True).fill_null(False)
+            for flag_col in flag_cols[1:]:
+                flag_expr = flag_expr | _literal_polars_column(flag_col).eq(True).fill_null(False)
+            exprs.append(flag_expr)
+            continue
         resolved = resolve_filter_column_or_absent(df, col, val)
         if resolved is None:
             if not absent_column_matches(val):

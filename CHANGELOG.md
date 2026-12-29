@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- GFQL Cypher: resolve untyped `type` / `labels` `IN [...]` membership filters against boolean `label__<TYPE>` flag columns on pandas and Polars (for example, `MATCH (a {id: 1})-[r]->(b) WHERE r.type IN ['R', 'S'] RETURN b.id AS v`), instead of warning that `type` is absent and returning no rows (follow-up to #3182).
+
 ## [0.63.1] - 2026-12-28
 
 ### Performance
