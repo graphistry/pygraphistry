@@ -581,3 +581,14 @@ def test_flatten_spatial_col_collision_without_neo4j():
     assert out["loc_latitude__"].iloc[0] == 22.
     assert pd.isna(out["loc_latitude__"].iloc[1])
     assert out["loc_x"].iloc[0] == 11.
+
+
+def test_stringify_spatial_without_neo4j_driver(monkeypatch):
+    # without the neo4j driver installed, values pass through unchanged
+    import sys
+
+    from graphistry.bolt_util import stringify_spatial
+
+    monkeypatch.setitem(sys.modules, "neo4j", None)
+    assert stringify_spatial("test") == "test"
+    assert stringify_spatial(42) == 42
