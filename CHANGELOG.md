@@ -12,6 +12,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
 - **GFQL Cypher quantifier/comprehension variable named like a property** (#3288): `MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id` returned every node, because binding the loop variable overwrote the `score` column that `n.score` reads. The loop variable now binds under a fresh internal column when its name collides with an existing column, so `n.score` keeps reading the property in `any`/`all`/`none`/`single` and list comprehensions.
+- **GEXF reader node/edge id attribute collisions**: `gexf_to_dfs()` and `from_gexf()` now protect `node_col` (default `node_id`) and `edge_id_col` (default `edge_id`) when a GEXF node or edge `<attribute>` has a colliding title, moving the structural id column to a safe `__gexf_*__` name and recording it in `meta` instead of letting `<attvalue>` overwrite the structural ids.
+- **GFQL indexes on Polars keep the dataset ID** (#3283): adding a local index to unchanged Polars tables, for example `g.gfql_index_all(engine="polars")`, no longer clears `g._dataset_id`, the URL and the file IDs. They are still cleared when a table is converted or its `NaN` values become null.
 
 ### Docs
 

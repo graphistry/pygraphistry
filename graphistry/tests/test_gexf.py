@@ -472,6 +472,76 @@ class TestGEXF(NoAuthTestCase):
         assert list(imported._edges["source"]) == ["left"]
         assert list(imported._edges["target"]) == ["right"]
 
+    def test_gexf_node_id_attribute_collision(self):
+        ns = "http://gexf.net/1.2draft"
+        payload = f"""<gexf xmlns="{ns}" version="1.2draft">
+          <graph mode="static">
+            <nodes>
+              <node id="a"><attvalues><attvalue for="nid" value="dup_attr"/></attvalues></node>
+              <node id="b"><attvalues><attvalue for="nid" value="dup_attr"/></attvalues></node>
+            </nodes>
+            <edges><edge source="a" target="b"/></edges>
+            <attributes class="node">
+              <attribute id="nid" title="node_id" type="string"/>
+            </attributes>
+          </graph></gexf>""".encode("utf-8")
+
+        edges, nodes, meta = gexf_reader.gexf_to_dfs(payload)
+
+        assert meta["node_col"] == "__gexf_node_id_1__"
+        assert list(nodes["__gexf_node_id_1__"]) == ["a", "b"]
+        assert list(nodes["node_id"]) == ["dup_attr", "dup_attr"]
+        assert edges.loc[0, ["source", "target"]].tolist() == ["a", "b"]
+
+    def test_gexf_node_custom_binding_does_not_rename_matching_title(self):
+        ns = "http://gexf.net/1.2draft"
+        payload = f"""<gexf xmlns="{ns}" version="1.2draft">
+          <graph mode="static">
+            <nodes>
+              <node id="a"><attvalues><attvalue for="nid" value="kept_a"/></attvalues></node>
+              <node id="b"><attvalues><attvalue for="nid" value="kept_b"/></attvalues></node>
+            </nodes>
+            <edges><edge source="a" target="b"/></edges>
+            <attributes class="node">
+              <attribute id="nid" title="node_id" type="string"/>
+            </attributes>
+          </graph></gexf>""".encode("utf-8")
+
+        _edges, nodes, meta = gexf_reader.gexf_to_dfs(payload, node_col="custom_node")
+
+        assert "node_col" not in meta
+        assert list(nodes["custom_node"]) == ["a", "b"]
+        assert list(nodes["node_id"]) == ["kept_a", "kept_b"]
+
+    def test_gexf_edge_id_attribute_collision(self):
+        ns = "http://gexf.net/1.2draft"
+        payload = f"""<gexf xmlns="{ns}" version="1.2draft">
+          <graph mode="static">
+            <nodes><node id="a"/><node id="b"/></nodes>
+            <edges><edge id="e0" source="a" target="b">
+              <attvalues><attvalue for="eid" value="kept_edge_attr"/></attvalues>
+            </edge></edges>
+            <attributes class="edge">
+              <attribute id="eid" title="edge_id" type="string"/>
+            </attributes>
+          </graph></gexf>""".encode("utf-8")
+
+        edges, _nodes, meta = gexf_reader.gexf_to_dfs(payload)
+
+        assert meta["edge_id_col"] == "__gexf_edge_id_1__"
+        assert edges.loc[0, ["__gexf_edge_id_1__", "edge_id"]].tolist() == ["e0", "kept_edge_attr"]
+
+    def test_gexf_exported_custom_node_binding_roundtrip(self):
+        nodes = pd.DataFrame({"id": ["a", "b"], "node_id": ["ext_1", "ext_1"]})
+        edges = pd.DataFrame({"source": ["a"], "target": ["b"]})
+        g = graphistry.edges(edges, "source", "target").nodes(nodes, "id")
+        xml_str = g.to_gexf(version="1.2draft")
+        imported = graphistry.gexf(xml_str.encode("utf-8"))
+
+        assert imported._node == "__gexf_node_id_1__"
+        assert list(imported._nodes["__gexf_node_id_1__"]) == ["a", "b"]
+        assert list(imported._nodes["node_id"]) == ["ext_1", "ext_1"]
+
     def test_gexf_duplicate_node_ids_rejected(self):
         ns = "http://gexf.net/1.2draft"
         payload = f"""<gexf xmlns="{ns}" version="1.2draft">
