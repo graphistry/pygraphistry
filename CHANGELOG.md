@@ -12,6 +12,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL Cypher whole nodes after `MATCH (a) OPTIONAL MATCH`** (#3077): `MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a, b` returned null (pandas) or text (Polars) for the nodes and could lose the nodes without a match, and `RETURN b` merged equal rows. It now returns one row per match, a null `b` where there is none, and the fields of each node (`a.id`, `b.id`).
 
+## [0.63.1] - 2026-12-28
+
+### Performance
+
+- On Polars CPU, GFQL can now filter edges directly for two undirected hops from integer node IDs when no edge ID is bound. For example, use `g.gfql([n({"id": IsIn(options=[0])}), e_undirected(hops=2, to_fixed_point=False), n()], engine="polars")`. With nodes `[3, 2, 1, 0]` and edges `[(0, 1), (0, 1), (1, 2), (2, 3)]`, the result contains nodes `[2, 1, 0]` and edge rows `[0, 1, 2]`.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
