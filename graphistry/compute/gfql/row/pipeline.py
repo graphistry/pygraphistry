@@ -42,7 +42,10 @@ from graphistry.compute.dataframe_utils import (
 )
 from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
-from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
+from graphistry.compute.gfql.merge import (
+    gfql_merge_preserve_integer_payloads,
+    pandas_left_join_exact_int_dtypes,
+)
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
 from graphistry.compute.predicates.is_in import integer_column_isin_options
 from graphistry.compute.predicates.str import _str_ops_series
@@ -6731,26 +6734,8 @@ class RowPipelineMixin:
 
     @staticmethod
     def _gfql_left_join_exact_int_dtypes(right_payload: DataFrameT, joined: DataFrameT, join_cols: Sequence[str]) -> Dict[str, str]:
-        """Nullable dtypes for the integer payload columns a left join rounded.
-
-        pandas holds the unmatched rows as NaN, so an int64/uint64 payload comes
-        back float64, which is exact only up to 2**53. Columns that fit keep
-        float64. pandas only: cuDF integers stay exact in the shared merge helper.
-        """
-        exact_dtypes: Dict[str, str] = {}
-        for col in right_payload.columns:
-            dtype = right_payload[col].dtype
-            if (
-                col in join_cols
-                or not pd.api.types.is_integer_dtype(dtype)
-                or dtype.itemsize < 8
-                or not pd.api.types.is_float_dtype(joined[col].dtype)
-            ):
-                continue
-            values = right_payload[col]
-            if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
-                exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
-        return exact_dtypes
+        """Nullable dtypes for the integer payload columns a left join rounded."""
+        return pandas_left_join_exact_int_dtypes(right_payload, joined, join_cols)
 
     def join_apply(
         self,

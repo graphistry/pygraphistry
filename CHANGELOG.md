@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL `OPTIONAL MATCH` keeps 64-bit integer node IDs exact on pandas** (#3335): `g.gfql("MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b", engine="pandas")` rounded matched `int64`/`uint64` IDs outside ±2^53 (for example `9007199254740995` to `9007199254740996.0`) when another row had no match. Columns promoted to `float64` with any value outside ±2^53 now re-merge as nullable `Int64`/`UInt64` with `<NA>` for unmatched rows, matching `join_apply(how="left")` (#2661); values that fit `float64` keep `float64`.
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
