@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Pandas `hop()` no longer admits a dangling nullable-integer endpoint when the node table contains a null ID** (#3343): the nullable-integer `isin` capability probe now also checks that an absent neighbouring 64-bit value (e.g. UInt64 `2**63 + 2` next to node IDs `2**63`/`2**63 + 1`) stays unmatched, so lossy float coercion triggers the null-filtered membership path.
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
