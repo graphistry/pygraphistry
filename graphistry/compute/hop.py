@@ -75,9 +75,7 @@ def _pandas_nullable_integer_isin_requires_null_filter() -> bool:
         probe = pd.Series(pd.array([value], dtype=dtype))
         if not bool(probe.isin(candidates).iloc[0]):
             return True
-        # An absent value must not match its present neighbour either: lossy
-        # float coercion can admit a dangling endpoint (e.g. UInt64 2**63 + 2
-        # against node IDs 2**63 and 2**63 + 1 plus a null).
+        # Absent neighbours must stay unmatched too (#3343)
         candidates = pd.Series(pd.array([pd.NA, value - 1], dtype=dtype))
         if bool(probe.isin(candidates).iloc[0]):
             return True
