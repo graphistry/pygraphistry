@@ -208,6 +208,26 @@ def gexf_to_dfs(
             if text:
                 meta[key] = text.strip()
     node_attr_defs = _collect_attribute_defs(graph_elem, "node")
+    node_attr_titles = {title for title, _attr_type, _default in node_attr_defs.values()}
+    reserved_node_names = node_attr_titles | {"label"}
+    if node_col in node_attr_titles:
+        node_output_col = generate_safe_column_name_from(
+            node_col, reserved_node_names, prefix="__gexf_", suffix="__", start=1
+        )
+        meta["node_col"] = node_output_col
+    else:
+        node_output_col = node_col
+    occupied_node_fields = {node_output_col}
+    resolved_node_attr_defs: Dict[str, AttrDef] = {}
+    for attr_id, (title, attr_type, default) in node_attr_defs.items():
+        output_title = title
+        if output_title in occupied_node_fields:
+            output_title = generate_safe_column_name_from(
+                output_title, occupied_node_fields, prefix="__attr_", start=2
+            )
+        occupied_node_fields.add(output_title)
+        resolved_node_attr_defs[attr_id] = (output_title, attr_type, default)
+    node_attr_defs = resolved_node_attr_defs
     edge_attr_defs = _collect_attribute_defs(graph_elem, "edge")
     edge_attr_titles = {title for title, _attr_type, _default in edge_attr_defs.values()}
     endpoint_collision = source_col in edge_attr_titles or destination_col in edge_attr_titles
@@ -220,12 +240,21 @@ def gexf_to_dfs(
         destination_output_col = generate_safe_column_name_from(
             destination_col, reserved_endpoint_names, prefix="__gexf_", suffix="__", start=1
         )
+        reserved_endpoint_names.add(destination_output_col)
         meta["source_col"] = source_output_col
         meta["destination_col"] = destination_output_col
     else:
         source_output_col = source_col
         destination_output_col = destination_col
-    occupied_edge_fields = {source_output_col, destination_output_col}
+    if edge_id_col in edge_attr_titles:
+        reserved_edge_id_names = reserved_endpoint_names | {source_output_col, destination_output_col}
+        edge_id_output_col = generate_safe_column_name_from(
+            edge_id_col, reserved_edge_id_names, prefix="__gexf_", suffix="__", start=1
+        )
+        meta["edge_id_col"] = edge_id_output_col
+    else:
+        edge_id_output_col = edge_id_col
+    occupied_edge_fields = {source_output_col, destination_output_col, edge_id_output_col}
     resolved_edge_attr_defs: Dict[str, AttrDef] = {}
     for attr_id, (title, attr_type, default) in edge_attr_defs.items():
         output_title = title
@@ -244,7 +273,7 @@ def gexf_to_dfs(
         node_id = node.attrib.get("id")
         if node_id is None:
             raise ValueError("Invalid GEXF: node missing id attribute")
-        row: Dict[str, ScalarValue] = {node_col: str(node_id)}
+        row: Dict[str, ScalarValue] = {node_output_col: str(node_id)}
         label = node.attrib.get("label")
         if label is not None:
             row["label"] = label
@@ -254,9 +283,9 @@ def gexf_to_dfs(
     nodes_df = pd.DataFrame(node_rows)
     if nodes_df.empty:
         raise ValueError("Invalid GEXF: no nodes found")
-    if nodes_df[node_col].duplicated().any():
+    if nodes_df[node_output_col].duplicated().any():
         raise ValueError("Invalid GEXF: duplicate node ids")
-    node_ids = set(nodes_df[node_col].astype(str))
+    node_ids = set(nodes_df[node_output_col].astype(str))
     edges_elem = graph_elem.find("{*}edges")
     edge_rows: List[Dict[str, ScalarValue]] = []
     if edges_elem is not None:
@@ -268,7 +297,7 @@ def gexf_to_dfs(
             row = {source_output_col: str(src), destination_output_col: str(dst)}
             edge_id = edge.attrib.get("id")
             if edge_id is not None:
-                row[edge_id_col] = str(edge_id)
+                row[edge_id_output_col] = str(edge_id)
             label = edge.attrib.get("label")
             if label is not None:
                 row["label"] = label
@@ -300,11 +329,12 @@ def from_gexf(
 ) -> Plottable:
     """Load a GEXF file/URL/stream into a PyGraphistry plotter."""
     edges_df, nodes_df, meta = gexf_to_dfs(source, parse_engine=parse_engine)
+    node_id_col = meta.get("node_col") or "node_id"
     edge_source_col = meta.get("source_col") or "source"
     edge_destination_col = meta.get("destination_col") or "target"
-    g = self.edges(edges_df, edge_source_col, edge_destination_col).nodes(nodes_df, "node_id")
+    g = self.edges(edges_df, edge_source_col, edge_destination_col).nodes(nodes_df, node_id_col)
     bindings: Dict[str, str] = {
-        "node": "node_id",
+        "node": node_id_col,
         "source": edge_source_col,
         "destination": edge_destination_col,
     }

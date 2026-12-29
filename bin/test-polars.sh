@@ -141,6 +141,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_categorical_predicates.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_nonstring_2335.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_families_2335.py
+    graphistry/tests/compute/gfql/test_string_expression_parity.py
     graphistry/tests/compute/gfql/cypher/test_order_by_null_placement.py
     graphistry/tests/compute/gfql/cypher/test_polars_procedure_user_nodeid.py
     # #2806 the CALL directed option is engine-parametrized; Polars params only run in this lane
@@ -259,6 +260,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_engine_arrays.py
     graphistry/tests/compute/gfql/index/test_endpoint_rows_dense.py
     graphistry/tests/compute/gfql/index/test_auto_engine_agreement.py
+    graphistry/tests/compute/gfql/index/test_index_keeps_dataset_id.py
     graphistry/tests/compute/gfql/index/test_degree_consult.py
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
     graphistry/tests/compute/gfql/test_semi_join_key_frame.py

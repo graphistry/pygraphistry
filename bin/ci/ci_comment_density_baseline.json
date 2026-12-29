@@ -117,7 +117,7 @@
       "graphistry/layout/sugiyama/sugiyamaLayout.py": 3,
       "graphistry/layout/utils/layer.py": 1,
       "graphistry/layout/utils/routing.py": 3,
-      "graphistry/layouts.py": 4,
+      "graphistry/layouts.py": 3,
       "graphistry/models/gfql/types/call.py": 1,
       "graphistry/models/gfql/types/numeric.py": 3,
       "graphistry/models/gfql/types/predicates.py": 3,
