@@ -8,10 +8,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Changed
+
+- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. Two wrong pandas results are strict expected failures: `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802), and `substring(n.s, -1)` returns text instead of an error (#3331).
+
+- **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
+
+## [0.63.2] - 2026-12-29
+
 ### Fixed
 
 - **GEXF export rejects node ids that collide as XML text** (#3289): ids such as `1` and `"1"`, or `b"a"` and `"b'a'"`, passed the raw uniqueness check and were both written with the same node `id`, replacing any existing file at the target path with XML the reader then refused. Export now checks the exact text it writes for each node id, keeps the raw duplicate check (`1` vs `True` still rejected), and raises before touching the destination. Ids whose written text differs, such as `b"a"` and `"a"`, still export and round-trip.
 
+- `hypergraph(engine='polars')` and `hypergraph(engine='polars-gpu')` raise a `ValueError` that says the engine is not supported and names `engine='auto'` and `'pandas'` for Polars frames (#1775). They failed with `AttributeError: 'ValueError' object has no attribute 'copy'`.
 - **GEXF reader node/edge id attribute collisions**: `gexf_to_dfs()` and `from_gexf()` now protect `node_col` (default `node_id`) and `edge_id_col` (default `edge_id`) when a GEXF node or edge `<attribute>` has a colliding title, moving the structural id column to a safe `__gexf_*__` name and recording it in `meta` instead of letting `<attvalue>` overwrite the structural ids.
 
 - **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
@@ -21,11 +30,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
-- Document external PR queue ownership, conditional decisions and handoffs in the review skills.
-
-### Tests
-
-- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. Two wrong pandas results are strict expected failures: `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802), and `substring(n.s, -1)` returns text instead of an error (#3331).
+- Refresh the Twitter and GPlus PageRank benchmarks with CPU and GPU timings, charts and examples (#3308).
+- Document external PR queue ownership, conditional decisions and handoffs, and how to screen drafts and verify fast paths, in the review skills (#3194, #3323).
 
 ## [0.63.1] - 2026-12-28
 
