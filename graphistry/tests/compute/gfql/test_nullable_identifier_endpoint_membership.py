@@ -156,7 +156,7 @@ def test_endpoint_membership_domain_accepts_abstract_cudf_engine(dtype, value):
 
 @pytest.mark.parametrize("dtype,base", [("Int64", 2**53), ("UInt64", 2**63)])
 def test_pandas_hop_rejects_dangling_nullable_integer_endpoint(dtype, base):
-    # A null node ID must not let lossy coercion admit base + 2 (#3343).
+    # A null node ID must not let lossy coercion admit base + 2..
     def ids(values):
         return pd.array(values, dtype=dtype)
 
