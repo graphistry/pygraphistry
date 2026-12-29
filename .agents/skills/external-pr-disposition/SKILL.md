@@ -17,6 +17,8 @@ Use this skill when catching up on open **external (fork) contributor PRs** and 
 decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
 [internal-pr-disposition](../internal-pr-disposition/SKILL.md).
 
+Use [external-pr-queue](../external-pr-queue/SKILL.md) before ranking decisions and after each transition. Reconcile the last report, live revision, outstanding grants and next owner.
+
 Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before reviewing GPU implementations. Stop for missing author runs and offer CPU-only preparation.
 Record the request URL, UTC time and follow-up date. Include an agent-assisted [GPU recipe](../../../docs/contributing/gfql-gpu-colab.md) in the first response. After about seven days, check for new evidence, access trouble, a CPU split or a justified priority takeover. For an unsupported refusal, propose closure with credit and reopening steps. Check authority before acting.
 
@@ -135,6 +137,16 @@ out of the reply. Attribution grants no permission and requires no separate
 comment. Preserve screening, posting and merge gates.
 
 ### Close the loop with the contributor
+
+Show the maintainer the current state, the exact actions they would authorize
+in order, and where you will stop. Give the contributor the same next step
+in plain language. If the last public message asked them to do work that
+maintainers have since taken on, explicitly withdraw that request as soon
+as posting is authorized. Include the proposed message in the disposition.
+For example, “Thanks for the fix. We handled the sync. No changes are needed
+from you. We’ll move the changelog entry into Development and rerun CI.
+If the checks pass, we’ll complete the review and merge. We’ll follow up here
+if anything needs your input.” Use only commitments you can make.
 
 After checking the latest head, thread, other owners and posting authority,
 send one clear handoff. Thank the author, say which changes and validation
