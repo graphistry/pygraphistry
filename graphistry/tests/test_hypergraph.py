@@ -443,3 +443,44 @@ def test_hypergraph_polars_engine_raises_a_clear_error(to_input, engine, direct)
 def test_df_coercion_raises_for_an_unsupported_engine():
     with pytest.raises(ValueError, match="Did not get a value Engine type"):
         df_coercion(pd.DataFrame({"a": [1]}), Engine.POLARS)
+
+
+BINDING_NAMED_COLUMNS = [
+    ["user", "src"], ["dst", "src"], ["src", "dst"], ["port", "src", "dst"],
+    ["edgeType", "user"], ["src", "edgeType"], ["attribID", "user"], ["category", "user"],
+]
+
+
+@pytest.mark.parametrize("drop_edge_attrs", [False, True])
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("columns", BINDING_NAMED_COLUMNS, ids=lambda columns: "-".join(columns))
+def test_entity_column_named_like_an_edge_binding(columns, direct, drop_edge_attrs):
+    """A column such as ``src`` is still an entity: every edge ends at a node made from its own value."""
+    rows = pd.DataFrame({column: [f"{column}1", f"{column}2"] for column in columns})
+    result = graphistry.hypergraph(rows, direct=direct, drop_edge_attrs=drop_edge_attrs, verbose=False)
+    graph = result["graph"]
+    ends = list(zip(graph._edges[graph._source], graph._edges[graph._destination]))
+    entity = {column: [f"{column}::{value}" for value in rows[column]] for column in columns}
+    if direct:
+        expected = [pair for i, a in enumerate(columns) for b in columns[i + 1:] for pair in zip(entity[a], entity[b])]
+    else:
+        expected = [(f"{value}", f"EventID::{row}") for column in columns for row, value in enumerate(entity[column])]
+    assert sorted(ends) == sorted(expected)
+    assert set(sum(map(list, ends), [])) == set(graph._nodes[graph._node])
+
+
+def test_entity_column_named_like_an_edge_binding_with_categories():
+    rows = pd.DataFrame({"category": ["c1", "c2"], "src": ["10.0.0.1", "10.0.0.2"]})
+    graph = graphistry.hypergraph(
+        rows, direct=True, opts={"CATEGORIES": {"ip": ["src"]}}, verbose=False)["graph"]
+    ends = zip(graph._edges[graph._source], graph._edges[graph._destination])
+    assert sorted(ends) == [("category::c1", "ip::10.0.0.1"), ("category::c2", "ip::10.0.0.2")]
+
+
+@pytest.mark.parametrize("opts", [{"SOURCE": "b"}, {"DESTINATION": "a"}, {"EDGETYPE": "a"}, {"SOURCE": 5}, {"EDGETYPE": 7}])
+def test_edge_binding_named_by_an_option(opts):
+    """An option can give an edge column the name of an entity column, or a name that is not a string."""
+    rows = pd.DataFrame({"a": ["1", "2"], "b": ["x", "y"]})
+    graph = graphistry.hypergraph(rows, direct=True, opts=opts, verbose=False)["graph"]
+    ends = zip(graph._edges[graph._source], graph._edges[graph._destination])
+    assert sorted(ends) == [("a::1", "b::x"), ("a::2", "b::y")]

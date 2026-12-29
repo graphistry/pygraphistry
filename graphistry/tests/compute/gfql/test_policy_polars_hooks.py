@@ -25,7 +25,11 @@ SHAPES = [
     ("named-rows-where", NAMED + [call("rows"), call("where_rows", {"expr": "a.p > 1"})], {}),
     ("cypher-match", "MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
     ("cypher-count", "MATCH (a)-[r]->(b) RETURN count(*) AS c", {}),
+    ("cypher-two-hop-count", "MATCH (a)-[]->(b)-[]->(c) RETURN count(*) AS c", {}),
+    ("cypher-two-hop-count-seeded", "MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(*) AS c", {}),
+    ("cypher-two-hop-distinct", "MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS c", {}),
     ("cypher-group", "MATCH (a)-[r]->(b) RETURN a.id AS a, count(*) AS c ORDER BY a", {}),
+    ("cypher-group-unnamed-edge", "MATCH (a)-[]->(b) RETURN b.p AS k, count(*) AS c ORDER BY k", {}),
     ("cypher-optional", "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
     ("cypher-union", "MATCH (a) RETURN a.id AS a UNION MATCH (b) RETURN b.id AS a", {}),
     ("cypher-unknown-column", "MATCH (a) RETURN a.id AS a ORDER BY nope", {}),
@@ -125,6 +129,119 @@ def test_denial_outcome_and_later_events_match_pandas(name, query, extra):
     fired = {event[0] for event in _run("pandas", query, extra)[1]}
     for hook in sorted(fired):
         assert _run("polars", query, extra, deny=(hook,)) == _run("pandas", query, extra, deny=(hook,)), hook
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("name", ["cypher-two-hop-count", "cypher-two-hop-count-seeded", "cypher-two-hop-distinct"])
+def test_a_two_hop_count_runs_the_chain_hooks_and_a_denial_stops_it(name, engine):
+    query = dict((shape, text) for shape, text, _ in SHAPES)[name]
+    fired = [event[0] for event in _run(engine, query, {})[1]]
+    assert "prechain" in fired and "postchain" in fired
+    assert _run(engine, query, {}, deny=("prechain",))[0][:2] == ("prechain", "no prechain")
+
+
+# fast path -> (query that it answers without a policy, engines and inputs on which it does)
+FAST_PATHS = {
+    "single_node_grouped_aggregate": ("MATCH (a) RETURN a.kind AS k, count(*) AS c ORDER BY k", [("polars", "eager")]),
+    "single_hop_grouped_aggregate": (
+        "MATCH (a {kind: 'P'})-[{t: 'R'}]->(b) RETURN b.kind AS k, count(*) AS c ORDER BY k",
+        [("pandas", "eager"), ("polars", "eager")]),
+    "two_hop_count": ("MATCH (a)-[]->(b)-[]->(c) RETURN count(*) AS c", [("pandas", "eager"), ("polars", "eager")]),
+    "seeded_typed_hop": (
+        "MATCH (a {id: 1})-[{t: 'R'}]->(b) RETURN b.id AS x ORDER BY x", [("pandas", "eager"), ("polars", "eager")]),
+    "seeded_node_lookup": ("MATCH (a {id: 1}) RETURN a.kind AS k", [("pandas", "eager"), ("polars", "eager")]),
+    "seeded_lazy_two_hop": (
+        "MATCH (a)-[e1 {t: 'R'}]->(b)-[e2 {t: 'R'}]->(c) WHERE a.id IN [1, 2] RETURN DISTINCT c.id AS x ORDER BY x",
+        [("polars", "lazy")]),
+    "seeded_lazy_converging": (
+        "MATCH (a)-[e1 {t: 'R'}]->(x)<-[e2 {t: 'R'}]-(b) WHERE a.id IN [1, 2] RETURN DISTINCT x.id AS id ORDER BY id",
+        [("polars", "lazy")]),
+    "lazy_hop_rows": ("MATCH (a)-[e {t: 'R'}]->(b) RETURN a.id AS x ORDER BY x DESC LIMIT 4", [("polars", "lazy")]),
+    "seeded_three_hop": (
+        "MATCH (a)-[e1 {t: 'R'}]->(b)-[e2 {t: 'R'}]->(c)-[e3 {t: 'R'}]->(d) WHERE a.id IN [1] "
+        "RETURN DISTINCT d.id AS x ORDER BY x", [("polars", "eager"), ("polars", "lazy")]),
+}
+FAST_PATH_CASES = [(path, engine, inputs) for path, (_, served_on) in FAST_PATHS.items() for engine, inputs in served_on]
+
+
+def _fast_path_graph(engine, inputs):
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5], "kind": ["P", "P", "C", "C", "P"]})
+    edges = pd.DataFrame({"src": [1, 2, 3, 4, 1, 2], "dst": [2, 3, 4, 5, 3, 4], "t": ["R", "R", "R", "R", "S", "R"]})
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if inputs == "lazy":
+            nodes, edges = nodes.lazy(), edges.lazy()
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+@pytest.mark.route_engaged("cypher-fast", "polars-single-node")
+@pytest.mark.parametrize("path,engine,inputs", FAST_PATH_CASES)
+def test_the_sweep_queries_engage_their_fast_path(path, engine, inputs):
+    from graphistry.compute.gfql.index import index_trace
+
+    with index_trace() as steps:
+        _fast_path_graph(engine, inputs).gfql(FAST_PATHS[path][0], engine=engine)
+    assert any(step.get("seam") == path and step.get("served") for step in steps)
+
+
+@pytest.mark.parametrize("path,engine,inputs", FAST_PATH_CASES)
+def test_every_fast_path_runs_the_chain_hooks_and_a_denial_stops_it(path, engine, inputs):
+    query = FAST_PATHS[path][0]
+    fired = [event[0] for event in _run(engine, query, {}, graph=_fast_path_graph(engine, inputs))[1]]
+    assert "prechain" in fired and "postchain" in fired
+    denied = _run(engine, query, {}, deny=("prechain",), graph=_fast_path_graph(engine, inputs))[0]
+    assert denied[:2] == ("prechain", "no prechain")
+
+
+STARS = "MATCH (p {kind: 'P'})-[{t: 'F'}]->(i {kind: 'I'}), (p)-[{t: 'L'}]->(c {kind: 'C'}) "
+TWO_STAR = {"count": STARS + "RETURN count(p) AS n", "grouped": STARS + "RETURN c.id AS key, count(p) AS n ORDER BY key"}
+
+
+def _two_star_graph(engine):
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5, 6], "kind": ["P", "P", "I", "I", "C", "C"]})
+    edges = pd.DataFrame({"src": [1, 1, 2, 2, 1], "dst": [3, 5, 4, 6, 6], "t": ["F", "L", "F", "L", "L"]})
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def _two_star_shortcut_answers(monkeypatch, engine, query, policy=None):
+    import graphistry.compute.gfql_unified as unified
+
+    answered = []
+    grouped_count = unified._connected_join_two_star_fast_grouped_count
+
+    def spy(*args, **kwargs):
+        out = grouped_count(*args, **kwargs)
+        answered.append(out is not None)
+        return out
+
+    monkeypatch.setattr(unified, "_connected_join_two_star_fast_grouped_count", spy)
+    _two_star_graph(engine).gfql(query, engine=engine, policy=policy)
+    return any(answered)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("shape", sorted(TWO_STAR))
+def test_a_two_star_count_takes_its_shortcut_only_without_a_policy(monkeypatch, shape, engine):
+    assert _two_star_shortcut_answers(monkeypatch, engine, TWO_STAR[shape])
+    assert not _two_star_shortcut_answers(monkeypatch, engine, TWO_STAR[shape], policy={"prechain": lambda context: None})
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("shape", sorted(TWO_STAR))
+def test_a_two_star_count_runs_the_chain_hooks_and_a_denial_stops_it(shape, engine):
+    graph = _two_star_graph(engine)
+    outcome, events = _run(engine, TWO_STAR[shape], {}, graph=graph)
+    assert outcome == ("answered",) and "prechain" in [event[0] for event in events]
+    assert _run(engine, TWO_STAR[shape], {}, deny=("prechain",), graph=graph)[0][:2] == ("prechain", "no prechain")
+    plain = graph.gfql(TWO_STAR[shape], engine=engine)._nodes
+    hooked = graph.gfql(TWO_STAR[shape], engine=engine, policy={"prechain": lambda context: None})._nodes
+    assert _records(plain) == _records(hooked) and len(_records(plain)) > 0
+
+
+def _records(frame):
+    return frame.to_dicts() if isinstance(frame, pl.DataFrame) else frame.to_dict("records")
 
 
 def _serialized(value):
