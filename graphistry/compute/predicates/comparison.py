@@ -255,7 +255,7 @@ class _ScalarTemporalComparison(_StringAllowingComparisonMixin, ComparisonPredic
             return True
         if isinstance(s, pd.Series) and pd.api.types.is_object_dtype(s.dtype):
             non_null = s.dropna()
-            return len(non_null) > 0 and bool(non_null.map(lambda v: isinstance(v, bool)).all())
+            return len(non_null) > 0 and all(isinstance(v, bool) for v in non_null)
         return False
 
     def _orders_boolean_series_against_number(self, s: SeriesT) -> bool:
