@@ -20,6 +20,7 @@ except (ImportError, ModuleNotFoundError):
 from graphistry.bolt_util import (
     bolt_graph_to_edges_dataframe,
     bolt_graph_to_nodes_dataframe,
+    flatten_spatial_col,
     neo_df_to_pd_df,
     node_id_key,
     node_type_key,
@@ -561,3 +562,22 @@ def test_spatial_expansion_preserves_node_and_edge_properties():
     assert nodes["loc_latitude_"].iloc[0] == 22.
     assert edges["loc_latitude"].tolist() == [901]
     assert edges["loc_latitude_"].tolist() == [22.]
+
+
+def test_flatten_spatial_col_collision_without_neo4j():
+    # runs in lanes without the neo4j driver: a point-like value only needs
+    # the spatial attributes flatten_spatial_col reads
+    from types import SimpleNamespace
+
+    df = pd.DataFrame({
+        "loc": pd.Series(
+            [SimpleNamespace(x=11., latitude=22.), None], dtype=object),
+        "loc_latitude": [901, 902],
+        "loc_latitude_": [903, 904],
+    })
+    out = flatten_spatial_col(df, "loc")
+    assert out["loc_latitude"].tolist() == [901, 902]
+    assert out["loc_latitude_"].tolist() == [903, 904]
+    assert out["loc_latitude__"].iloc[0] == 22.
+    assert pd.isna(out["loc_latitude__"].iloc[1])
+    assert out["loc_x"].iloc[0] == 11.

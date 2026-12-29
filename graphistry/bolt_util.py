@@ -211,10 +211,13 @@ def neo_val_to_pd_val(v):
 
 
 def stringify_spatial(v):
-    import neo4j
     import re
     if v is None:
         return None
+    try:
+        import neo4j
+    except (ImportError, ModuleNotFoundError):
+        return v
     if isinstance(v, neo4j.spatial.Point):
         str_repr = str(v)
         # Handle both old and new Neo4j driver formats:
