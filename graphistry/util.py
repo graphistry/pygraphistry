@@ -98,7 +98,7 @@ def hash_pdf(df: pd.DataFrame) -> str:
 def hash_pdf_for_arrow(df: pd.DataFrame) -> str:
     """Include the schema information omitted by pandas row hashes and truncated Index displays."""
     schema = []
-    text_positions = set()
+    encoded_positions = set()
     for pos, (name, column) in enumerate(df.items()):
         dtype = column.dtype
         if isinstance(dtype, pd.CategoricalDtype):
@@ -111,6 +111,9 @@ def hash_pdf_for_arrow(df: pd.DataFrame) -> str:
                 hashes = putil.hash_pandas_object(categories, categorize=False)
                 dictionary = hashlib.sha256(hashes.to_numpy().tobytes()).hexdigest()
                 detail = repr((dtype.ordered, categories.dtype, categories.inferred_type, dictionary))
+            # The ordered dictionary plus row codes fully determine a categorical column.
+            detail += hashlib.sha256(column.cat.codes.to_numpy(copy=False).tobytes()).hexdigest()
+            encoded_positions.add(pos)
         elif pd.api.types.is_object_dtype(dtype):
             # pandas can hash [1, "x"] and ["1", "x"] identically.
             kind = pd.api.types.infer_dtype(column, skipna=True)
@@ -121,13 +124,13 @@ def hash_pdf_for_arrow(df: pd.DataFrame) -> str:
                 label_hashes = putil.hash_array(labels, categorize=False)
                 detail += hashlib.sha256(codes.tobytes()).hexdigest()
                 detail += hashlib.sha256(label_hashes.tobytes()).hexdigest()
-                text_positions.add(pos)
+                encoded_positions.add(pos)
         else:
             detail = repr(dtype)
         schema.append((name, detail))
     # Arrow discards the index. pandas needs it to hash frames with no columns.
-    if text_positions:
-        other = [i for i in range(len(schema)) if i not in text_positions]
+    if encoded_positions:
+        other = [i for i in range(len(schema)) if i not in encoded_positions]
         values = _hash_pdf_values(df.iloc[:, other], index=False) if other else ""
     else:
         values = _hash_pdf_values(df, index=not schema)

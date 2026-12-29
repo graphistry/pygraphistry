@@ -92,3 +92,24 @@ def test_repeated_object_values(plotter: PlotterBase, binary: bool) -> None:
         assert plotter._table_to_arrow(changed) == plotter._table_to_arrow(changed, memoize=False)
     changed = df.assign(n=[4, 3, 2, 1])
     assert plotter._table_to_arrow(changed) == plotter._table_to_arrow(changed, memoize=False)
+
+
+def test_large_dictionary_codes_and_unused_label(plotter: PlotterBase) -> None:
+    labels = [f'k{i}' for i in range(257)]
+
+    def frame(codes: List[int], levels: List[str]) -> pd.DataFrame:
+        v = pd.Categorical.from_codes(codes, categories=levels, ordered=True)
+        return pd.DataFrame({'v': v, 'n': [0, 1, 2, 3]})
+
+    original = frame([0, 256, -1, 0], labels)
+    cached = plotter._table_to_arrow(original)
+    assert cached is not None and plotter._table_to_arrow(original.copy()) is cached
+    for changed in (
+        frame([0, -1, 256, 0], labels),
+        frame([0, 256, -1, 0], [labels[0], 'unused', *labels[2:]]),
+        original.assign(n=[3, 2, 1, 0]),
+    ):
+        out = plotter._table_to_arrow(changed)
+        assert out is not None and out is not cached
+        assert out == plotter._table_to_arrow(changed, memoize=False)
+        assert out.column('v').chunk(0).dictionary.to_pylist() == changed['v'].cat.categories.tolist()
