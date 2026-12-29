@@ -17,7 +17,7 @@
       "graphistry/compute/chain_let.py": 9,
       "graphistry/compute/chain_remote.py": 1,
       "graphistry/compute/cluster.py": 2,
-      "graphistry/compute/collapse.py": 4,
+      "graphistry/compute/collapse.py": 3,
       "graphistry/compute/conditional.py": 1,
       "graphistry/compute/dataframe/join.py": 1,
       "graphistry/compute/engine_coercion.py": 2,
