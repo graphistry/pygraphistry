@@ -277,6 +277,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_decline_guidance_cross_engine.py
     graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py
     graphistry/tests/compute/gfql/test_typed_pattern_with_where_type_membership.py
+    graphistry/tests/compute/gfql/test_where_type_eq_with_or_flag_table.py
     graphistry/tests/compute/gfql/test_gfql_unified_routing_contracts.py
     graphistry/tests/compute/gfql/test_hop_kernel_contracts.py
     graphistry/tests/compute/gfql/test_polars_membership_isin.py

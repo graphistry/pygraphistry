@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- GFQL Cypher: peel top-level `r.type = 'TYPE'` `AND` conjuncts onto the relationship pattern filter (for example, `MATCH (a {id: 1})-[r]->(b) WHERE r.type = 'R' AND (r.w > 1 OR r.w < 0) RETURN b.id AS v`), so `label__<TYPE>` edge flag tables resolve the type instead of falling into the row pipeline where `r.type` warns as absent (follow-up to #3182).
+
 ## [0.63.1] - 2026-12-28
 
 ### Performance
