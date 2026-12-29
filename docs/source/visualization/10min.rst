@@ -295,7 +295,7 @@ Once you're ready to visualize, use ``.plot()`` to render:
       url = g.plot(render=False)
       print(f"View your graph at: {url}")
 
-  You can further control the embeded visualization using URL parameters and JavaScript
+  You can further control the embedded visualization using URL parameters and JavaScript
 
 Static Image Export
 ~~~~~~~~~~~~~~~~~~~

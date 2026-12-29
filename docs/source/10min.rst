@@ -25,7 +25,7 @@ What Makes PyGraphistry Special?
 
 **PyGraphistry** is a comprehensive Python library that simplifies working with larger graphs. It is known for:
 
-- **GPU Acceleration**: Work with larger datasets visually or programatically
+- **GPU Acceleration**: Work with larger datasets visually or programmatically
 - **Advanced Visualization**: Rich out-of-the-box visual encodings (e.g., color, size, icon, badges), interactive analysis features (e.g., zooming, cross-filtering, drilldowns, timebars), multiple layout algorithms.
 - **Seamless Integration**: Works seamlessly with popular Python data science libraries like Pandas, cuDF, and NetworkX, and integrates easily into notebooks, dashboard tools, web apps, databases, and other tools
 - **GFQL dataframe-native graph query language**: Run graph queries and analytics directly on dataframes, with optional GPU acceleration, which gives scalable results without the usual infrastructure overhead.

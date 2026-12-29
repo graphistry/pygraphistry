@@ -185,7 +185,7 @@ It is easy to turn arbitrary data into insightful graphs. PyGraphistry comes wit
     # Switch from Pandas CPU dataframes to RAPIDS GPU dataframes
     import cudf
     g2 = g1.edges(lambda g: cudf.DataFrame(g._edges))
-    # GFQL will automaticallly run on a GPU
+    # GFQL will automatically run on a GPU
     g3 = g2.gfql([n(), e(hops=3), n()])
     g3.plot()
     ```
@@ -549,7 +549,7 @@ For more in-depth examples, check out the tutorials on [colors](https://github.c
 
 ### More advanced color and size controls
 
-You may want more controls like using gradients or maping specific values:
+You may want more controls like using gradients or mapping specific values:
 
 ```python
 g.encode_edge_color('int_col')  # int32 or int64
@@ -741,7 +741,7 @@ g.layout_igraph('sugiyama', directed=True, params={}).plot()
 
 ### Hierarchical layouts: Tree and radial
 
-A hierachical view via horizontal or vertical trees, or radial. Graph data may also be presented using these layouts.
+A hierarchical view via horizontal or vertical trees, or radial. Graph data may also be presented using these layouts.
 
 #### Tree
 
@@ -1369,7 +1369,7 @@ GNN support is rapidly evolving, please contact the team directly or on Slack fo
                         #encode text as paraphrase embeddings, supports any sbert model
                         model_name = "paraphrase-MiniLM-L6-v2")
                         
-      # or use convienence `ModelDict` to store parameters
+      # or use convenience `ModelDict` to store parameters
       
       from graphistry.features import search_model
       g2 = g.featurize(X = ['text_col_1', .., 'text_col_n'], kind='nodes', **search_model)
@@ -1424,7 +1424,7 @@ See `help(g.search_graph)` for options
 * Detect Anamolous Behavior (example use cases such as Cyber, Fraud, etc)
 
     ```python
-      # Score anomolous edges by setting the flag `anomalous` to True and set confidence threshold low
+      # Score anomalous edges by setting the flag `anomalous` to True and set confidence threshold low
       g5 = g.predict_links_all(threshold=0.05, anomalous=True)  # score low confidence predicted edges
       g5.plot()
 
@@ -1444,7 +1444,7 @@ See `help(g.search_graph)` for options
 
       g = graphistry.edges(edf, src, dst).nodes(ndf, node_column)
 
-      # inherets all the featurization `kwargs` from `g.featurize` 
+      # inherits all the featurization `kwargs` from `g.featurize` 
       g2 = g.embed(relation='relationship_column_of_interest', use_feat=True, **kwargs)
       g2.predict_links_all(threshold=0.95).plot()
     ```
@@ -1472,7 +1472,7 @@ See `help(g.embed)`, `help(g.predict_links)` , or `help(g.predict_links_all)` fo
       # cluster by feature embeddings
       g2 = g.featurize().dbscan(**kwargs)
       
-      # cluster by a given set of feature column attributes, inhereted from `g.get_matrix(cols)`
+      # cluster by a given set of feature column attributes, inherited from `g.get_matrix(cols)`
       g2 = g.featurize().dbscan(cols=['ip_172', 'location', 'alert'], **kwargs)
       
       # equivalent to above (ie, cols != None and umap=True will still use features dataframe, rather than UMAP embeddings)
