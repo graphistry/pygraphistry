@@ -17,6 +17,8 @@ Use this skill when catching up on open **external (fork) contributor PRs** and 
 decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
 [internal-pr-disposition](../internal-pr-disposition/SKILL.md).
 
+Use [external-pr-queue](../external-pr-queue/SKILL.md) before ranking decisions and after each transition. Reconcile the last report, live revision, outstanding grants and next owner.
+
 Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before reviewing GPU implementations. Stop for missing author runs and offer CPU-only preparation.
 Record the request URL, UTC time and follow-up date. Include an agent-assisted [GPU recipe](../../../docs/contributing/gfql-gpu-colab.md) in the first response. After about seven days, check for new evidence, access trouble, a CPU split or a justified priority takeover. For an unsupported refusal, propose closure with credit and reopening steps. Check authority before acting.
 
