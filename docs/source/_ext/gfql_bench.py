@@ -86,8 +86,6 @@ def _bench_role(diagnostic: bool):
             return [nodes.strong(rawtext, '[MISSING BENCHMARK NUMBER: {}]'.format(key))], []
         text = format_cell(cell)
         result: List[nodes.Node] = [nodes.literal(rawtext, text)]
-        if diagnostic:
-            result = [nodes.abbreviation(rawtext, text, explanation='Diagnostic timing. See Benchmark details.')]
         if key in state.stale_keys:
             _log_stale(state, str(cell['run']))
         return result, []
@@ -101,7 +99,7 @@ def _elapsed_role(name: str, rawtext: str, key: str, lineno: int, inliner: Inlin
         raise BenchNumberError(f'Unknown pipeline timing: {key}')
     docname = inliner.document.settings.env.docname
     text = gplus_elapsed_time(_state(), load(CONTRACT_JSON), docname, lineno)
-    return [nodes.abbreviation(rawtext, text, explanation='CPU time divided by GPU time. Selected nodes differ.')], []
+    return [nodes.literal(rawtext, text)], []
 
 
 def _tally_role(name: str, rawtext: str, text: str, lineno: int, inliner: Inliner,
@@ -326,6 +324,9 @@ def _disclosures(state: State, docname: str) -> List[str]:
         if not isinstance(raw, list):
             continue
         for item in raw:
+            if (key == "pagerank.gplus.gfql_gpu" and isinstance(item, str)
+                    and "Jaccard 0.91065" in item):
+                item = "On GPlus, the CPU and GPU pipelines select different sets of nodes."
             if isinstance(item, str) and item and item not in seen:
                 seen.append(item)
     return seen

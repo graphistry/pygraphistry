@@ -796,3 +796,22 @@ def test_graphframes_charts_link_to_their_own_file():
         with open(os.path.join(folder, path), encoding='utf-8') as handle:
             width = re.search(r'<svg[^>]*\swidth="(\d+)"', handle.read()).group(1)
         assert re.search(r'^\s+:width: %spx$' % width, options, re.M), path
+
+
+def test_pagerank_times_render_without_hover_annotations(monkeypatch, payload):
+    pytest.importorskip('sphinx')
+    extension = importlib.import_module('gfql_bench')
+    state = bench.State(payload, datetime.date.today())
+    monkeypatch.setattr(extension, '_state', lambda: state)
+    env = types.SimpleNamespace(docname='gfql/benchmark_filter_pagerank')
+    settings = types.SimpleNamespace(env=env)
+    inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=settings))
+    for role, key, expected in (
+        (extension._bench_role(True), 'pagerank.gplus.gfql_gpu', '2.47 s'),
+        (extension._elapsed_role, 'gplus', '13.8×'),
+    ):
+        nodes, messages = role('bench', key, key, 1, inliner)
+        assert messages == [] and len(nodes) == 1
+        assert isinstance(nodes[0], extension.nodes.literal)
+        assert nodes[0].astext() == expected
+    assert not state.problems

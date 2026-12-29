@@ -71,17 +71,12 @@ block takes a graph in and passes a graph on.
            "degree_cutoff": degree_cutoff,
            "pagerank_cutoff": pagerank_cutoff,
        },
-       engine="cudf",  # or "pandas" with igraph backend
+       engine="cudf",
    )
 
 - ``GRAPH g1``: keep high-degree nodes and their neighbors.
-- ``GRAPH g2``: add PageRank scores to ``g1`` (igraph on CPU, cugraph on GPU).
+- ``GRAPH g2``: add PageRank scores to ``g1``.
 - Final ``GRAPH``: keep high-PageRank nodes and their neighbors.
-
-Choose the PageRank backend for your engine:
-
-- **CPU**: ``engine="pandas"``, ``backend="igraph"``
-- **GPU**: ``engine="cudf"``, ``backend="cugraph"``
 
 Intermediate graphs stay in Arrow, pandas, or cuDF memory in the same Python
 process. See :doc:`engines`.
