@@ -147,7 +147,7 @@ def flatten_spatial_col(df : pd.DataFrame, col : str) -> pd.DataFrame:  # noqa: 
 
     ####
 
-    for prop in ['x', 'y', 'z', 'srid', 'longtitude', 'latitude', 'height']:
+    for prop in ['x', 'y', 'z', 'srid', 'longitude', 'latitude', 'height']:
         try:
             # v4.x + v5.x
             s = df[col].apply(lambda v: getattr(v, prop, None))

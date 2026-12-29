@@ -172,6 +172,7 @@ def test_spatial_homogenous():
         "w_x",
         "w_y",
         "w_z",
+        "w_longitude",
         "w_latitude",
         "w_height",
     ):
@@ -195,7 +196,7 @@ def test_spatial_homogenous():
         "w_x": 4.,
         "w_y": 5.,
         "w_z": 6.,
-        #"w_longitude": 4,
+        "w_longitude": 4.,
         "w_latitude": 5.,
         "w_srid": 4979,
     }
@@ -225,6 +226,7 @@ def test_spatial_homogenous_na():
         "c2_srid",
         "w_x",
         "w_y",
+        "w_longitude",
         "w_latitude",
         "w_srid",
     ):
@@ -244,7 +246,7 @@ def test_spatial_homogenous_na():
         "w": "POINT(4.0 5.0)",
         "w_x": 4.,
         "w_y": 5.,
-        #"w_longitude": 4.,
+        "w_longitude": 4.,
         "w_latitude": 5.,
         "w_srid": 4326.,
     }
