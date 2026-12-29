@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- GFQL Cypher: keep a raw scalar `type` filter when a typed relationship pattern is repeated in `WHERE` (for example, `MATCH (a {id: 1})-[r:R]->(b) WHERE r.type = 'R' RETURN b.id AS v`), so `label__<TYPE>` edge flag tables resolve the filter instead of warning that `type` is absent and returning no rows (follow-up to #3182).
+
 ## [0.63.1] - 2026-12-28
 
 ### Performance

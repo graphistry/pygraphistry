@@ -86,6 +86,12 @@ SCALAR_EDGES = pd.DataFrame({
 COMBINED_QUERY = (
     "MATCH (a {id: 1})-[r:R]->(b) WHERE r.type IN ['R', 'S'] RETURN b.id AS v ORDER BY v"
 )
+COMBINED_EQ_QUERY = (
+    "MATCH (a {id: 1})-[r:R]->(b) WHERE r.type = 'R' RETURN b.id AS v ORDER BY v"
+)
+CONTRADICTORY_EQ_QUERY = (
+    "MATCH (a {id: 1})-[r:R]->(b) WHERE r.type = 'S' RETURN b.id AS v ORDER BY v"
+)
 TYPED_ONLY_QUERY = "MATCH (a {id: 1})-[r:R]->(b) RETURN b.id AS v ORDER BY v"
 
 
@@ -126,3 +132,21 @@ def test_typed_pattern_with_where_type_membership_on_scalar_type_column(engine):
 def test_typed_pattern_alone_on_flag_table(engine):
     """Control: the typed pattern alone resolves on flag tables (raw-scalar mirror rewrite)."""
     assert _run(engine, FLAG_EDGES, TYPED_ONLY_QUERY) == [2, 4]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_typed_pattern_with_where_type_eq_on_flag_table(engine):
+    """Follow-up to #3182: -[r:R]-> WHERE r.type = 'R' must return [2, 4] on flag tables."""
+    assert _run(engine, FLAG_EDGES, COMBINED_EQ_QUERY) == [2, 4]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_typed_pattern_with_where_type_eq_on_scalar_type_column(engine):
+    """Control: -[r:R]-> WHERE r.type = 'R' keeps returning [2, 4] on scalar type column."""
+    assert _run(engine, SCALAR_EDGES, COMBINED_EQ_QUERY) == [2, 4]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_typed_pattern_with_contradictory_where_type_eq_on_scalar_type_column(engine):
+    """Control: -[r:R]-> WHERE r.type = 'S' still returns [] on scalar type column."""
+    assert _run(engine, SCALAR_EDGES, CONTRADICTORY_EQ_QUERY) == []
