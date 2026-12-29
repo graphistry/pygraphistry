@@ -346,6 +346,12 @@ and ``RETURN`` expressions:
   boolean or temporal column it is a type error and declines. The same
   applies to the list-walking forms ``any`` / ``all`` / ``none`` /
   ``single`` and list comprehensions.
+- String ranges such as ``n.s[-2..]`` are a **GFQL extension** (Neo4j ranges
+  only over lists). They follow Python ``s[start:stop]``: half-open, negative
+  bounds count from the end, both bounds clip to the string, and an empty or
+  reversed range gives ``''``. pandas and cuDF answer them; Polars, eager and
+  lazy, answers them natively when both bounds are integer literals and
+  declines dynamic bounds. These ranges are outside the Neo4j conformance score.
 - Regex ``=~`` (see WHERE Forms above). In a ``WITH`` / ``RETURN`` expression the
   right operand of ``=~``, ``STARTS WITH``, ``ENDS WITH`` and ``CONTAINS`` may be a
   column or any other expression, e.g. ``WITH n.name AS name, n.prefix AS p WHERE

@@ -26,7 +26,7 @@ from typing_extensions import Literal, Protocol, assert_never
 if TYPE_CHECKING:
     import polars as pl
     from graphistry.compute.gfql.lazy import RowFinishShape
-    from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
+    from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall, SliceExpr
     from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
@@ -896,6 +896,46 @@ def _polars_static_property_subscript_key(key_node: ExprNode) -> Optional[str]:
     return None
 
 
+def _literal_slice_bound(bound: Optional[ExprNode]) -> Tuple[bool, Optional[int]]:
+    """``(True, value)`` for an absent or integer-literal range bound, ``(False, None)`` otherwise."""
+    from graphistry.compute.gfql.expr_parser import Literal
+    if bound is None:
+        return True, None
+    if isinstance(bound, Literal) and isinstance(bound.value, int) and not isinstance(bound.value, bool):
+        return True, bound.value
+    return False, None
+
+
+def _lower_string_range(node: SliceExpr, columns: Sequence[str]) -> Optional[pl.Expr]:
+    """Lower ``s[start..stop]`` with literal bounds to native Polars, matching pandas ``s[start:stop]``.
+
+    Bounds are half-open, negative ones count from the end, and both clip to the string, so
+    short, empty and reversed ranges give ``''``. Only String values are lowered; lists and
+    dynamic or null bounds decline (pandas keeps handling those).
+    """
+    import polars as pl
+    start_ok, start_value = _literal_slice_bound(node.start)
+    stop_ok, stop_value = _literal_slice_bound(node.stop)
+    if not (start_ok and stop_ok):
+        return None
+    base = lower_expr(node.value, columns)
+    if base is None or _expr_output_dtype(base) != pl.String:
+        return None
+    n = base.str.len_chars().cast(pl.Int64)
+    zero = pl.lit(0, dtype=pl.Int64)
+
+    def bound(value: Optional[int], default: pl.Expr) -> pl.Expr:
+        if value is None:
+            return default
+        if value >= 0:
+            return pl.min_horizontal(pl.lit(value, dtype=pl.Int64), n)
+        return pl.max_horizontal(n + value, zero)
+
+    start = bound(start_value, zero)
+    stop = bound(stop_value, n)
+    return base.str.slice(start, pl.max_horizontal(stop - start, zero))
+
+
 def _has_frame_independent_polars_decline(node: ExprNode) -> bool:
     """Find expression forms the shared projection lowerer always declines."""
     from graphistry.compute.gfql.expr_parser import (
@@ -908,7 +948,9 @@ def _has_frame_independent_polars_decline(node: ExprNode) -> bool:
         return (_has_frame_independent_polars_decline(node.value)
                 or _has_frame_independent_polars_decline(node.key))
     if isinstance(node, SliceExpr):
-        return True
+        if not (_literal_slice_bound(node.start)[0] and _literal_slice_bound(node.stop)[0]):
+            return True
+        return _has_frame_independent_polars_decline(node.value)
     if isinstance(node, BinaryOp):
         return (_has_frame_independent_polars_decline(node.left)
                 or _has_frame_independent_polars_decline(node.right))
@@ -974,7 +1016,7 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
     import polars as pl
     from graphistry.compute.gfql.expr_parser import (
         Identifier, Literal, BinaryOp, UnaryOp, IsNullOp, PropertyAccessExpr, SubscriptExpr, FunctionCall, CaseWhen,
-        ListLiteral,
+        ListLiteral, SliceExpr,
     )
 
     if isinstance(node, Literal):
@@ -1003,6 +1045,8 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         return _lower_function(node, columns)
     if isinstance(node, ListLiteral):
         return _lower_list_literal(node.items, columns)
+    if isinstance(node, SliceExpr):
+        return _lower_string_range(node, columns)
     if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier):
         key = _polars_static_property_subscript_key(node.key)
         if key is None:
