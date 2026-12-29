@@ -8,14 +8,26 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Changed
-
-- **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
-
 ### Fixed
 
 - **GFQL Cypher clauses after a pattern with no names** (#2965): `MATCH ()-[]->() WITH count(*) AS c RETURN c` counted the matched nodes instead of the matches. `WITH` and `UNWIND` after a relationship pattern with no names now see one row per match. Behavior change on `engine="polars"`: some paths, such as `()-[*3]->()`, `()-[*0..2]-()`, or `()-[*]->()` on a graph with a cycle, now raise an error that points to `engine="pandas"`. Counts over them were mostly wrong before, but some answers were right, such as whether any match exists.
 - **GFQL Polars unbounded paths after another relationship** (#2965): on `engine="polars"`, an unbounded path such as `[*]` could use a relationship again that an earlier part of the same pattern had already used, so counts were too high. With one relationship, `MATCH (a)--()-[*0..]->() RETURN count(*)` returned 3 and now returns 2, as on pandas.
+
+- **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
+
+- `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
+
+- **GFQL undirected multi-hop with the node id named like an edge endpoint, or `index`**: with `g.edges(edges, 'src', 'dst').nodes(nodes, 'src')`, `MATCH (a {src: 'a'})-[*1..2]-(b) RETURN b.src` and `e_undirected(hops=2)` raised `KeyError` on pandas. The same happened with a node id column named `index`, as `reset_index()` makes.
+
+### Changed
+
+- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
+
+- **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
+
+### Tests
+
+- Check the ordering of object keys in the GFQL index against `np.argsort` on the installed NumPy version, including 2.6 (#3296).
 
 ## [0.63.2] - 2026-12-29
 
