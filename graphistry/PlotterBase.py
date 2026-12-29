@@ -50,7 +50,7 @@ from graphistry.plugins_types.graphviz_types import (
 )
 from .plugins.cugraph import to_cugraph, from_cugraph, compute_cugraph, layout_cugraph
 from .util import (
-    error, hash_pdf, in_ipython, in_databricks, make_iframe, random_string, warn,
+    error, hash_pdf_for_arrow, in_ipython, in_databricks, make_iframe, random_string, warn,
     cache_coercion, cache_coercion_helper, WeakValueWrapper
 )
 from graphistry.otel import otel_traced, otel_detail_enabled
@@ -2778,7 +2778,6 @@ class PlotterBase(Plottable):
         src, dst = self._source, self._destination
         node_clash = edge_clash = False
         node_stash: Optional[List[object]] = None
-        node_orig: List[Tuple[int, object]] = []
         src_stash: Optional[List[object]] = None
         src_orig: List[Tuple[int, object]] = []
         dst_stash: Optional[List[object]] = None
@@ -2794,10 +2793,14 @@ class PlotterBase(Plottable):
                     if node_stash is None:
                         node_stash = [np.nan] * row_idx
                     node_stash.append(data[node_col])
-                    node_orig.append((row_idx, n))
+                    # Restore the graph key before pandas infers the column dtype.
+                    row: Dict[Hashable, object] = {node_col: n, **data}
+                    row[node_col] = n
+                    yield row
+                    continue
                 elif node_stash is not None:
                     node_stash.append(np.nan)
-                yield dict({node_col: n}, **data)
+                yield {node_col: n, **data}
 
         def get_edgelist() -> Iterable[Dict[Hashable, object]]:
             nonlocal edge_clash, src_stash, dst_stash
@@ -2834,14 +2837,15 @@ class PlotterBase(Plottable):
         self._node = self._node or PlotterBase._defaultNodeId
         nodes = pd.DataFrame(get_nodelist())
         edges = pd.DataFrame(get_edgelist())
+        # pandas makes a table without columns from no rows at all
+        if len(nodes) == 0:
+            nodes = pd.DataFrame({self._node: []}, dtype='object')
 
         if node_clash and node_stash is not None:
             prop_name = _property_names([self._node], [str(c) for c in nodes.columns], [])[self._node]
-            restored_nodes = nodes[self._node].tolist()
-            for row_idx, val in node_orig:
-                restored_nodes[row_idx] = val
-            nodes[self._node] = pd.Series(restored_nodes, index=nodes.index)
             nodes[prop_name] = pd.Series(node_stash, index=nodes.index)
+        if len(edges) == 0:
+            edges = pd.DataFrame({src: nodes[self._node].iloc[:0], dst: nodes[self._node].iloc[:0]})
         if edge_clash and src is not None and dst is not None:
             clash_cols = [c for c, stash in ((src, src_stash), (dst, dst_stash)) if stash is not None]
             renames = _property_names(clash_cols, [str(c) for c in edges.columns], [src, dst])
@@ -3573,7 +3577,7 @@ class PlotterBase(Plottable):
             if memoize:
                 
                 try:
-                    hashed = hash_pdf(table)
+                    hashed = f"{validate_mode}:{hash_pdf_for_arrow(table)}"
                 except TypeError:
                     logger.warning('Failed memoization speedup attempt due to Pandas internal hash function failing. Continuing without memoization speedups.'
                                 'This is fine, but for speedups around skipping re-uploads of previously seen tables, '

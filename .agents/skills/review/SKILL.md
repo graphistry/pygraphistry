@@ -9,6 +9,22 @@ description: |
 
 # PR Review (pygraphistry)
 
+## GPU evidence at intake
+
+After security screening, classify the changed behavior before spending a review wave. For cuGraph, cuDF, CUDA or Polars GPU implementations, require the author’s [real device evidence](../../../docs/contributing/gfql-gpu-colab.md) on the affected revision. Verify that the operation ran, including a connected control for short circuits and strict GPU execution for fallback-prone paths. A green CPU job cannot substitute.
+
+Stop implementation review if evidence is missing. Give one concrete route to provide it or split out CPU work. Ask the author to try the linked Colab or Kaggle workflow and share the command, device, versions and results in the PR. Invite hosted setup feedback in [#3165](https://github.com/graphistry/pygraphistry/issues/3165). Record the notice and allow about a week. Check for access problems or new evidence before recommending closure with a reproducible path to reopen. Respect repository authority for posts and closure. Preserve useful tests and credit. For an existing contribution solicited under older guidance, document a maintainer takeover only if actual hardware results and a bounded finish already exist. Keep independent maintainer validation.
+
+## Conversion and execution controls
+
+For lazy scans, verify projection, filters, row indices, partition columns and
+explicit types after the actual I/O round trip. Compare with a homogeneous
+control on the same engine. When native execution rejects a feature, verify
+the precise refusal and record it separately from successful execution.
+A passing refusal test does not demonstrate GPU support. For partition timing,
+distinguish repeated references from distinct files and pair limited and
+unlimited scans against the same baseline.
+
 ## Invocation
 
 ```text
@@ -144,6 +160,26 @@ If any likely secret is found, raise `BLOCKER` and stop until surfaced.
   network and file access, cleanup and exit status. Verify both a failure and a successful control.
   Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
 
+### Check local and remote API boundaries
+
+For a new option, trace the public wrapper through execution, request builders,
+server schemas and result types where relevant. Check graph, table, shape and
+legacy forms separately. Verify omission preserves existing behavior and that
+unsupported forms fail clearly. A local diagnostic need not change the wire
+protocol. Document that scope with a runnable example and representative output.
+Check paths, literals and other sensitive values before exposing diagnostics.
+Distinguish source inspection, mocked requests and actual endpoint tests.
+For new modules check per-file coverage inventories and downstream artifacts.
+
+### Check the boundary of a fix
+
+For each early return or fallback that excludes the fix, try an adjacent
+supported case. Combine two features and verify which rows must survive,
+including empty and repeated bindings. Compare generated identifiers with
+untouched input IDs. When a formatted label becomes a key, test collisions
+both before and after formatting. Record which cases already fail on base.
+Tie performance comparisons to correct results and observed dispatch.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -258,6 +294,13 @@ python -m pytest -q [targeted_test]
 ./bin/typecheck.sh [changed_path_or_pkg]
 ```
 
+- Check the contributor's reported environment before assigning more testing.
+  Record who will run unavailable engines and private workloads. Run the
+  submitted assertions as well as independent probes. For backend differences,
+  verify row identities, shape and domain invariants before isolating the
+  specific divergence. Keep unexpected exceptions and wrong values visible.
+  Separate adapter repairs from a test-only change and retest expected failures
+  when a related fix lands.
 - For GPU-affecting PRs, require GPU-path validation evidence:
   - Local GPU path: `cd docker && ./test-gpu-local.sh [targeted_test_or_path]`
   - No local GPU available: run equivalent GPU validation on `dgx-spark` and record exact command + output artifact path in wave evidence.
@@ -298,6 +341,10 @@ python -m pytest -q [targeted_test]
   before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
   workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
   the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Time new routes with a resident index too.** A fused or fast-path entry that runs before the
+  index policy is consulted can pre-empt a cheaper index-served path: #3035 was level on plain frames
+  and 3-10x slower once `gfql_index_all()` had been called. Include an indexed arm and compare the
+  served route on both sides.
 - **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
   per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
   choke-point or single-pass structure achieves the same invariant with lower overhead.
@@ -310,6 +357,9 @@ python -m pytest -q [targeted_test]
   assertion in pygraphistry tests is a finding.
   A new route also updates the hosted replay matrix and runs `graphistry/tests/compute/gfql/routes/test_replay.py`;
   focused local replay does not check hosted matrix coverage.
+  A new or widened route also gets a `ROUTES` entry with its admission predicate in
+  `routes/test_route_harness.py` and registers its shape table through `routes/registry.py`.
+  Switch registration and engagement pins alone leave it outside the shared corpus.
 - **Perf claims and perf issues live in pyg-bench.** File perf follow-ups found in review in pyg-bench, not pygraphistry.
   This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
   A number in a PR body or CHANGELOG needs a pyg-bench measurement
@@ -463,6 +513,8 @@ Each wave writes `wave-report.md` with:
 - finding resolution ledger (`FIXED`, `UNFIXED`, `DEFERRED`)
 - convergence signal
 
+When a contributor should lead a substantial revision, follow the [first-pass feedback guidance](../external-pr-disposition/SKILL.md#when-the-author-should-lead-the-next-revision). Communicate known blockers together, name remaining review areas and keep the review open.
+
 ## Phase 3: Convergence Report
 
 ### Requirement-to-evidence closure
@@ -482,6 +534,8 @@ Write `plans/<task>/final-report.md` with:
 - per-wave table (new findings + advance signal)
 - resolution matrix (status of non-rejected findings)
 - sections: `Blockers`, `Important`, `Suggestions`, `Rejected/False Positives`, `Methodology`
+
+When drafting public feedback, use the [maintainer reply attribution](../external-pr-disposition/SKILL.md#maintainer-reply-attribution) rules. Keep an autonomous first pass distinct from a human review of the current diff.
 
 ## Phase 4: Output Behavior
 
