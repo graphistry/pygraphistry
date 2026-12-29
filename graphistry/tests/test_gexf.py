@@ -655,3 +655,32 @@ def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
     out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
     assert out._nodes[out._node].tolist() == ["a", "b"]
     assert out._edges[out._source].tolist() == ["a"]
+
+
+@pytest.mark.parametrize("node_ids", [[1, "1"], [b"a", "b'a'"], [1, True]])
+def test_to_gexf_rejects_node_ids_that_collide_when_serialized(tmp_path, node_ids):
+    nodes = pd.DataFrame({"id": node_ids})
+    edges = pd.DataFrame({"s": [node_ids[0]], "d": [node_ids[1]]})
+    path = tmp_path / "graph.gexf"
+    path.write_text("original", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unique node ids"):
+        graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf(str(path))
+
+    assert path.read_text(encoding="utf-8") == "original"
+
+
+@pytest.mark.parametrize(
+    "node_ids, emitted_ids",
+    [([b"a", "a"], ["b'a'", "a"]), ([1, "2"], ["1", "2"])],
+)
+def test_to_gexf_keeps_node_ids_whose_emitted_text_differs(node_ids, emitted_ids):
+    nodes = pd.DataFrame({"id": node_ids})
+    edges = pd.DataFrame({"s": [node_ids[0]], "d": [node_ids[1]]})
+
+    xml = graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf()
+    out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
+
+    assert out._nodes[out._node].tolist() == emitted_ids
+    assert out._edges[out._source].tolist() == [emitted_ids[0]]
+    assert out._edges[out._destination].tolist() == [emitted_ids[1]]
