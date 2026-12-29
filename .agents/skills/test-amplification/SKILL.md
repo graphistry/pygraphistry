@@ -11,6 +11,14 @@ description: Methodical bug-driven test amplification for pygraphistry features.
 - You need to grow tests from evidence, not random additions.
 - You want reusable patterns that apply beyond one subsystem (for example, beyond GFQL).
 
+## Cross the conditions
+
+Write down the expected rows for each condition alone, both together and
+neither. Include an input just outside the fast path and observe the path
+actually taken. A required predicate removes rows. An optional predicate
+can leave an unmatched row with null fields. Test both outcomes with
+multiple incoming bindings. A count alone can hide the wrong surviving IDs.
+
 ## Goal
 
 Turn historical and newly found bugs into:
