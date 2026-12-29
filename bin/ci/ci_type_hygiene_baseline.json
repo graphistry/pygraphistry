@@ -408,7 +408,7 @@
       "graphistry/compute/gfql/row/entity_text.py": 5,
       "graphistry/compute/gfql/row/frame_ops.py": 5,
       "graphistry/compute/gfql/row/ordering.py": 49,
-      "graphistry/compute/gfql/row/pipeline.py": 276,
+      "graphistry/compute/gfql/row/pipeline.py": 277,
       "graphistry/compute/gfql/rows_skip_traversal.py": 6,
       "graphistry/compute/gfql/same_path/df_utils.py": 7,
       "graphistry/compute/gfql/schema_effects.py": 3,
