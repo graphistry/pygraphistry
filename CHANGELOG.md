@@ -12,6 +12,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
 
+- GFQL `rows()` clears the uploaded dataset ID, URL and invalid file IDs on pandas and Polars. Unchanged node rows can reuse their node file. The original graph keeps its upload information (#3278).
+
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
 
 - **GFQL undirected multi-hop with the node id named like an edge endpoint, or `index`**: with `g.edges(edges, 'src', 'dst').nodes(nodes, 'src')`, `MATCH (a {src: 'a'})-[*1..2]-(b) RETURN b.src` and `e_undirected(hops=2)` raised `KeyError` on pandas. The same happened with a node id column named `index`, as `reset_index()` makes.
