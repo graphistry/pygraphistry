@@ -7373,6 +7373,7 @@ class RowPipelineMixin:
                     ):
                         table_df = table_df.assign(**{expr_col: table_df[expr_col].astype("string")})
                         grouped = _make_grouped(table_df, [expr_col])
+                    original_expr_col = expr_col
                     if (
                         func == "count_distinct"
                         and engine == Engine.PANDAS
@@ -7385,11 +7386,11 @@ class RowPipelineMixin:
                         )
                         mapped = table_df[expr_col].map(row_frame_ops._cypher_distinct_key_or_none)
                         typed_df = table_df.assign(**{typed_expr: mapped})
-                        grouped_typed = _make_grouped(typed_df, [typed_expr])
-                        agg_df = grouped_typed[typed_expr].nunique(dropna=True).reset_index(name=alias)
-                    else:
-                        agg_series = grouped[expr_col]
-                        agg_df = getattr(agg_series, method_name)().reset_index(name=alias)
+                        grouped = _make_grouped(typed_df, [typed_expr])
+                        expr_col = typed_expr
+                    agg_series = grouped[expr_col]
+                    agg_df = getattr(agg_series, method_name)().reset_index(name=alias)
+                    expr_col = original_expr_col
                     if func == "sum" and pandas_object_series_is_bool_like(table_df[expr_col]):
                         # The object-dtype kernel returns a lone-row group as the raw bool.
                         agg_df = agg_df.assign(**{alias: pd.to_numeric(agg_df[alias])})  # bool sums as int (#1821)
