@@ -99,6 +99,56 @@ def _apply_membership_where(targets: Mapping[str, ASTObject], *, left: "Property
     _set_target_filter_dict(target, filter_dict)
 
 
+def _edge_type_equality_seed(
+    text: str,
+    *,
+    span: "SourceSpan",
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- Cypher params are heterogeneous JSON scalars
+) -> Optional[Tuple["PropertyRef", str]]:
+    """Top-level ``edge_alias.type = 'TYPE'`` conjunct as (property, type_name), else None."""
+    from graphistry.compute.gfql.cypher.ast import PropertyRef
+    from graphistry.compute.gfql.cypher.lowering import _parse_row_expr
+
+    try:
+        node = _parse_row_expr(
+            text, params=params, alias_targets=alias_targets, field="where", line=span.line, column=span.column,
+        )
+    except GFQLValidationError:
+        return None
+    if not isinstance(node, BinaryOp) or node.op != "=":
+        return None
+    if not (isinstance(node.left, PropertyAccessExpr) and isinstance(node.left.value, Identifier)):
+        return None
+    alias, prop = node.left.value.name, node.left.property
+    if prop != "type" or not isinstance(alias_targets.get(alias), ASTEdge):
+        return None
+    if not isinstance(node.right, ExprLiteral) or not isinstance(node.right.value, str):
+        return None
+    return PropertyRef(alias=alias, property=prop, span=span), node.right.value
+
+
+def _apply_edge_type_equality_where(targets: Mapping[str, ASTObject], *, left: "PropertyRef", value: str) -> None:
+    from graphistry.compute.gfql.cypher.lowering import (
+        _merge_filter_predicates, _set_target_filter_dict, _target_filter_dict,
+    )
+
+    target = targets[left.alias]
+    filter_dict = dict(_target_filter_dict(target) or {})
+    existing_filter = filter_dict.get(left.property)
+    if existing_filter is None or left.property not in filter_dict:
+        filter_dict[left.property] = value
+    elif not (isinstance(existing_filter, str) and existing_filter == value):
+        filter_dict[left.property] = _merge_filter_predicates(
+            existing_filter,
+            value,
+            field=f"where.{left.alias}.{left.property}",
+            line=left.span.line,
+            column=left.span.column,
+        )
+    _set_target_filter_dict(target, filter_dict)
+
+
 def peel_literal_membership_where(
     expr: "ExpressionText",
     *,
@@ -106,9 +156,8 @@ def peel_literal_membership_where(
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- Cypher params are heterogeneous JSON scalars
 ) -> Optional["ExpressionText"]:
     """Move each ``alias.prop IN [scalar literals]`` conjunct onto the pattern as an ``is_in``
-    filter and return the WHERE that is left (None when nothing is). The pattern filter and the
-    row WHERE agree on these: a row whose property is in the list is kept, every other row is
-    dropped.
+    filter (and top-level ``edge_alias.type = 'TYPE'`` onto ``edge_match``) and return the
+    WHERE that is left (None when nothing is).
     """
     from graphistry.compute.gfql.cypher.ast import ExpressionText
     from graphistry.compute.gfql.cypher.row_pushdown import _flatten_and_conjuncts
@@ -117,11 +166,16 @@ def peel_literal_membership_where(
     kept: List[str] = []
     for text in conjuncts:
         seed = _literal_membership_seed(text, span=expr.span, alias_targets=alias_targets, params=params)
-        if seed is None:
-            kept.append(text)
+        if seed is not None:
+            left, values = seed
+            _apply_membership_where(alias_targets, left=left, values=values)
             continue
-        left, values = seed
-        _apply_membership_where(alias_targets, left=left, values=values)
+        type_seed = _edge_type_equality_seed(text, span=expr.span, alias_targets=alias_targets, params=params)
+        if type_seed is not None:
+            left, value = type_seed
+            _apply_edge_type_equality_where(alias_targets, left=left, value=value)
+            continue
+        kept.append(text)
     if len(kept) == len(conjuncts):
         return expr
     if not kept:
