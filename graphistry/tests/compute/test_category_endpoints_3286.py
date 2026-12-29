@@ -87,3 +87,23 @@ def test_the_edge_table_keeps_its_dtypes() -> None:
     edges = EDGES.astype({"s": "category", "d": "category"})
     pruned = graphistry.edges(edges, "s", "d").prune_self_edges()._edges
     assert pruned.dtypes.tolist() == edges.dtypes.tolist()
+
+
+def test_plain_pruning_skips_endpoint_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    def unexpected(*args: Any) -> None:
+        pytest.fail("ordinary endpoints should compare directly")
+
+    monkeypatch.setattr(importlib.import_module("graphistry.compute.ComputeMixin"), "comparable_endpoints", unexpected)
+    assert graphistry.edges(EDGES, "s", "d").prune_self_edges()._edges.index.tolist() == [0, 1, 2]
+
+
+def test_pruning_preserves_unrelated_comparison_errors() -> None:
+    class Uncomparable:
+        def __ne__(self, other: object) -> bool:
+            raise TypeError("unsupported endpoint")
+
+    frame = pd.DataFrame({"s": [Uncomparable()], "d": [Uncomparable()]})
+    with pytest.raises(TypeError, match="unsupported endpoint"):
+        graphistry.edges(frame, "s", "d").prune_self_edges()

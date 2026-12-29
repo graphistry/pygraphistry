@@ -50,7 +50,7 @@ from graphistry.plugins_types.graphviz_types import (
 )
 from .plugins.cugraph import to_cugraph, from_cugraph, compute_cugraph, layout_cugraph
 from .util import (
-    error, hash_pdf, in_ipython, in_databricks, make_iframe, random_string, warn,
+    error, hash_pdf_for_arrow, in_ipython, in_databricks, make_iframe, random_string, warn,
     cache_coercion, cache_coercion_helper, WeakValueWrapper
 )
 from graphistry.otel import otel_traced, otel_detail_enabled
@@ -3577,7 +3577,7 @@ class PlotterBase(Plottable):
             if memoize:
                 
                 try:
-                    hashed = hash_pdf(table)
+                    hashed = f"{validate_mode}:{hash_pdf_for_arrow(table)}"
                 except TypeError:
                     logger.warning('Failed memoization speedup attempt due to Pandas internal hash function failing. Continuing without memoization speedups.'
                                 'This is fine, but for speedups around skipping re-uploads of previously seen tables, '

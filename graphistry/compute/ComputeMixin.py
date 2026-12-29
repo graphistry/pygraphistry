@@ -646,8 +646,14 @@ class ComputeMixin(Plottable):
             import polars as pl
             return self.edges(edges.filter(
                 (pl.col(self._source) != pl.col(self._destination)).fill_null(True)))  # #1913 finding-4
-        ends = comparable_endpoints(edges, self._source, self._destination)
-        return self.edges(edges[ ends[self._source] != ends[self._destination] ])
+        try:
+            keep = edges[self._source] != edges[self._destination]
+        except TypeError:
+            ends = comparable_endpoints(edges, self._source, self._destination)
+            if ends is edges:
+                raise
+            keep = ends[self._source] != ends[self._destination]
+        return self.edges(edges[keep])
 
     def collapse(
         self,
