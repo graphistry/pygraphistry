@@ -164,30 +164,44 @@ class LayoutsMixin(Plottable):
         return g2
 
 
-    @_on_pandas
     def rotate(self, degree: float = 0):
         """
             Rotates the layout by the given angle.
+
+            Only the x/y position columns change. Polars nodes are rotated in Polars,
+            and a LazyFrame stays lazy.
         """
         g = self
 
         angle = math.radians(degree)
+        cos, sin = math.cos(angle), math.sin(angle)
 
-        if g._point_x is None or g._point_y is None:
+        x, y = g._point_x, g._point_y
+        if x is None or y is None:
             raise ValueError("No point bindings set yet for x/y")
-        if g._nodes is None:
+        nodes = g._nodes
+        if nodes is None:
             raise ValueError("No points set yet")
-        if g._point_x not in g._nodes or g._point_y not in g._nodes:
-            raise ValueError(f'Did not find position columns {g._point_x} or {g._point_y} in nodes')
+        columns = nodes.collect_schema().names() if is_polars_df(nodes) else nodes
+        if x not in columns or y not in columns:
+            raise ValueError(f'Did not find position columns {x} or {y} in nodes')
 
-        g2 = g.nodes(
-            g._nodes.assign(
+        if is_polars_df(nodes):
+            import polars as pl
+            # Select by position: pl.col() reads names such as "*" or "^x$" as patterns
+            names = nodes.collect_schema().names()
+            px, py = pl.nth(names.index(x)), pl.nth(names.index(y))
+            # a dict so that, as with pandas, y wins when both bindings name one column
+            rotated = {x: px * cos + py * sin, y: -px * sin + py * cos}
+            return g.nodes(nodes.with_columns([expr.alias(name) for name, expr in rotated.items()]))
+
+        return g.nodes(
+            nodes.assign(
                 **{
-                    g._point_x: g._nodes[g._point_x] * math.cos(angle) + g._nodes[g._point_y] * math.sin(angle),
-                    g._point_y: -g._nodes[g._point_x] * math.sin(angle) + g._nodes[g._point_y] * math.cos(angle)
+                    x: nodes[x] * cos + nodes[y] * sin,
+                    y: -nodes[x] * sin + nodes[y] * cos
                 }
             ))
-        return g2
 
     def mercator_layout(self, *args, **kwargs):
         return _mercator_layout(self, *args, **kwargs)
