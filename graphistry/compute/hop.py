@@ -75,7 +75,7 @@ def _pandas_nullable_integer_isin_requires_null_filter() -> bool:
         probe = pd.Series(pd.array([value], dtype=dtype))
         if not bool(probe.isin(candidates).iloc[0]):
             return True
-        # Absent neighbours must stay unmatched too (#3343)
+        # Absent neighbours must stay unmatched too.
         candidates = pd.Series(pd.array([pd.NA, value - 1], dtype=dtype))
         if bool(probe.isin(candidates).iloc[0]):
             return True
