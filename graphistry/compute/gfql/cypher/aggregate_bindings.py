@@ -97,6 +97,11 @@ def requires_aggregate_bindings(
         relationship_count=relationship_count,
     ):
         return True
+    # count(DISTINCT) over multi-hop patterns must run on per-path binding rows.
+    if relationship_count >= 2 and any(
+        spec.func == "count" and spec.distinct for spec in aggregate_specs
+    ):
+        return True
     if relationship_count <= 0 or not aggregate_specs or len(alias_targets) < 2:
         return False
     return _clause_spans_multiple_match_aliases(

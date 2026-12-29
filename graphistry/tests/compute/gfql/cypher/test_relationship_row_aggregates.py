@@ -166,6 +166,29 @@ def test_relationship_row_aggregate_matches_path_oracle(engine: str, query: str,
         assert got == expected, f"seed={seed}\nnodes={nodes.to_dict('records')}\nedges={edges.to_dict('records')}"
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("query, nodes, edges, expected", [
+    # self loop 1->1 must not be reused as both hops of a two-hop pattern
+    ("MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS n",
+     pd.DataFrame({"id": [0, 1, 2, 3]}),
+     pd.DataFrame({"s": [1, 1, 2, 1], "d": [1, 2, 3, 3]}), 2),
+    ("MATCH (a)-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS n",
+     pd.DataFrame({"id": [0, 1, 2, 3]}),
+     pd.DataFrame({"s": [1, 1, 2, 1], "d": [1, 2, 3, 3]}), 2),
+    ("MATCH (a {id: 1})-[]->(b)-[]->(c) RETURN count(DISTINCT c) AS n",
+     pd.DataFrame({"id": [0, 1, 2, 3]}),
+     pd.DataFrame({"s": [1, 1, 2, 1], "d": [1, 2, 3, 3]}), 2),
+    # a single edge cannot serve as both hops of a->b<-c
+    ("MATCH (a {id: \"a\"})-[]->(b)<-[]-(c) RETURN count(DISTINCT c.id) AS n",
+     pd.DataFrame({"id": ["a", "b"]}),
+     pd.DataFrame({"s": ["a"], "d": ["b"]}), 0),
+])
+def test_count_distinct_over_two_hop_does_not_reuse_relationship(
+    engine: str, query: str, nodes: pd.DataFrame, edges: pd.DataFrame, expected: int,
+) -> None:
+    assert _rows(_run(nodes, edges, query, engine)) == [(expected,)]
+
+
 def test_whole_row_group_counts_paths_on_pandas() -> None:
     nodes = pd.DataFrame({"id": ["a", "b", "c"], "kind": ["A", "B", "B"]})
     edges = pd.DataFrame({"s": ["a", "a", "a", "b"], "d": ["b", "b", "c", "c"]})
