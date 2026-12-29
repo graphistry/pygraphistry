@@ -118,6 +118,47 @@ def _scored_graph(engine):
             "AND __gfql_loop_var__ = 1 AND __gfql_loop_var___x = 2))) RETURN n.id AS id",
             ["a", "b", "c"],
         ),
+        # Every expression shape around the colliding variable still reads
+        # n.score as the property, not the loop value (#3315 coverage).
+        ("MATCH (n) WHERE any(score IN [5] WHERE NOT score = 1 AND score = n.score) RETURN n.id AS id", ["b"]),
+        ("MATCH (n) WHERE any(score IN [5] WHERE score IS NOT NULL AND score = n.score) RETURN n.id AS id", ["b"]),
+        ("MATCH (n) WHERE any(score IN [-5] WHERE abs(score) = n.score) RETURN n.id AS id", ["b"]),
+        (
+            "MATCH (n) WHERE any(score IN [5] WHERE CASE WHEN score = 5 THEN n.score ELSE 0 END = 5) "
+            "RETURN n.id AS id",
+            ["b"],
+        ),
+        ("MATCH (n) WHERE any(score IN [5] WHERE score IN [n.score, 99]) RETURN n.id AS id", ["b"]),
+        ("MATCH (n) WHERE any(score IN [5] WHERE {v: score}.v = n.score) RETURN n.id AS id", ["b"]),
+        ("MATCH (n) WHERE any(score IN [[5, 6]] WHERE score[0] = n.score) RETURN n.id AS id", ["b"]),
+        ("MATCH (n) WHERE any(score IN [5] WHERE [score, n.score][1] = 5) RETURN n.id AS id", ["b"]),
+        (
+            "MATCH (n) WHERE any(score IN [[5, 6, 7]] WHERE score[0..2] = [5, 6] AND n.score = 5) "
+            "RETURN n.id AS id",
+            ["b"],
+        ),
+        (
+            "MATCH (n) WHERE any(score IN [[5, 6, 7]] WHERE score[..1] = [5] AND n.score = 5) "
+            "RETURN n.id AS id",
+            ["b"],
+        ),
+        (
+            "MATCH (n) WHERE any(score IN [[5, 6, 7]] WHERE score[1..] = [6, 7] AND n.score = 5) "
+            "RETURN n.id AS id",
+            ["b"],
+        ),
+        # Nested comprehension rebinding the same name: its source reads the
+        # outer loop value, its predicate keeps n.score as the property.
+        (
+            "MATCH (n) WHERE any(score IN [5] WHERE size([score IN [score] WHERE score = n.score]) = 1) "
+            "RETURN n.id AS id",
+            ["b"],
+        ),
+        (
+            "MATCH (n) WHERE any(score IN [5] WHERE size([score IN [score] WHERE score = n.score | score]) = 1) "
+            "RETURN n.id AS id",
+            ["b"],
+        ),
         # Generated-name inner variable beside a real property read.
         (
             "MATCH (n) WHERE any(score IN [5] WHERE score = n.score "
@@ -145,6 +186,34 @@ def test_list_comprehension_variable_named_like_property_keeps_property(engine):
         return
     rows = _rows(graph.gfql(query, engine=engine)._nodes)
     assert [(row["id"], list(row["v"])) for row in rows] == [("a", []), ("b", [5]), ("c", [])]
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        # No predicate and no projection: the bound value itself is returned,
+        # and the source still reads the property.
+        ("MATCH (n) RETURN [score IN [n.score]] AS v, n.id AS id", [("a", [1]), ("b", [5]), ("c", [9])]),
+        # Projection without a predicate.
+        (
+            "MATCH (n) RETURN [score IN [5] | score + n.score] AS v, n.id AS id",
+            [("a", [6]), ("b", [10]), ("c", [14])],
+        ),
+        # Predicate without a projection.
+        (
+            "MATCH (n) RETURN [score IN [5] WHERE score = n.score] AS v, n.id AS id",
+            [("a", []), ("b", [5]), ("c", [])],
+        ),
+    ],
+)
+def test_list_comprehension_variable_named_like_property_shapes(engine, query, expected):
+    graph = _scored_graph(engine)
+    if engine in {"polars", "polars-gpu"}:
+        with pytest.raises((NotImplementedError, GFQLUnsupportedError)):
+            graph.gfql(query, engine=engine)
+        return
+    rows = _rows(graph.gfql(query, engine=engine)._nodes)
+    assert [(row["id"], list(row["v"])) for row in rows] == expected
 
 
 def test_list_comprehension_generated_name_inner_variable_does_not_capture(engine):
