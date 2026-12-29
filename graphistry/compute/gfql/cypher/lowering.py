@@ -5995,6 +5995,13 @@ def _apply_literal_where(
     existing_filter = filter_dict.get(left.property)
     if existing_filter is None or left.property not in filter_dict:
         filter_dict[left.property] = new_filter
+    elif (
+        left.property == "type"
+        and isinstance(existing_filter, str)
+        and isinstance(new_filter, str)
+        and existing_filter == new_filter
+    ):
+        pass
     else:
         filter_dict[left.property] = _merge_filter_predicates(
             existing_filter,
