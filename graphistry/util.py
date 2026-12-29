@@ -86,14 +86,55 @@ class WeakValueWrapper:
         self.v = v
 
 
-def hash_pdf(df: pd.DataFrame) -> str:
+def _hash_pdf_values(df: pd.DataFrame, *, index: bool = True) -> str:
     # can be 20% faster via to_parquet (see lmeyerov issue in pandas gh), but unclear if always available
-    return (
-        hashlib.sha256(
-            putil.hash_pandas_object(df, index=True).to_numpy().tobytes()
-        ).hexdigest()
-        + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
-    )
+    return hashlib.sha256(putil.hash_pandas_object(df, index=index).to_numpy().tobytes()).hexdigest()
+
+
+def hash_pdf(df: pd.DataFrame) -> str:
+    return _hash_pdf_values(df) + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
+
+
+def hash_pdf_for_arrow(df: pd.DataFrame) -> str:
+    """Include the schema information omitted by pandas row hashes and truncated Index displays."""
+    schema = []
+    encoded_positions = set()
+    for pos, (name, column) in enumerate(df.items()):
+        dtype = column.dtype
+        if isinstance(dtype, pd.CategoricalDtype):
+            # Arrow preserves even unused dictionary entries and their order.
+            categories = dtype.categories
+            short = categories.tolist() if len(categories) <= 256 and categories.inferred_type == "string" else None
+            if short is not None and sum(map(len, short)) <= 2048:
+                detail = repr((dtype.ordered, categories.dtype, "strings", tuple(short)))
+            else:
+                hashes = putil.hash_pandas_object(categories, categorize=False)
+                dictionary = hashlib.sha256(hashes.to_numpy().tobytes()).hexdigest()
+                detail = repr((dtype.ordered, categories.dtype, categories.inferred_type, dictionary))
+            # The ordered dictionary plus row codes fully determine a categorical column.
+            detail += hashlib.sha256(column.cat.codes.to_numpy(copy=False).tobytes()).hexdigest()
+            encoded_positions.add(pos)
+        elif pd.api.types.is_object_dtype(dtype):
+            # pandas can hash [1, "x"] and ["1", "x"] identically.
+            kind = pd.api.types.infer_dtype(column, skipna=True)
+            detail = f"object:{kind}"
+            if kind in ("string", "bytes"):
+                # Hash repeated text once per distinct value, retaining nulls and row order via codes.
+                codes, labels = pd.factorize(column.to_numpy(copy=False))
+                label_hashes = putil.hash_array(labels, categorize=False)
+                detail += hashlib.sha256(codes.tobytes()).hexdigest()
+                detail += hashlib.sha256(label_hashes.tobytes()).hexdigest()
+                encoded_positions.add(pos)
+        else:
+            detail = repr(dtype)
+        schema.append((name, detail))
+    # Arrow discards the index. pandas needs it to hash frames with no columns.
+    if encoded_positions:
+        other = [i for i in range(len(schema)) if i not in encoded_positions]
+        values = _hash_pdf_values(df.iloc[:, other], index=False) if other else ""
+    else:
+        values = _hash_pdf_values(df, index=not schema)
+    return values + hashlib.sha256(repr(schema).encode("utf-8")).hexdigest()
 
 
 def hash_memoize_helper(v: Any) -> str:
