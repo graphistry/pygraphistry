@@ -11,6 +11,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - **GFQL Cypher `WHERE` after `WITH n, <value> AS name`** (#3287): the filter now reads the value. It read the node's own property of that name and returned the wrong rows on pandas and Polars, or raised `column-not-found` when there was none. For example, `MATCH (n) WITH n, n.rank AS score WHERE score > 5 RETURN n.id` filtered on `n.score`.
+- **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
+
+### Docs
+
+- Document external PR queue ownership, conditional decisions and handoffs in the review skills.
 
 ## [0.63.1] - 2026-12-28
 
