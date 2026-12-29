@@ -4,9 +4,11 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTObject
 from graphistry.compute.gfql.cypher.ast import (
+    ExpressionText,
     PropertyRef,
     SourceSpan,
     WhereClause,
+    WherePatternPredicate,
     WherePredicate,
 )
 from graphistry.compute.gfql.expr_parser import (
@@ -18,9 +20,25 @@ from graphistry.compute.gfql.expr_parser import (
     SubscriptExpr,
     walk_expr_nodes,
 )
-from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 
 RowExprParser = Callable[..., ExprNode]
+
+
+def reject_pattern_predicate_property_expressions(predicate: WherePatternPredicate) -> None:
+    for element in predicate.pattern:
+        for entry in element.properties:
+            if isinstance(entry.value, ExpressionText):
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    "Cypher WHERE pattern predicates support only literal or parameter property values",
+                    field="where",
+                    value=entry.value.text,
+                    suggestion="Compare the property in the MATCH pattern or a separate WHERE condition.",
+                    line=entry.span.line,
+                    column=entry.span.column,
+                    language="cypher",
+                )
 
 
 def expr_property_access_node_aliases(

@@ -87,6 +87,9 @@ DIFFERENTIAL_CORPUS = [
     "MATCH (n) WHERE n.x + 1 > n.y * 2 RETURN n",
     "MATCH (n) WHERE n.x ^ 2 + n.y * 3 > 8 RETURN n",
     "MATCH (n) WHERE NOT (n)-[:BLOCKED]->() RETURN n",
+    # NOT binds to one pattern, and a multi-hop pattern is one atom
+    "MATCH (n) WHERE NOT (n)-[:R]->() AND (n)-[:S]->() RETURN n",
+    "MATCH (n) WHERE (n)-[:R]->()-[:S]->() RETURN n",
     # RETURN / projection
     "MATCH (n) RETURN DISTINCT n.city AS city",
     "MATCH (n) RETURN count(n) AS c, sum(n.x) AS s",
