@@ -556,3 +556,47 @@ def test_trace_does_not_change_the_served_path_under_force():
     # tiny graph inside a trace, exactly as it does outside one.
     assert gated_paths and gated_paths[-1] == "general"
     _assert_identical(untraced._nodes, gated._nodes)
+
+
+def test_gather_gate_declines_a_gated_policy_on_a_hub_frontier(monkeypatch):
+    """The gather-estimate gate still declines under a gated policy (#3201).
+
+    The frontier gate fires first on tiny graphs, so this graph has enough node keys
+    for the frontier gate to pass and a hub whose out-degree reaches ``gather_frac``
+    of the edges. ``force`` serves the array route; ``use`` must decline to the general
+    path, traced or not, with the same rows.
+    """
+    from graphistry.compute.gfql.index import index_trace
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import bindings_select
+
+    nodes = pl.DataFrame({"id": list(range(100))})
+    # Sources 50..79 only pad the key count so the frontier gate passes; they are not reachable from 1.
+    edges = pl.DataFrame({
+        "s": [1] * 30 + [2, 3] + list(range(50, 80)),
+        "d": list(range(2, 32)) + [40, 41] + [60] * 30,
+        "type": ["T"] * 62,
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql_index_all(engine="polars")
+    query = "MATCH (a {id: 1})-[:T]->(b)-[:T]->(c) RETURN b.id AS b, c.id AS c"
+
+    real = bindings_select.try_array_path_bag
+    paths = []
+
+    def spy(*args, **kwargs):
+        bag = real(*args, **kwargs)
+        paths.append("array" if bag is not None else "general")
+        return bag
+
+    monkeypatch.setattr(bindings_select, "try_array_path_bag", spy)
+    with routes_off(["polars-point-rows", "point-rows"]):
+        forced = g.gfql(query, engine="polars", index_policy="force")
+        forced_paths = list(paths)
+        paths.clear()
+        with index_trace():
+            gated = g.gfql(query, engine="polars", index_policy="use")
+        gated_paths = list(paths)
+
+    assert forced_paths and forced_paths[-1] == "array", "the case did not serve the array route"
+    assert gated_paths and gated_paths[-1] == "general", "the gather gate did not decline"
+    assert sorted(forced._nodes.rows()) == [(2, 40), (3, 41)]
+    _assert_identical(forced._nodes, gated._nodes)
