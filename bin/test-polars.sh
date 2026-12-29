@@ -260,6 +260,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_engine_arrays.py
     graphistry/tests/compute/gfql/index/test_endpoint_rows_dense.py
     graphistry/tests/compute/gfql/index/test_auto_engine_agreement.py
+    graphistry/tests/compute/gfql/index/test_index_keeps_dataset_id.py
     graphistry/tests/compute/gfql/index/test_degree_consult.py
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
     graphistry/tests/compute/gfql/test_semi_join_key_frame.py
