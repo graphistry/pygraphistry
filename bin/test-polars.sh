@@ -22,6 +22,8 @@ python -m pytest --version
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
     graphistry/tests/test_dot_export.py
+    # rows() results drop the upload identity on both engines (#3278).
+    graphistry/tests/test_dataset_id_invalidation.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
@@ -141,6 +143,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_categorical_predicates.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_nonstring_2335.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_families_2335.py
+    graphistry/tests/compute/gfql/test_string_expression_parity.py
     graphistry/tests/compute/gfql/cypher/test_order_by_null_placement.py
     graphistry/tests/compute/gfql/cypher/test_polars_procedure_user_nodeid.py
     # #2806 the CALL directed option is engine-parametrized; Polars params only run in this lane
