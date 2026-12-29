@@ -50,6 +50,13 @@ can resolve a blocker, keep the action with the agent.
 
 ## Grants and return paths
 
+Compare a revision with the change the maintainer actually authorized.
+Where the grant allows discretion, a note relocation, typo fix or equivalent
+sync can retain it. Record why the change is immaterial and what you rechecked.
+An explicit SHA limit, changed behavior, wider edit or new risk stops that
+action. Re-screen the new head and verify checks and GitHub approvals in
+either case. A spent action cannot be repeated on the strength of a new SHA.
+
 Record each action separately in the private ledger. Include the source,
 target revision or allowed family of revisions, permitted edits, conditions,
 state and verified receipt. Distinguish proposed, conditional, executable,
@@ -69,6 +76,16 @@ conditions. Verify each condition before exercising it once.
   counts it. Before a permitted merge recheck head, base, holds, issue
   closure, conversations, CI and protection. Notify the coordinating lane
   when required. Never bypass protection.
+
+## Before the maintainer goes offline
+
+Review every open agent-owned item with passing checks and every stalled
+grant. For each, give the next concrete check and owner or present a scoped
+decision now. When the remaining gates have objective pass criteria, offer
+conditional approval before waiting for them. Check the prospective merge,
+including release-note placement, before asking. Count actual landings,
+ready decisions, and work still owned by the agent separately. Keep the
+forecast tied to permissions and prerequisites.
 
 ## Private GitHub Project
 

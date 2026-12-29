@@ -129,6 +129,16 @@ comment. Preserve screening, posting and merge gates.
 
 ### Close the loop with the contributor
 
+Show the maintainer the current state, the exact actions they would authorize
+in order, and where you will stop. Give the contributor the same next step
+in plain language. If the last public message asked them to do work that
+maintainers have since taken on, explicitly withdraw that request as soon
+as posting is authorized. Include the proposed message in the disposition.
+For example, “Thanks for the fix. We handled the sync. No changes are needed
+from you. We’ll move the changelog entry into Development and rerun CI.
+If the checks pass, we’ll complete the review and merge. We’ll follow up here
+if anything needs your input.” Use only commitments you can make.
+
 After checking the latest head, thread, other owners and posting authority,
 send one clear handoff. Thank the author, say which changes and validation
 maintainers will finish, and explicitly release the author from any superseded
