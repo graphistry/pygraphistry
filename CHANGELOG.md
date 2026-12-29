@@ -8,6 +8,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL `call()` before a filter on a graph with only edges**: `g.gfql([call('get_degrees'), n({'degree': 2})])` returned no nodes when `g` had no node table, because the nodes made from the edges lost their id binding and the next step rebuilt them without the new column.
+- **GFQL `call()` keeps the layout, encodings and name it sets**: on a graph without an edge id binding, `g.gfql([call('encode_point_color', {...})])` and `g.gfql([call('ring_continuous_layout', {...})])` returned the graph without the color, or without the x and y bindings and the axis.
+
 ## [0.63.1] - 2026-12-28
 
 ### Performance
