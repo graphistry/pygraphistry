@@ -16,6 +16,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`layout_graphviz()` on nodes that already have `x`/`y`** (#3330): positions from an earlier layout are now replaced. Before, for example, `g.layout_igraph('fr').layout_graphviz('dot')` returned `x_x`, `y_x`, `x_y`, `y_y` and no `x`/`y`, so bound positions pointed at missing columns.
+
 - **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
 
 - **GFQL Cypher quantifier/comprehension variable named like a property** (#3288): `MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id` returned every node, because binding the loop variable overwrote the `score` column that `n.score` reads. The loop variable now binds under a fresh internal column when its name collides with an existing column, so `n.score` keeps reading the property in `any`/`all`/`none`/`single` and list comprehensions.
