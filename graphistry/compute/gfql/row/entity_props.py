@@ -355,6 +355,13 @@ def _normalize_temporal_constructor_series(
     return None
 
 
+def _python_text_mask(series: SeriesT) -> SeriesT:
+    """True where a pandas value is a Python string, so `'003'` renders quoted instead of as the number 3."""
+    if not isinstance(series, pd.Series):
+        return _is_null_mask(series) & False
+    return series.map(lambda value: isinstance(value, str)).astype(bool)
+
+
 def render_scalar_value_text(df: DataFrameT, alias_col: str, series: SeriesT) -> SeriesT:
     text = _object_text(cast(SeriesT, series.astype(str)))
     dtype_txt = str(getattr(series, "dtype", "")).lower()
@@ -379,6 +386,9 @@ def render_scalar_value_text(df: DataFrameT, alias_col: str, series: SeriesT) ->
         non_null = cast(SeriesT, ~_is_null_mask(series))
         bool_like = cast(SeriesT, series_str_match(text, r"^(True|False)$", na=False))
         num_like = cast(SeriesT, series_str_match(text, r"^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$", na=False))
+        python_text = _python_text_mask(series)
+        bool_like = bool_like & ~python_text
+        num_like = num_like & ~python_text
         if hasattr(bool_like, "where") and bool(bool_like.where(non_null, True).all()):
             return cast(SeriesT, text.str.lower())
         if hasattr(num_like, "where") and bool(num_like.where(non_null, True).all()):
