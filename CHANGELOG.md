@@ -8,13 +8,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **Support for `GRAPHISTRY_LOG_LEVEL` environment variable**: Added new `GRAPHISTRY_LOG_LEVEL` environment variable for configuring log level in `pygraphistry[ai]`. Precedence order: explicit `verbose` argument > `GRAPHISTRY_LOG_LEVEL` > `LOG_LEVEL` > default. This maintains backward compatibility with `LOG_LEVEL`. See GitHub issue #366.
+
 ### Fixed
 
 - **Indexed undirected hops leave out the start node** (#3337): on the path 0-1-2-3 from node 0, `g.gfql_index_all().hop(nodes=seeds, hops=3, direction="undirected", return_as_wave_front=True)` returned nodes `[0, 1, 2, 3]`. It now returns `[1, 2, 3]`, the same as without an index, and so does `to_fixed_point=True`. A start node is still returned when a cycle or another start node leads back to it.
 
+- **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
 
+- GFQL `rows()` clears the uploaded dataset ID, URL and invalid file IDs on pandas and Polars. Unchanged node rows can reuse their node file. The original graph keeps its upload information (#3278).
+
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
+
+- **GFQL undirected multi-hop with the node id named like an edge endpoint, or `index`**: with `g.edges(edges, 'src', 'dst').nodes(nodes, 'src')`, `MATCH (a {src: 'a'})-[*1..2]-(b) RETURN b.src` and `e_undirected(hops=2)` raised `KeyError` on pandas. The same happened with a node id column named `index`, as `reset_index()` makes.
 
 ### Changed
 

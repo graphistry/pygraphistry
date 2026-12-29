@@ -1187,10 +1187,45 @@ def _chain_with_strictness(
                     "GFQL engine='polars-gpu' requires the RAPIDS cudf_polars stack (NVIDIA GPU). "
                     "Install RAPIDS/cudf_polars, or use engine='polars' for native CPU execution."
                 )
+    original = self
     self = _coerce_input_formats(self, engine_concrete_early)
     if engine_concrete_early == Engine.PANDAS:
         self = ensure_local_engine_match(self, engine_concrete_early)
 
+    result = _execute_coerced_chain(
+        self, ops, engine, engine_concrete_early, validate_schema, policy, context, start_nodes)
+    if (original._nodes_file_id is not None
+            or original._edges_file_id is not None
+            or original._url is not None):
+        from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
+
+        steps = ops.chain if isinstance(ops, Chain) else ops
+        if (steps and isinstance(steps[-1], ASTCall) and is_row_pipeline_call(steps[-1].function)
+                and any(isinstance(step, ASTCall) and step.function == "rows" for step in steps)):
+            # Only direct node rows on an unchanged input can reuse the uploaded file.
+            unchanged = (
+                len(steps) == 1 and isinstance(steps[0], ASTCall)
+                and steps[0].params == {"table": "nodes"} and start_nodes is None
+                and original._nodes is not None and self._nodes is original._nodes
+            )
+            result = result.bind()
+            result._dataset_id = None
+            result._url = None
+            result._nodes_file_id = original._nodes_file_id if unchanged else None
+            result._edges_file_id = None
+    return result
+
+
+def _execute_coerced_chain(
+    self: Plottable,
+    ops: Union[List[ASTObject], Chain],
+    engine: EngineAbstract,
+    engine_concrete_early: Engine,
+    validate_schema: bool,
+    policy: Optional[Dict[str, PolicyFunction]],
+    context: 'ExecutionContext',
+    start_nodes: Optional[DataFrameT],
+) -> Plottable:
     if engine_concrete_early in POLARS_ENGINES:
         # Native polars chain lives in a dedicated dispatched module so the
         # production pandas/cuDF orchestration below stays untouched (see
