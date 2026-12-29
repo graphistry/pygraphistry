@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: validates a paired PyGraphistry and GFQL wheel/sdist set against an external manifest (version, full source refs, and four hashes), including metadata, pins/Polars extra, WHEEL tags, license declarations, typing markers, duplicate/normalized names, and read-only inputs. Installed tests and build provenance are not claimed. Maintainer usage is in `docs/contributing/paired-release-validation.md`. No workflow, publish, or index-client behavior changes.
+
 ### Fixed
 
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
