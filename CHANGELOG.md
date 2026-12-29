@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
+
 ### Changed
 
 - **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. Two wrong pandas results are strict expected failures: `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802), and `substring(n.s, -1)` returns text instead of an error (#3331).
