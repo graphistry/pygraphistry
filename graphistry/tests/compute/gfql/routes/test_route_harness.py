@@ -28,6 +28,15 @@ from graphistry.tests.compute.gfql.routes.switch import ROUTES as ALL_ROUTES, ro
 import graphistry.tests.compute.gfql.routes.corpus  # noqa: F401  registers routes.corpus
 import graphistry.tests.compute.test_chain  # noqa: F401  registers test_chain.*
 import graphistry.tests.compute.test_chain_alias_column_collision  # noqa: F401  registers collision.*
+from graphistry.compute.ast import e_undirected, n
+from graphistry.compute.predicates.is_in import IsIn, is_in
+from graphistry.tests.compute.gfql.routes.registry import Frames, register
+
+register("routes.khop_ball", [
+    (label, lambda seeds=seeds: [n({"id": is_in(seeds)}), e_undirected(hops=2), n()])
+    for label, seeds in (("one seed", [0]), ("two seeds", [0, 5]), ("isolated seed", [6]))
+], Frames(pd.DataFrame({"id": list(range(7))}),
+          pd.DataFrame({"s": [0, 0, 1, 2, 5], "d": [1, 1, 2, 3, 5]}), "id", "s", "d"), ("multi-hop", "seeded"))
 
 
 class Route(NamedTuple):
@@ -39,6 +48,7 @@ class Route(NamedTuple):
 
 
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.point_rows import polars_point_rows_admits
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.khop_ball import _admitted_seed_step
 
 ROUTES = [
     Route("polars-point-rows", ("polars",),
@@ -59,6 +69,9 @@ ROUTES = [
     Route("polars-seeded", ("polars",),
           lambda ops, engine: polars_seeded_lane_admits(ops),
           (pchain, "_try_seeded_chain_polars"), True),
+    Route("polars-khop", ("polars",),
+          lambda ops, engine: any(isinstance(v, IsIn) for v in ((_admitted_seed_step(ops) or n()).filter_dict or {}).values()),
+          (pchain, "try_khop_ball"), False),
 ]
 
 KNOWN: Dict[Tuple[str, str], str] = {  # (route, tag) -> issue: strict xfail until it lands (non-strict on frame variants, where a shape may coincide)
@@ -176,7 +189,8 @@ def test_admitted_shape_is_served_and_matches_the_general_path(case: Case, reque
         pytest.xfail(f"{case.id}: admitted by the predicate, declined by the lane body (attenuation ledger)")
 
 
-@pytest.mark.route_engaged("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-plain", "polars-seeded")
+@pytest.mark.route_engaged("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-plain",
+                           "polars-seeded", "polars-khop")
 def test_every_route_serves_most_of_what_it_admits(monkeypatch):
     """A lane that declines most admitted shapes has a predicate that no longer describes it."""
     per_route: Dict[str, List[int]] = {}

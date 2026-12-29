@@ -205,3 +205,18 @@ def test_random_multigraphs_equal_the_reference(engine, ids):
         if rng.random() < 0.2 and n_nodes < len(ids):
             seeds.append(ids[n_nodes])
         assert run(engine, src, dst, seeds) == reference(src, dst, seeds), (src, dst, seeds)
+
+
+@pytest.mark.parametrize("names", [["__gfql_seed_id_0__"], ["__gfql_seed_id_0__", "__gfql_seed_id_1__"]])
+def test_seed_join_reserves_index_level_names(names):
+    edges = pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 1]})
+    seeds = pd.DataFrame({"id": [1, 4]})
+    if len(names) > 1:
+        seeds.index = pd.MultiIndex.from_arrays([[5, 6]] * len(names), names=names)
+    else:
+        seeds.index = pd.Index([5, 6], name=names[0])
+    before = seeds.copy()
+    for _ in range(2):
+        found = pandas_rule(edges, "s", "d", seeds, "id")
+        pd.testing.assert_frame_equal(found, before.iloc[:1])
+        pd.testing.assert_frame_equal(seeds, before)

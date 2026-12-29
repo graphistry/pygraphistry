@@ -244,6 +244,12 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
                     key, ', '.join(sorted(missing_operands))))
             continue
 
+        if gfql_pagerank_key_re.match(key):
+            for operand in operand_cells:
+                if (operand.get('run') != cell.get('run')
+                        or operand.get('measurement_contract') != cell.get('measurement_contract')):
+                    problems.append(f'cells.{key}: PageRank timings must share a run and workload')
+
         raw_profiles = [cell.get('measurement_profile')] + [
             operand.get('measurement_profile') for operand in operand_cells
         ]

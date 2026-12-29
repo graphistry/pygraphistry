@@ -134,7 +134,8 @@ def rediscovered_seed_ids(edges: DataFrameT, src: str, dst: str, seeds: DataFram
     if len(seed_ids) == 0 or len(edges) == 0:
         return seed_ids.iloc[:0]
     # Keep the user binding out of joins with endpoint, index and component columns.
-    key = generate_safe_column_name_from("seed_id", [src, dst, id_col])
+    reserved = [src, dst, id_col, *(name for name in seed_ids.index.names if isinstance(name, str))]
+    key = generate_safe_column_name_from("seed_id", reserved)
     seeds_for_join = seed_ids.rename(columns={id_col: key})
     shared = _seeds_sharing_a_component(edges, src, dst, seeds_for_join, key)
     on_cycle = _cycle_node_ids(edges, src, dst, key)
