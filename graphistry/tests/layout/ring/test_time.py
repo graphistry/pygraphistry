@@ -463,13 +463,17 @@ class Test_time_ring_degenerate(NoAuthTestCase):
     def test_timezone_aware_bounds_use_local_time(self):
         hours = ['2024-01-15T10:00:00', '2024-01-15T11:00:00', '2024-01-15T12:00:00']
         g = _g_time(hours)
-        for tz, offset, utc_hours in [
-            ('America/New_York', '-05:00', (15, 17)), ('Asia/Kolkata', '+05:30', None), ('UTC', '+00:00', (10, 12))
+        for tz, offset, utc in [
+            ('America/New_York', '-05:00', ('15:00', '17:00')),
+            ('Asia/Kolkata', '+05:30', ('04:30', '06:30')),
+            ('UTC', '+00:00', ('10:00', '12:00')),
         ]:
             aware = g.nodes(g._nodes.assign(t=g._nodes['t'].dt.tz_localize(tz)))
-            same_bounds = [(hours[0] + offset, hours[2] + offset), (hours[0], hours[2])]
-            if utc_hours is not None:
-                same_bounds.append((f'2024-01-15T{utc_hours[0]}:00:00Z', f'2024-01-15T{utc_hours[1]}:00:00Z'))
+            same_bounds = [
+                (hours[0] + offset, hours[2] + offset),
+                (hours[0], hours[2]),
+                (f'2024-01-15T{utc[0]}:00Z', f'2024-01-15T{utc[1]}:00Z'),
+            ]
             for start, end in same_bounds:
                 for use_start, use_end in [(True, True), (True, False), (False, True)]:
                     with warnings.catch_warnings():
