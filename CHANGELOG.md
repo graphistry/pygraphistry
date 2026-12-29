@@ -8,13 +8,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Docs
-
-- Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
-
 ### Fixed
 
 - **GEXF reader node/edge id attribute collisions**: `gexf_to_dfs()` and `from_gexf()` now protect `node_col` (default `node_id`) and `edge_id_col` (default `edge_id`) when a GEXF node or edge `<attribute>` has a colliding title, moving the structural id column to a safe `__gexf_*__` name and recording it in `meta` instead of letting `<attvalue>` overwrite the structural ids.
+
+- **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
+
+### Docs
+
+- Document external PR queue ownership, conditional decisions and handoffs in the review skills.
+
+## [0.63.1] - 2026-12-28
+
+### Performance
+
+- On Polars CPU, GFQL can now filter edges directly for two undirected hops from integer node IDs when no edge ID is bound. For example, use `g.gfql([n({"id": IsIn(options=[0])}), e_undirected(hops=2, to_fixed_point=False), n()], engine="polars")`. With nodes `[3, 2, 1, 0]` and edges `[(0, 1), (0, 1), (1, 2), (2, 3)]`, the result contains nodes `[2, 1, 0]` and edge rows `[0, 1, 2]`.
+
+### Docs
+
+- Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
 
 ## [0.63.0] - 2026-12-28
 
