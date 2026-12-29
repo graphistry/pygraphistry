@@ -248,6 +248,27 @@ def run_page(repo: Path, page: str) -> int:
     return ran
 
 
+def check_pagerank_pipeline(repo: Path) -> None:
+    """Exercise the benchmark page with the GraphBLAS extras on a path and a disconnected edge."""
+    import graphistry
+    import pandas as pd
+
+    path = repo / "docs/source/gfql/benchmark_filter_pagerank.rst"
+    block, = [b for b in extract_blocks(path) if b.language == "python"]
+    # The degree filter removes g-h. PageRank peaks at b and e, dropping c-d.
+    edges = pd.DataFrame({"src": list("abcdeg"), "dst": list("bcdefh")})
+    nodes = pd.DataFrame({"id": list("abcdefgh"), "degree": [1, 2, 2, 2, 2, 1, 1, 1]})
+    ns = {"g": graphistry.edges(edges, "src", "dst").nodes(nodes, "id")}
+    exec(compile(block.source, f"{path}:{block.line}", "exec"), ns)
+    for stage, pairs in (("scored", ["ab", "bc", "cd", "de", "ef"]), ("result", ["ab", "bc", "de", "ef"])):
+        graph = ns[stage]
+        if sorted(graph._nodes["id"]) != list("abcdef"):
+            raise AssertionError(f"Unexpected accounts after {stage}")
+        actual = sorted(zip(graph._edges["src"], graph._edges["dst"]))
+        if actual != [tuple(pair) for pair in pairs]:
+            raise AssertionError(f"Unexpected edges after {stage}: {actual}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -260,6 +281,9 @@ def main() -> None:
         raise SystemExit(f"repository package directory not found: {parser_repo / 'graphistry'}")
     audit_local_cypher_docs(repo, parser_repo)
     totals = [run_page(repo, page) for page in args.pages]
+    if "graphblas" in args.pages:
+        check_pagerank_pipeline(repo)
+        totals.append(1)
     print(f"Executed {sum(totals)} Python/Cypher blocks across {len(totals)} pages")
 
 
