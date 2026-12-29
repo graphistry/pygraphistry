@@ -493,7 +493,18 @@ def _is_missing_scalar(value: Hashable) -> bool:
 
 def _object_series_needs_typed_keys(series: pd.Series) -> bool:
     """Return True when an object Series may mix Python types that collide on equality/hash."""
-    return pd.api.types.infer_dtype(series, skipna=True) not in _HOMOGENEOUS_SAFE_OBJECT_DTYPES
+    if pd.api.types.infer_dtype(series, skipna=True) in _HOMOGENEOUS_SAFE_OBJECT_DTYPES:
+        return False
+    # pandas versions may not skip every missing sentinel (notably NaT) when
+    # inferring an object dtype. Retry only for this uncommon mixed case.
+    try:
+        missing = series.isna()
+        if bool(missing.any()):
+            inferred = pd.api.types.infer_dtype(series[~missing], skipna=True)
+            return inferred not in _HOMOGENEOUS_SAFE_OBJECT_DTYPES
+    except (TypeError, ValueError):
+        pass
+    return True
 
 
 def _cypher_distinct_key(value: Hashable) -> Hashable:

@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 import pandas as pd
 import graphistry
@@ -107,3 +108,50 @@ def test_nested_containers_and_unhashable_objects_in_distinct_keys():
     assert row_frame_ops._cypher_distinct_key_or_none(pd.NA) is None
     assert row_frame_ops._cypher_distinct_key_or_none(np.datetime64("NaT")) is None
     assert row_frame_ops._cypher_distinct_key_or_none(True) == ("bool", True)
+
+
+@pytest.mark.parametrize("missing", [
+    pd.NaT,
+    np.datetime64("NaT", "ns"),
+    np.timedelta64("NaT", "ns"),
+])
+@pytest.mark.parametrize("nonmissing", [
+    ["a", "b", "a"],
+    [1, 2, 1],
+    [1.5, 2.5, 1.5],
+    [True, False, True],
+])
+def test_homogeneous_object_columns_with_nat_use_native_fast_path(monkeypatch, missing, nonmissing):
+    values = [*nonmissing, missing, pd.NA, None, float("nan")]
+    g = _graph(values)
+    assert not row_frame_ops._object_series_needs_typed_keys(g._nodes["v"])
+
+    def unexpected_typed_key(value):
+        pytest.fail("homogeneous column should not use per-value typed keys")
+
+    monkeypatch.setattr(row_frame_ops, "_cypher_distinct_key", unexpected_typed_key)
+    monkeypatch.setattr(row_frame_ops, "_cypher_distinct_key_or_none", unexpected_typed_key)
+
+    counted = g.gfql("MATCH (n) RETURN count(DISTINCT n.v) AS c", engine="pandas")._nodes
+    assert int(counted["c"].iloc[0]) == 2
+    distinct_rows = g.gfql("MATCH (n) RETURN DISTINCT n.v AS v", engine="pandas")._nodes
+    assert len(distinct_rows) == 3
+    grouped = g.gfql("MATCH (n) RETURN n.v AS v, count(*) AS c", engine="pandas")._nodes
+    assert sorted(int(x) for x in grouped["c"].tolist()) == [1, 2, 4]
+
+    nodes = g._nodes.copy()
+    nodes["grp"] = [0, 0, 0, 0, 1, 1, 1]
+    g2 = graphistry.nodes(nodes, "id").edges(g._edges, "s", "d")
+    per_group = g2.gfql(
+        "MATCH (n) RETURN n.grp AS grp, count(DISTINCT n.v) AS c ORDER BY grp", engine="pandas"
+    )._nodes
+    assert [int(x) for x in per_group["c"].tolist()] == [2, 0]
+
+
+def test_nat_does_not_disable_typed_keys_for_mixed_booleans_and_integers():
+    g = _graph([True, 1, pd.NaT, None, True, 1])
+    assert row_frame_ops._object_series_needs_typed_keys(g._nodes["v"])
+    counted = g.gfql("MATCH (n) RETURN count(DISTINCT n.v) AS c", engine="pandas")._nodes
+    assert int(counted["c"].iloc[0]) == 2
+    grouped = g.gfql("MATCH (n) RETURN n.v AS v, count(*) AS c", engine="pandas")._nodes
+    assert sorted(int(x) for x in grouped["c"].tolist()) == [2, 2, 2]
