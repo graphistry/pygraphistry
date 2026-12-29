@@ -380,3 +380,117 @@ class TestBindConditionalLogic:
         # Should preserve the NEW id we're explicitly setting
         assert g2._dataset_id == 'new_id', \
             "bind() with dataset_id param should preserve that ID even if also setting encodings"
+
+
+class TestIssue3299OperationOrders:
+    """Issue #3299: name()/encoding changes before table replacement must clear url and file ids."""
+
+    def setup_method(self):
+        self.nodes = pd.DataFrame({"id": [1, 2, 3], "color": ["a", "b", "c"]})
+        self.edges = pd.DataFrame({"s": [1, 2], "d": [2, 3]})
+        self.replacement_edges = pd.DataFrame({"s": [3], "d": [2]})
+        self.replacement_nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+        self.g = graphistry.nodes(self.nodes, "id").edges(self.edges, "s", "d").bind(
+            dataset_id="old",
+            url="https://example.invalid/old",
+            nodes_file_id="n0",
+            edges_file_id="e0",
+        )
+
+    def assert_all_cleared(self, o):
+        assert o._dataset_id is None
+        assert o._url is None
+        assert o._nodes_file_id is None
+        assert o._edges_file_id is None
+
+    def test_replace_edges_then_name(self):
+        control = self.g.edges(self.replacement_edges, "s", "d").name("new")
+        assert control.url is None
+        self.assert_all_cleared(control)
+
+    def test_name_then_replace_edges(self):
+        out = self.g.name("new").edges(self.replacement_edges, "s", "d")
+        assert out._dataset_id is None
+        assert out.url is None
+        assert out._nodes_file_id is None
+        assert out._edges_file_id is None
+        assert len(out._edges) == 1
+
+    def test_replace_nodes_then_name(self):
+        control = self.g.nodes(self.replacement_nodes, "id").name("new")
+        self.assert_all_cleared(control)
+
+    def test_name_then_replace_nodes(self):
+        out = self.g.name("new").nodes(self.replacement_nodes, "id")
+        self.assert_all_cleared(out)
+
+    def test_bind_point_color_then_replace_edges(self):
+        out = self.g.bind(point_color="color").edges(self.replacement_edges, "s", "d")
+        self.assert_all_cleared(out)
+
+    def test_replace_edges_then_bind_point_color(self):
+        control = self.g.edges(self.replacement_edges, "s", "d").bind(point_color="color")
+        self.assert_all_cleared(control)
+
+    def test_name_alone_clears_url_and_file_ids(self):
+        out = self.g.name("new")
+        self.assert_all_cleared(out)
+
+    def test_description_alone_clears_url_and_file_ids(self):
+        out = self.g.description("desc")
+        self.assert_all_cleared(out)
+
+    def test_bind_point_color_alone_clears_url_and_file_ids(self):
+        out = self.g.bind(point_color="color")
+        self.assert_all_cleared(out)
+
+    def test_encode_point_color_after_bind_clears_url_and_file_ids(self):
+        out = self.g.encode_point_color("color")
+        self.assert_all_cleared(out)
+
+    def test_parent_immutability(self):
+        snapshot = (self.g._dataset_id, self.g._url, self.g._nodes_file_id, self.g._edges_file_id)
+        _ = self.g.name("new").edges(self.replacement_edges, "s", "d")
+        _ = self.g.bind(point_color="color").nodes(self.replacement_nodes, "id")
+        assert (self.g._dataset_id, self.g._url, self.g._nodes_file_id, self.g._edges_file_id) == snapshot
+
+    def test_unchanged_graph_preserves_bindings(self):
+        out = self.g.nodes(self.nodes, "id")
+        assert out._dataset_id == "old"
+        assert out._url == "https://example.invalid/old"
+        assert out._nodes_file_id == "n0"
+        assert out._edges_file_id == "e0"
+        out2 = self.g.edges(self.edges, "s", "d")
+        assert out2._dataset_id == "old"
+        assert out2._url == "https://example.invalid/old"
+        assert out2._nodes_file_id == "n0"
+        assert out2._edges_file_id == "e0"
+
+
+class TestGraphReplacement:
+    """Issue #3299: graph() table replacement must clear url and file ids."""
+
+    def setup_method(self):
+        self.edges = pd.DataFrame({"s": [1, 2], "d": [2, 3]})
+        self.replacement_edges = pd.DataFrame({"s": [3], "d": [2]})
+        self.g = graphistry.edges(self.edges, "s", "d").bind(
+            dataset_id="old",
+            url="https://example.invalid/old",
+            edges_file_id="e0",
+        )
+
+    def assert_all_cleared(self, o):
+        assert o._dataset_id is None
+        assert o._url is None
+        assert o._nodes_file_id is None
+        assert o._edges_file_id is None
+
+    def test_graph_replacement_clears_url_and_file_ids(self):
+        out = self.g.graph(self.replacement_edges)
+        self.assert_all_cleared(out)
+
+    def test_graph_unchanged_preserves_bindings(self):
+        out = self.g.graph(self.edges)
+        assert out._dataset_id == "old"
+        assert out._url == "https://example.invalid/old"
+        assert out._edges_file_id == "e0"
