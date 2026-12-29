@@ -524,6 +524,9 @@ class PlotterBase(Plottable):
         res = self.bind()
         res._style = style
         res._dataset_id = None  # Style changes affect visualization, invalidate dataset
+        res._url = None
+        res._nodes_file_id = None
+        res._edges_file_id = None
         return res
 
 
@@ -583,6 +586,9 @@ class PlotterBase(Plottable):
         res = self.bind()
         res._style = style
         res._dataset_id = None  # Style changes affect visualization, invalidate dataset
+        res._url = None
+        res._nodes_file_id = None
+        res._edges_file_id = None
         return res
 
 
@@ -639,6 +645,9 @@ class PlotterBase(Plottable):
         out = self.bind()
         out._complex_encodings = complex_encodings
         out._dataset_id = None
+        out._url = None
+        out._nodes_file_id = None
+        out._edges_file_id = None
         return out
 
     def apply_encodings(
@@ -1156,6 +1165,9 @@ class PlotterBase(Plottable):
             res._complex_encodings['node_encodings']['default']['pointKeplerEncoding'] = kepler_encoding
 
         res._dataset_id = None
+        res._url = None
+        res._nodes_file_id = None
+        res._edges_file_id = None
         return res
 
     # Overload for raw_dict mode
@@ -1672,6 +1684,9 @@ class PlotterBase(Plottable):
         res = copy.copy(self)
         res._complex_encodings = complex_encodings
         res._dataset_id = None
+        res._url = None
+        res._nodes_file_id = None
+        res._edges_file_id = None
         return res
 
 
@@ -1869,6 +1884,9 @@ class PlotterBase(Plottable):
 
         if encoding_params_changed and not id_params_set:
             res._dataset_id = None
+            res._url = None
+            res._nodes_file_id = None
+            res._edges_file_id = None
 
         return res
 
@@ -1953,7 +1971,7 @@ class PlotterBase(Plottable):
         if hasattr(res, 'search_index'):
             delattr(res, 'search_index')  # reset so that g.search will rebuild index
 
-        if res._dataset_id is not None:
+        if res._nodes is not base._nodes:
             res._dataset_id = None
             res._url = None
             res._nodes_file_id = None
@@ -1970,6 +1988,9 @@ class PlotterBase(Plottable):
         res = copy.copy(self)
         res._name = name
         res._dataset_id = None
+        res._url = None
+        res._nodes_file_id = None
+        res._edges_file_id = None
         return res
 
     def description(self, description):
@@ -1981,6 +2002,9 @@ class PlotterBase(Plottable):
         res = copy.copy(self)
         res._description = description
         res._dataset_id = None
+        res._url = None
+        res._nodes_file_id = None
+        res._edges_file_id = None
         return res
 
 
@@ -2075,7 +2099,7 @@ class PlotterBase(Plottable):
                 **self._gfql_search_any_categorical_columns, "edges": frozenset(),
             }
 
-        if res._dataset_id is not None:
+        if res._edges is not base._edges:
             res._dataset_id = None
             res._url = None
             res._nodes_file_id = None
@@ -2129,7 +2153,7 @@ class PlotterBase(Plottable):
         res._gfql_search_any_categorical_columns = {
             "nodes": frozenset(), "edges": frozenset(),
         }
-        if res._dataset_id is not None:
+        if res._edges is not self._edges or res._nodes is not self._nodes:
             res._dataset_id = None
             res._url = None
             res._nodes_file_id = None
