@@ -10,6 +10,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- GFQL Cypher: materialize nodes before executing connected `OPTIONAL MATCH` on edges-only graphs (for example, `MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b`), so pandas, Polars DataFrame, and Polars LazyFrame match explicit-node results instead of dropping rows or returning null neighbors (#3314).
+
+### Fixed
+
 - **GEXF reader node/edge id attribute collisions**: `gexf_to_dfs()` and `from_gexf()` now protect `node_col` (default `node_id`) and `edge_id_col` (default `edge_id`) when a GEXF node or edge `<attribute>` has a colliding title, moving the structural id column to a safe `__gexf_*__` name and recording it in `meta` instead of letting `<attvalue>` overwrite the structural ids.
 
 - **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.

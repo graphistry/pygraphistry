@@ -592,6 +592,8 @@ def _apply_connected_optional_match(
         return binding_ops, post_ops
 
     concrete_engine = resolve_engine(cast(Any, engine), base_graph)
+    if base_graph._nodes is None and base_graph._edges is not None:
+        base_graph = base_graph.materialize_nodes(engine=EngineAbstract(concrete_engine.value))
     df_ctor = df_cons(concrete_engine)
     node_col = str(getattr(base_graph, "_node", "id"))
 
