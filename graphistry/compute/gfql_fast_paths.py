@@ -2814,7 +2814,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         if type(work).__module__.startswith("cudf") and "name" in work.columns:
             size_col = generate_safe_column_name("group_size", work, prefix="__gfql_", suffix="__")
             work = work.assign(**{size_col: 1})
-        def _group_work(df: DataFrameT) -> Any:
+        def _group_work(df: DataFrameT):
             try:
                 return df.groupby(group_keys, sort=False, dropna=False, observed=True)
             except TypeError:

@@ -316,19 +316,16 @@ def pandas_decategorize_for_agg(series: "SeriesT") -> "SeriesT":
     categoricals compare by value in ``min``/``max`` and cuDF does not return
     category labels from ``count(DISTINCT)``.
     """
-    dtype = getattr(series, "dtype", None)
-    if "category" not in str(dtype).lower():
-        return series
+    import pandas as pd
     import pandas.api.types as pd_types
 
-    categories = getattr(dtype, "categories", None)
-    cat_dtype = getattr(categories, "dtype", None)
-    if (
-        cat_dtype is not None
-        and pd_types.is_numeric_dtype(cat_dtype)
-        and not pd_types.is_bool_dtype(cat_dtype)
-    ):
-        if pd_types.is_integer_dtype(cat_dtype) and bool(getattr(series, "hasnans", False)):
+    dtype = series.dtype
+    if not isinstance(dtype, pd.CategoricalDtype):
+        return series.astype("string") if "category" in str(dtype).lower() else series
+
+    cat_dtype = dtype.categories.dtype
+    if pd_types.is_numeric_dtype(cat_dtype) and not pd_types.is_bool_dtype(cat_dtype):
+        if pd_types.is_integer_dtype(cat_dtype) and bool(series.isna().any()):
             name = str(cat_dtype).lower()
             if name.startswith("uint"):
                 target = "UInt" + name[4:]
