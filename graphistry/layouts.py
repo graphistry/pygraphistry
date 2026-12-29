@@ -192,7 +192,7 @@ class LayoutsMixin(Plottable):
             names = nodes.collect_schema().names()
             px, py = pl.nth(names.index(x)), pl.nth(names.index(y))
             # a dict so that, as with pandas, y wins when both bindings name one column
-            rotated = {x: px * cos + py * sin, y: -px * sin + py * cos}
+            rotated = {x: px * cos + py * sin, y: px * -sin + py * cos}
             return g.nodes(nodes.with_columns([expr.alias(name) for name, expr in rotated.items()]))
 
         return g.nodes(

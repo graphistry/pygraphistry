@@ -286,6 +286,17 @@ def test_rotate_on_polars_lazy_stays_lazy_and_leaves_other_columns() -> None:
     assert collected["other"].is_null().to_list() == [False, True]
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+def test_rotate_on_polars_unsigned_coordinates(lazy: bool) -> None:
+    nodes = pl.DataFrame({"id": ["a"], "x": [1], "y": [2]}, schema_overrides={"x": pl.UInt32, "y": pl.UInt32})
+
+    out = _rotatable(nodes.lazy() if lazy else nodes).rotate(90)._nodes
+    collected = out.collect() if isinstance(out, pl.LazyFrame) else out
+
+    assert collected["x"].to_list() == pytest.approx([2.0])
+    assert collected["y"].to_list() == pytest.approx([-1.0])
+
+
 def test_rotate_on_polars_missing_position_column() -> None:
     nodes = pl.LazyFrame({"id": ["a", "b"], "x": [1.0, 0.0]})
 
