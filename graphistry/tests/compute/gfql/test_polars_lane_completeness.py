@@ -85,6 +85,11 @@ NOT_POLARS_GATED: Dict[str, str] = {
         "that must be rejected before upload or POST; the module imports no polars runtime "
         "and builds no polars frame, so every test runs in the ordinary core lanes"
     ),
+    "graphistry/tests/test_hypergraph.py": (
+        "hypergraph() has no Polars engine: 'polars' and 'polars-gpu' are plain engine strings "
+        "that must be rejected before any work; the module imports no polars runtime and builds "
+        "no polars frame, so every test runs in the ordinary core lanes"
+    ),
     "graphistry/tests/compute/gfql/index/test_index_gpu_edge_match.py": (
         "cudf/GPU-gated (module-level importorskip('cudf') + skipif no GPU), not polars-gated; "
         "belongs to the separate GPU-lane gap, and the polars CPU lane could not run it"
