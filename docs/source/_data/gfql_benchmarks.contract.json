@@ -146,7 +146,20 @@
   "why": "a stale measurement is a caveat, not permission to erase public evidence"
  }
  ],
+ "gplus_elapsed_time": {
+  "run": "filter-pagerank-059-20260904",
+  "measurement_contract": {
+   "degree_quantile": 0.995,
+   "directed": false,
+   "pagerank_quantile": 0.9995,
+   "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+  },
+  "measurement_profile": "filter-pagerank-resident-in-process",
+  "cpu_seconds": 34.1091,
+  "gpu_seconds": 2.4732
+ },
  "consumer_obligations": [
+  "For the exact gplus_elapsed_time record only, consumers may annotate pipeline timings with CPU seconds divided by GPU seconds. Keep selection disclosures and label the timing via a tooltip or equivalent. This annotation is ineligible for rankings and equivalent-result comparisons. Retire with pygraphistry#2022.",
   "Refuse to render a key the artifact does not contain \u2014 a missing number is a build failure, never blank text.",
   "When age (policy.max_age_days) or compute-drift staleness applies, render the cell with its value, measured date, a staleness label, and policy.remeasure_issue; never remove or refuse it.",
   "Refuse to render a non-board_quotable cell as a bare number; it may appear only through a role that labels it diagnostic-only.",

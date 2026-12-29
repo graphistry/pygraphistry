@@ -98,22 +98,39 @@ def hash_pdf(df: pd.DataFrame) -> str:
 def hash_pdf_for_arrow(df: pd.DataFrame) -> str:
     """Include the schema information omitted by pandas row hashes and truncated Index displays."""
     schema = []
-    for name, column in df.items():
+    text_positions = set()
+    for pos, (name, column) in enumerate(df.items()):
         dtype = column.dtype
         if isinstance(dtype, pd.CategoricalDtype):
             # Arrow preserves even unused dictionary entries and their order.
             categories = dtype.categories
-            hashes = putil.hash_pandas_object(categories, categorize=False)
-            dictionary = hashlib.sha256(hashes.to_numpy().tobytes()).hexdigest()
-            detail = repr((dtype.ordered, categories.dtype, categories.inferred_type, dictionary))
+            short = categories.tolist() if len(categories) <= 256 and categories.inferred_type == "string" else None
+            if short is not None and sum(map(len, short)) <= 2048:
+                detail = repr((dtype.ordered, categories.dtype, "strings", tuple(short)))
+            else:
+                hashes = putil.hash_pandas_object(categories, categorize=False)
+                dictionary = hashlib.sha256(hashes.to_numpy().tobytes()).hexdigest()
+                detail = repr((dtype.ordered, categories.dtype, categories.inferred_type, dictionary))
         elif pd.api.types.is_object_dtype(dtype):
             # pandas can hash [1, "x"] and ["1", "x"] identically.
-            detail = f"object:{pd.api.types.infer_dtype(column, skipna=True)}"
+            kind = pd.api.types.infer_dtype(column, skipna=True)
+            detail = f"object:{kind}"
+            if kind in ("string", "bytes"):
+                # Hash repeated text once per distinct value, retaining nulls and row order via codes.
+                codes, labels = pd.factorize(column.to_numpy(copy=False))
+                label_hashes = putil.hash_array(labels, categorize=False)
+                detail += hashlib.sha256(codes.tobytes()).hexdigest()
+                detail += hashlib.sha256(label_hashes.tobytes()).hexdigest()
+                text_positions.add(pos)
         else:
             detail = repr(dtype)
         schema.append((name, detail))
     # Arrow discards the index. pandas needs it to hash frames with no columns.
-    values = _hash_pdf_values(df, index=not schema)
+    if text_positions:
+        other = [i for i in range(len(schema)) if i not in text_positions]
+        values = _hash_pdf_values(df.iloc[:, other], index=False) if other else ""
+    else:
+        values = _hash_pdf_values(df, index=not schema)
     return values + hashlib.sha256(repr(schema).encode("utf-8")).hexdigest()
 
 

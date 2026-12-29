@@ -9,6 +9,7 @@ and filter types agree.
 """
 from __future__ import annotations
 
+import copy
 import operator
 import re
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, TypeVar, Union
@@ -507,6 +508,13 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
 
     # Preserve literal matching for regex-like temporal schema names.
     c = _literal_polars_column(col) if isinstance(dtype, pl.Datetime) else pl.col(col)
+    if isinstance(pred, (Contains, Startswith, Endswith, Match, Fullmatch)) and pred.na:
+        # A null cell matches; na=False needs nothing, since a filter drops null and False alike.
+        unfilled = copy.copy(pred)
+        unfilled.na = None
+        matched = predicate_to_expr(col, unfilled, dtype)
+        return None if matched is None else matched.fill_null(True)
+
     name = type(pred).__name__
 
     op = getattr(pred, "op", None)
@@ -1009,7 +1017,7 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                             suggestion='Use numeric predicates like gt() or lt() for numeric columns',
                         )
                     if _col_dtype not in (pl.Categorical, pl.Enum):
-                        exprs.append(pl.lit(None, dtype=pl.Boolean))
+                        exprs.append(pl.lit(True if resolved_val.na else None, dtype=pl.Boolean))
                         continue
             resolved_dtype = _dtype_of(resolved_col)
             _empty_eager = isinstance(df, pl.DataFrame) and df.height == 0
