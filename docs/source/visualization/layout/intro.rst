@@ -155,7 +155,7 @@ Layout in general:
 - :ref:`Layout Catalog <layout-catalog>`
 - :ref:`Layout Settings <layout-settings>`
 
-Individaul layouts and plugins:
+Individual layouts and plugins:
 
 - :ref:`Ring Layout API <ring-api>`
 - :ref:`GIB Layout API <gib-api>`

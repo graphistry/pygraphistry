@@ -14,6 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- Fix spelling mistakes in the docs cheatsheet, 10-minute guides, layout intro and Sphinx config comment.
 - Document external PR queue ownership, conditional decisions and handoffs in the review skills.
 
 ## [0.63.1] - 2026-12-28
