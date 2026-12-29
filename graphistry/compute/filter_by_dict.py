@@ -1,4 +1,4 @@
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type, Union, cast
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Type, Union, cast
 from importlib import import_module
 from functools import lru_cache
 
@@ -256,6 +256,23 @@ def resolve_filter_column(df: DataFrameT, col: str, val: Any) -> Tuple[str, Any]
     )
 
 
+def _label_flag_membership_columns(
+    columns: Sequence[str],
+    col: str,
+    val: Any,  # hygiene-ok: explicit-any -- matches filter value contract
+) -> Optional[List[str]]:
+    """Matching ``label__<TYPE>`` flag columns for ``type``/``labels`` membership on a flag table."""
+    from graphistry.compute.predicates.is_in import IsIn
+
+    if col in columns or col not in ("type", "labels") or not isinstance(val, IsIn):
+        return None
+    if not val.options or not all(isinstance(v, str) for v in val.options):
+        return None
+    if not any(isinstance(c, str) and c.startswith("label__") for c in columns):
+        return None
+    return [f"label__{v}" for v in val.options if f"label__{v}" in columns]
+
+
 def resolve_filter_column_or_absent(
     df: DataFrameT,
     col: str,
@@ -311,6 +328,11 @@ def _prepare_filter_dict(
     concrete_filters: Dict[str, Tuple[str, Any]] = {}
     absent_never_matches = False
     for col, val in filter_dict.items():
+        flag_cols = _label_flag_membership_columns(df.columns, col, val)
+        if flag_cols is not None:
+            if not flag_cols:
+                absent_never_matches = True
+            continue
         resolved = resolve_filter_column_or_absent(df, col, val)
         if resolved is None:
             absent_never_matches = absent_never_matches or not absent_column_matches(val)
@@ -456,6 +478,18 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
             if hits is None:
                 hits = initial_mask(True)
             hits = hits & op(df[resolved_col])
+    for col, val in filter_dict.items():
+        flag_cols = _label_flag_membership_columns(df.columns, col, val)
+        if not flag_cols:
+            continue
+        mask = _pandas_eq_scalar(df[flag_cols[0]], True)
+        for flag_col in flag_cols[1:]:
+            mask = mask | _pandas_eq_scalar(df[flag_col], True)
+        if hits is None:
+            mask.name = "x" if mask.name == "x" else None
+            hits = mask
+        else:
+            hits = hits & mask
     return initial_mask(True) if hits is None else hits
 
 
