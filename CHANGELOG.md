@@ -13,7 +13,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL Cypher clauses after a pattern with no names** (#2965): `MATCH ()-[]->() WITH count(*) AS c RETURN c` counted the matched nodes instead of the matches. `WITH` and `UNWIND` after a relationship pattern with no names now see one row per match. Behavior change on `engine="polars"`: some paths, such as `()-[*3]->()`, `()-[*0..2]-()`, or `()-[*]->()` on a graph with a cycle, now raise an error that points to `engine="pandas"`. Counts over them were mostly wrong before, but some answers were right, such as whether any match exists.
 - **GFQL Polars unbounded paths after another relationship** (#2965): on `engine="polars"`, an unbounded path such as `[*]` could use a relationship again that an earlier part of the same pattern had already used, so counts were too high. With one relationship, `MATCH (a)--()-[*0..]->() RETURN count(*)` returned 3 and now returns 2, as on pandas.
 
+- **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
+
+- GFQL `rows()` clears the uploaded dataset ID, URL and invalid file IDs on pandas and Polars. Unchanged node rows can reuse their node file. The original graph keeps its upload information (#3278).
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
 

@@ -380,3 +380,86 @@ class TestBindConditionalLogic:
         # Should preserve the NEW id we're explicitly setting
         assert g2._dataset_id == 'new_id', \
             "bind() with dataset_id param should preserve that ID even if also setting encodings"
+
+
+class TestGFQLRowsInvalidation:
+    @pytest.mark.parametrize("renamed", [False, True])
+    @pytest.mark.parametrize("table", ["nodes", "edges"])
+    @pytest.mark.parametrize("engine,indexed", [
+        ("pandas", False), ("pandas", True),
+        ("polars", False), ("polars", True), ("lazy", False),
+    ])
+    def test_rows_keeps_only_unchanged_files(self, engine, indexed, table, renamed):
+        from graphistry.compute.ast import rows
+
+        nodes = pd.DataFrame({'id': [1, 2, 3], 'k': [4, 5, 6]})
+        edges = pd.DataFrame({'s': [1, 2], 'd': [2, 3], 'kind': ['a', 'b']})
+        if engine != 'pandas':
+            pl = pytest.importorskip('polars')
+            nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+            if engine == 'lazy':
+                nodes, edges = nodes.lazy(), edges.lazy()
+        g = graphistry.nodes(nodes, 'id').edges(edges, 's', 'd')
+        if indexed:
+            g = g.gfql_index_edges()
+        g = g.bind(dataset_id='synthetic', url='https://example.invalid/old',
+                   nodes_file_id='nodes_456', edges_file_id='edges_789')
+        if renamed:
+            g = g.name('new')
+        before = (g._dataset_id, g._url, g._nodes_file_id, g._edges_file_id)
+        out = g.gfql([rows(table)], engine='pandas' if engine == 'pandas' else 'polars')
+
+        assert len(out._nodes) == (3 if table == 'nodes' else 2)
+        assert len(out._edges) == 0
+        assert (out._dataset_id, out._url, out._edges_file_id) == (None, None, None)
+        assert out._nodes_file_id == ('nodes_456' if table == 'nodes' else None)
+        assert (g._dataset_id, g._url, g._nodes_file_id, g._edges_file_id) == before
+
+    @pytest.mark.parametrize("engine", ["pandas", "polars"])
+    def test_filtered_rows_drop_node_file(self, engine):
+        from graphistry.compute.ast import rows
+
+        nodes = pd.DataFrame({"id": [1, 2], "chosen": [True, False]})
+        if engine == "polars":
+            nodes = pytest.importorskip("polars").from_pandas(nodes)
+        g = graphistry.nodes(nodes, "id").bind(nodes_file_id="N")
+        out = g.gfql([rows(source="chosen")], engine=engine)
+        assert len(out._nodes) == 1
+        assert out._nodes_file_id is None
+        assert g._nodes_file_id == "N"
+
+    @pytest.mark.parametrize("engine", ["pandas", "polars"])
+    def test_projection_drops_node_file(self, engine):
+        from graphistry.compute.ast import rows, select
+
+        nodes = pd.DataFrame({"id": [1, 2], "amount": [3, 4]})
+        if engine == "polars":
+            nodes = pytest.importorskip("polars").from_pandas(nodes)
+        g = graphistry.nodes(nodes, "id").bind(nodes_file_id="N")
+        out = g.gfql([rows(), select(["id"])], engine=engine)
+        assert list(out._nodes.columns) == ["id"]
+        assert out._nodes_file_id is None
+        assert g._nodes_file_id == "N"
+
+    def test_polars_nan_rewrite_invalidates_node_file(self):
+        from graphistry.compute.ast import rows
+
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame({"id": [1, 2], "amount": [1.0, float("nan")]})
+        g = graphistry.nodes(nodes, "id").bind(nodes_file_id="N")
+        out = g.gfql([rows()], engine="polars")
+        assert out._nodes["amount"].null_count() == 1
+        assert out._nodes_file_id is None
+        assert g._nodes_file_id == "N"
+
+    @pytest.mark.parametrize("engine", ["pandas", "polars"])
+    def test_rows_without_file_ids_clear_stale_url(self, engine):
+        from graphistry.compute.ast import rows
+
+        nodes = pd.DataFrame({"id": [1, 2]})
+        if engine == "polars":
+            nodes = pytest.importorskip("polars").from_pandas(nodes)
+        g = graphistry.nodes(nodes, "id").bind(url="https://example.invalid/old")
+        out = g.gfql([rows()], engine=engine)
+        assert out._url is None
+        assert g._url == "https://example.invalid/old"
