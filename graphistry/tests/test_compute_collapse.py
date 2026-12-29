@@ -6,6 +6,7 @@ import pytest
 from common import NoAuthTestCase
 
 from graphistry.pygraphistry import GraphistryClient
+import graphistry as gr
 from graphistry.tests.test_compute import CGFull
 
 
@@ -709,3 +710,59 @@ class TestCollapse(NoAuthTestCase):
             ("a", "~m~ ~y~"),
             ("~m~ ~y~", "~m~ ~y~"),
         ]
+
+
+@pytest.mark.parametrize("unwrap", [False, True])
+@pytest.mark.parametrize("verbose", [False, True])
+@pytest.mark.parametrize("dtype", ["string", "object"])
+def test_collapse_filtered_out_edges(dtype, verbose, unwrap):
+    nodes = pd.DataFrame({"id": pd.Series(["a", "b", "c"], dtype=dtype), "k": [1, 0, 0]})
+    edges = pd.DataFrame({"s": ["b"], "d": ["c"]}, dtype=dtype).assign(weight=pd.Series([1], dtype="Int64"))
+    graph = gr.nodes(nodes, "id").edges(edges, "s", "d")
+    filtered = graph.edges(edges[edges["weight"] > 1])
+    original_nodes = filtered._nodes.copy()
+    original_edges = filtered._edges.copy()
+
+    control = graph.collapse(node="a", column="k", attribute=1, unwrap=unwrap, verbose=verbose)
+    out = filtered.collapse(node="a", column="k", attribute=1, unwrap=unwrap, verbose=verbose)
+
+    assert (out._node, out._source, out._destination) == ("node_final", "src_final", "dst_final")
+    assert out._nodes[out._node].tolist() == ["a" if unwrap else "~a~", "b", "c"]
+    pd.testing.assert_frame_equal(out._nodes, control._nodes)
+    pd.testing.assert_frame_equal(out._edges, control._edges.iloc[:0])
+    assert (filtered._node, filtered._source, filtered._destination) == ("id", "s", "d")
+    pd.testing.assert_frame_equal(filtered._nodes, original_nodes)
+    pd.testing.assert_frame_equal(filtered._edges, original_edges)
+
+
+@pytest.mark.parametrize("ids", [[], ["b", "c"]])
+def test_collapse_empty_edges_without_start_node(ids):
+    nodes = pd.DataFrame({"id": ids, "k": [1] * len(ids)}, dtype="object")
+    edges = pd.DataFrame(columns=["s", "d"], dtype="string")
+    out = gr.nodes(nodes, "id").edges(edges, "s", "d").collapse(node="a", column="k", attribute=1)
+
+    assert (out._node, out._source, out._destination) == ("node_final", "src_final", "dst_final")
+    assert out._nodes[out._node].tolist() == ids
+    assert out._edges[[out._source, out._destination]].empty
+
+
+@pytest.mark.parametrize("missing", ["id", "s", "d"])
+def test_collapse_empty_tables_still_require_bound_columns(missing):
+    nodes = pd.DataFrame(columns=["id", "k"], dtype="string").drop(columns=[missing], errors="ignore")
+    edges = pd.DataFrame(columns=["s", "d"], dtype="string").drop(columns=[missing], errors="ignore")
+    graph = gr.nodes(nodes, "id").edges(edges, "s", "d")
+    with pytest.raises(KeyError) as exc:
+        graph.collapse(node="a", column="k", attribute=1)
+    assert exc.value.args == (missing,)
+
+
+def test_collapse_verbose_estimate_preserves_large_graph():
+    nodes = pd.DataFrame({"id": ["a", "b", "c"], "k": [1, 0, 0]})
+    edges = pd.DataFrame({"s": ["b"] * 5001, "d": ["c"] * 5001})
+    graph = gr.nodes(nodes, "id").edges(edges, "s", "d")
+
+    quiet = graph.collapse(node="a", column="k", attribute=1, self_edges=True)
+    verbose = graph.collapse(node="a", column="k", attribute=1, self_edges=True, verbose=True)
+
+    pd.testing.assert_frame_equal(verbose._nodes, quiet._nodes)
+    pd.testing.assert_frame_equal(verbose._edges, quiet._edges)

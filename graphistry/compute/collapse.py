@@ -348,14 +348,14 @@ def check_default_columns_present_and_coerce_to_string(g: Plottable):
     if COLLAPSE_NODE not in ndf.columns:
         ndf[COLLAPSE_NODE] = DEFAULT_VAL
         ndf[node] = ndf[node].astype(str)
-        logger.info(f"Converted ndf to type({type(ndf[node].values[0])})")
+        logger.info("Converted node IDs to dtype %s", ndf[node].dtype)
         g._nodes = ndf
     if COLLAPSE_SRC not in edf.columns:
         edf[COLLAPSE_SRC] = DEFAULT_VAL
         edf[COLLAPSE_DST] = DEFAULT_VAL
         edf[src] = edf[src].astype(str)
         edf[dst] = edf[dst].astype(str)
-        logger.info(f"Converted edf to type({type(edf[src].values[0])})")
+        logger.info("Converted edge endpoints to dtype %s", edf[src].dtype)
         g._edges = edf
     return g
 
@@ -535,9 +535,9 @@ def collapse_by(
     g = check_default_columns_present_and_coerce_to_string(g)
 
     n_edges = len(g._edges)
-    complexity_min = int(n_edges * np.log(n_edges))
-    complexity_max = int(n_edges ** (3 / 2))
     if (VERBOSE or verbose) and n_edges > 5000:
+        complexity_min = int(n_edges * np.log(n_edges))
+        complexity_max = int(n_edges ** (3 / 2))
         logger.info("-" * 108)
         logger.info(
             "This Algorithm runs approximately between n_edges*log(n_edges) and n_edges**(3/2) in un-normalized units"
