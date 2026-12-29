@@ -7,7 +7,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
-
 ### Performance
 
 - **GFQL bounded Parquet hops** such as `g.hop(seeds, hops=2, limits=HopLimits())` can skip a second edge lookup on CPU when the final scan contains exactly the selected rows and the only edge columns are source, destination and edge ID. Edges keep their Parquet scan order.
