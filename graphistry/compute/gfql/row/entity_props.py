@@ -384,12 +384,11 @@ def render_scalar_value_text(df: DataFrameT, alias_col: str, series: SeriesT) ->
         if temporal is not None:
             return temporal
         non_null = cast(SeriesT, ~_is_null_mask(series))
+        bool_like = cast(SeriesT, series_str_match(text, r"^(True|False)$", na=False))
+        num_like = cast(SeriesT, series_str_match(text, r"^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$", na=False))
         python_text = _python_text_mask(series)
-        bool_like = cast(SeriesT, series_str_match(text, r"^(True|False)$", na=False) & ~python_text)
-        num_like = cast(
-            SeriesT,
-            series_str_match(text, r"^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$", na=False) & ~python_text,
-        )
+        bool_like = bool_like & ~python_text
+        num_like = num_like & ~python_text
         if hasattr(bool_like, "where") and bool(bool_like.where(non_null, True).all()):
             return cast(SeriesT, text.str.lower())
         if hasattr(num_like, "where") and bool(num_like.where(non_null, True).all()):
