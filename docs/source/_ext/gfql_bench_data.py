@@ -244,6 +244,12 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
                     key, ', '.join(sorted(missing_operands))))
             continue
 
+        if gfql_pagerank_key_re.match(key):
+            for operand in operand_cells:
+                if (operand.get('run') != cell.get('run')
+                        or operand.get('measurement_contract') != cell.get('measurement_contract')):
+                    problems.append(f'cells.{key}: PageRank timings must share a run and workload')
+
         raw_profiles = [cell.get('measurement_profile')] + [
             operand.get('measurement_profile') for operand in operand_cells
         ]
@@ -424,27 +430,6 @@ def check_reference(state: State, key: str, docname: str, lineno: int,
             'may only appear through :bench-diag:, which labels it diagnostic-only'.format(
                 docname, lineno, key, cell['status'], cell['comparison_allowed']))
     return cell
-
-
-def gplus_elapsed_time(state: State, contract: JSONObject, docname: str, lineno: int) -> str:
-    """Temporary timing annotation for the run tracked in #2022. Never a board cell."""
-    pin = _obj(contract.get('gplus_elapsed_time'), 'gplus_elapsed_time')
-    times: typing.List[float] = []
-    for device in ('cpu', 'gpu'):
-        key = 'pagerank.gplus.gfql_' + device
-        cell = check_reference(state, key, docname, lineno, diagnostic=device == 'gpu')
-        seconds = pin.get(device + '_seconds')
-        if (cell is None or cell['status'] != 'ok' or cell['unit'] != 's'
-                or not isinstance(seconds, float) or not 0 < seconds < float('inf')
-                or cell['value'] != round(seconds, 2)
-                or cell['comparison_allowed'] is not (device == 'cpu')
-                or cell['board_quotable'] is not (device == 'cpu')
-                or (device == 'gpu' and not cell['disclosures'])
-                or any(not pin.get(k) or cell.get(k) != pin[k]
-                       for k in ('run', 'measurement_profile', 'measurement_contract'))):
-            raise BenchDataError(f'{key} no longer matches the GPlus timing record. See #2022.')
-        times.append(seconds)
-    return f'{times[0] / times[1]:.1f}×'
 
 
 def audit_pages(state: State) -> None:
