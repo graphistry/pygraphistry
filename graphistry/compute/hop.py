@@ -476,10 +476,10 @@ def hop(self: Plottable,
     if track_node_hops:
         node_hop_col = resolve_label_col(label_node_hops, g2._nodes, '_hop')
 
-    wave_front = starting_nodes[[node_col]][:0]
+    wave_front = starting_nodes[[node_col]].head(0)
 
     matches_nodes = None
-    matches_edges = edges_indexed[[EDGE_ID]][:0]
+    matches_edges = edges_indexed[[EDGE_ID]].head(0)
 
     if target_wave_front is None:
         base_target_nodes = g2._nodes
@@ -586,7 +586,7 @@ def hop(self: Plottable,
     def _concat_node_frames(frames: List[DataFrameT]) -> DataFrameT:
         non_empty = [df for df in frames if len(df) > 0]
         if len(non_empty) == 0:
-            return starting_nodes[[node_col]][:0]
+            return starting_nodes[[node_col]].head(0)
         if len(non_empty) == 1:
             return non_empty[0].drop_duplicates(subset=[node_col])
         return concat(non_empty, ignore_index=True, sort=False).drop_duplicates(subset=[node_col])
@@ -615,17 +615,17 @@ def hop(self: Plottable,
             zero_hop_nodes = zero_hop_nodes[endpoint_isin(
                 zero_hop_nodes[node_col], allowed_target_final, engine_concrete)]
         matches_nodes = zero_hop_nodes
-        matches_edges = edges_indexed[[EDGE_ID]][:0]
+        matches_edges = edges_indexed[[EDGE_ID]].head(0)
         if track_node_hops and node_hop_col is not None:
             node_hop_records = zero_hop_nodes.assign(**{node_hop_col: 0})
         skip_full_loop = True
-        pairs = edges_indexed[[EDGE_ID]][:0]
+        pairs = edges_indexed[[EDGE_ID]].head(0)
         max_reached_hop = 0
     elif simple_single_hop_undirected_fast_path:
         seed_ids = _domain_unique(traversal_seeds[node_col])
         if _domain_is_empty(seed_ids):
-            matches_nodes = starting_nodes[[node_col]][:0]
-            matches_edges = edges_indexed[[EDGE_ID]][:0]
+            matches_nodes = starting_nodes[[node_col]].head(0)
+            matches_edges = edges_indexed[[EDGE_ID]].head(0)
         else:
             incident_mask = endpoint_isin(edges_indexed[source_col], seed_ids, engine_concrete) | endpoint_isin(
                 edges_indexed[destination_col], seed_ids, engine_concrete)
@@ -650,7 +650,7 @@ def hop(self: Plottable,
             if len(matches_nodes) > 0:
                 max_reached_hop = 1
         skip_full_loop = True
-        pairs = edges_indexed[[EDGE_ID]][:0]
+        pairs = edges_indexed[[EDGE_ID]].head(0)
     else:
         def _build_pairs(src_col: str, dst_col: str) -> DataFrameT:
             return edges_indexed[[src_col, dst_col, EDGE_ID]].rename(
@@ -709,11 +709,11 @@ def hop(self: Plottable,
                 break
 
         if _domain_is_empty(visited_node_ids):
-            matches_nodes = starting_nodes[[node_col]][:0]
+            matches_nodes = starting_nodes[[node_col]].head(0)
         else:
             matches_nodes = DataFrameT({node_col: visited_node_ids})
         if _domain_is_empty(visited_edge_ids):
-            matches_edges = edges_indexed[[EDGE_ID]][:0]
+            matches_edges = edges_indexed[[EDGE_ID]].head(0)
         else:
             matches_edges = DataFrameT({EDGE_ID: visited_edge_ids})
 
@@ -818,7 +818,7 @@ def hop(self: Plottable,
 
         if matches_nodes is None:  # first iteration
             if return_as_wave_front:
-                matches_nodes = new_node_ids[:0]
+                matches_nodes = new_node_ids.head(0)
             else:
                 matches_nodes = hop_edges[[FROM_COL]].rename(
                     columns={FROM_COL: node_col}
@@ -848,12 +848,12 @@ def hop(self: Plottable,
         matches_nodes = combined_node_ids
 
     if resolved_min_hops is not None and max_reached_hop < resolved_min_hops:
-        matches_nodes = starting_nodes[[node_col]][:0]
-        matches_edges = edges_indexed[[EDGE_ID]][:0]
+        matches_nodes = starting_nodes[[node_col]].head(0)
+        matches_edges = edges_indexed[[EDGE_ID]].head(0)
         if node_hop_records is not None:
-            node_hop_records = node_hop_records[:0]
+            node_hop_records = node_hop_records.head(0)
         if edge_hop_records is not None:
-            edge_hop_records = edge_hop_records[:0]
+            edge_hop_records = edge_hop_records.head(0)
 
     # Prune dead-end branches that do not reach min_hops.
     # Use edge endpoints rather than node hop records to avoid lossy per-node min hop labels.
@@ -947,7 +947,7 @@ def hop(self: Plottable,
                 current_targets = new_source_series.drop_duplicates()
 
             valid_node_series = valid_node_series.drop_duplicates()
-            valid_edge_series = concat(valid_edge_list, ignore_index=True, sort=False).drop_duplicates() if valid_edge_list else goal_node_series[:0]
+            valid_edge_series = concat(valid_edge_list, ignore_index=True, sort=False).drop_duplicates() if valid_edge_list else goal_node_series.head(0)
 
             # Goal labels feed a groupby on node_hop_col: rename, or distinct-name arms read a dead column (all-NULL labels)
             if rebuild_node_hops_from_retained_paths:
@@ -1020,7 +1020,7 @@ def hop(self: Plottable,
     if track_edge_hops and edge_hop_col is not None:
         edge_labels_source = edge_hop_records
         if edge_labels_source is None:
-            edge_labels_source = edges_indexed[[EDGE_ID]][:0].assign(**{edge_hop_col: []})
+            edge_labels_source = edges_indexed[[EDGE_ID]].head(0).assign(**{edge_hop_col: []})
 
         edge_mask = None
         if final_output_min is not None:
@@ -1063,7 +1063,7 @@ def hop(self: Plottable,
     if target_wave_front is not None:
         rich_nodes = concat([rich_nodes, target_wave_front], ignore_index=True, sort=False).drop_duplicates(subset=[node_col])
 
-    base_nodes = matches_nodes if matches_nodes is not None else wave_front[:0]
+    base_nodes = matches_nodes if matches_nodes is not None else wave_front.head(0)
 
     if track_node_hops and node_hop_col is not None:
         node_labels_source = node_hop_records
