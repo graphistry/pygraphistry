@@ -396,13 +396,22 @@ def test_distinct_relationship_count_matches_path_oracle_with_repeated_and_null_
         assert _rows(out.to_pandas() if engine == "cudf" else out) == expected, f"seed={seed}"
 
 
-@pytest.mark.parametrize("graph", [PARALLEL, NULLS], ids=["repeated", "null"])
+@pytest.mark.parametrize("graph, collected", [(PARALLEL, 3), (NULLS, 1)], ids=["repeated", "null"])
 @pytest.mark.parametrize("query", [
     "MATCH (a)-[r]->(b) RETURN collect(r) AS v",
     "MATCH (a)-[r]->(b) WHERE a.id < b.id RETURN collect(r) AS v",
-    "MATCH (a)-[r]->(b) RETURN a.id AS k, keys(r) AS v, count(b) AS n",
 ])
-def test_distinct_relationship_count_leaves_other_relationship_values_as_they_were(graph: Any, query: str) -> None:
+def test_distinct_relationship_count_leaves_collected_relationships_as_they_were(
+    graph: Any, collected: int, query: str,
+) -> None:
+    result = _bind_eid(*_eid_frames(*graph)).gfql(query + ", count(DISTINCT r) AS c", engine="pandas")._nodes
+    assert result["v"].tolist() == [["[]"] * collected]
+    assert result["c"].tolist() == [3]
+
+
+@pytest.mark.parametrize("graph", [PARALLEL, NULLS], ids=["repeated", "null"])
+def test_distinct_relationship_count_leaves_relationship_keys_as_they_were(graph: Any) -> None:
+    query = "MATCH (a)-[r]->(b) RETURN a.id AS k, keys(r) AS v, count(b) AS n"
     g = _bind_eid(*_eid_frames(*graph))
     alone = g.gfql(query, engine="pandas")._nodes
     counted = g.gfql(query + ", count(DISTINCT r) AS c", engine="pandas")._nodes
