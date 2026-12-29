@@ -1489,6 +1489,7 @@ def maybe_index_hop(
         edge_match=cast(Optional[dict], rest.get("edge_match")),
         source_node_match=rest.get("source_node_match"),
         destination_node_match=rest.get("destination_node_match"),
+        min_hops=min_hops,
     )
     if trace:
         engine_mismatch_reason = (

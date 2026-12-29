@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Indexed undirected hops leave out the start node** (#3337): on the path 0-1-2-3 from node 0, `g.gfql_index_all().hop(nodes=seeds, hops=3, direction="undirected", return_as_wave_front=True)` returned nodes `[0, 1, 2, 3]`. It now returns `[1, 2, 3]`, the same as without an index, and so does `to_fixed_point=True`. A start node is still returned when a cycle or another start node leads back to it.
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
