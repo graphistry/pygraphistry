@@ -743,6 +743,7 @@ class RowPipelineMixin:
         if (
             prop not in NODE_INTERNAL_COLS
             or base_nodes is None
+            or node_id is None
             or node_id not in base_nodes.columns
             or prop not in base_nodes.columns
         ):
