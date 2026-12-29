@@ -32,10 +32,10 @@ Both selected the same 56,725 accounts.
      - :bench:`pagerank.gplus.gfql_gpu_vs_gfql_cpu`
 
 .. image:: _static/filter_pagerank/twitter_pipeline.svg
-   :alt: Twitter warm pipeline time: Neo4j + GDS 11.72 s, GFQL Cypher CPU 2.003 s, GFQL Cypher GPU 0.294 s
+   :alt: Twitter warm pipeline time: Neo4j + GDS 11.72 s, GFQL Cypher CPU 2.00 s, GFQL Cypher GPU 0.29 s
 
 .. image:: _static/filter_pagerank/gplus_pipeline.svg
-   :alt: GPlus warm pipeline time: Neo4j + GDS 354.47 s, GFQL Cypher CPU 34.465 s, GFQL Cypher GPU 2.723 s
+   :alt: GPlus warm pipeline time: Neo4j + GDS 354.47 s, GFQL Cypher CPU 34.47 s, GFQL Cypher GPU 2.72 s
 
 The pipeline
 ------------
@@ -137,13 +137,15 @@ How we measured
 - **Workload**: one pipeline (filter, PageRank, filter) on two SNAP graphs.
 - **GFQL** at `595501604 <https://github.com/graphistry/pygraphistry/commit/59550160415946555a1354a5ad75d0c9bd9291a7>`_
   on NVIDIA GB10. We report the median of five runs after
-  two warmups. Timing starts with the first filter and includes PageRank,
+  two warmups. We calculate speedups from the unrounded medians.
+  Timing starts with the first filter and includes PageRank,
   the score cutoff and the final filter. We prepared the graph in memory
   before timing, using object strings for CPU identifiers.
 - **Results** on both devices included the same 43,065 accounts on Twitter
   and 56,725 on GPlus.
 - **Neo4j + GDS** times come from earlier runs that included server round
-  trips, marker writes and graph projection.
+  trips, marker writes and graph projection. The Twitter measurement was
+  taken on July 28, 2026 and reused in the September 4 comparison.
 
 - **Scope**: for the four-engine CPU/GPU comparison and engine choice, see
   :doc:`engines`. For queries from known nodes, see :ref:`gfql-adjacency-index`. For the

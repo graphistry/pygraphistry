@@ -389,7 +389,6 @@ def test_pagerank_ratios_use_matched_timings(payload, contract, dataset):
     cells = payload['cells']
     ratio = cells[prefix + 'gpu_vs_gfql_cpu']
     assert ratio['operands'] == [prefix + 'gpu', prefix + 'cpu']
-    assert ratio['value'] == round(cells[prefix + 'cpu']['value'] / cells[prefix + 'gpu']['value'], 1)
     changed = json.loads(json.dumps(payload))
     changed['cells'][prefix + 'cpu']['run'] = 'filter-pagerank-059-20260904'
     with pytest.raises(bench.BenchDataError, match='PageRank timings must share'):
@@ -796,7 +795,7 @@ def test_pagerank_times_render_without_hover_annotations(monkeypatch, payload):
     settings = types.SimpleNamespace(env=env)
     inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=settings))
     for role, key, expected in (
-        (extension._bench_role(False), 'pagerank.gplus.gfql_gpu', '2.723 s'),
+        (extension._bench_role(False), 'pagerank.gplus.gfql_gpu', '2.72 s'),
         (extension._bench_role(False), 'pagerank.gplus.gfql_gpu_vs_gfql_cpu', '12.7x'),
     ):
         nodes, messages = role('bench', key, key, 1, inliner)
@@ -815,6 +814,8 @@ def test_pagerank_medians_and_selected_ids(payload):
     for dataset in ('twitter', 'gplus'):
         prefix = f'pagerank.{dataset}.gfql_'
         cpu, gpu = (receipts[prefix + device] for device in ('cpu', 'gpu'))
+        speedup = statistics.median(cpu['samples']) / statistics.median(gpu['samples'])
+        assert payload['cells'][prefix + 'gpu_vs_gfql_cpu']['value'] == round(speedup, 1)
         assert cpu['selected_sha256'] == gpu['selected_sha256']
         assert cpu['counts'] == gpu['counts']
         for device in ('cpu', 'gpu'):
@@ -823,4 +824,5 @@ def test_pagerank_medians_and_selected_ids(payload):
             assert cell['run'] == run
             samples = receipts[key]['samples']
             assert len(samples) == 5 and min(samples) > 0
-            assert cell['value'] == round(statistics.median(samples), cell['decimals'])
+            assert cell['decimals'] == 2
+            assert cell['value'] == round(statistics.median(samples), 2)

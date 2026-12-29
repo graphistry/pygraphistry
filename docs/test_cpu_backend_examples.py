@@ -249,21 +249,24 @@ def run_page(repo: Path, page: str) -> int:
 
 
 def check_pagerank_pipeline(repo: Path) -> None:
-    """Exercise the benchmark page with the GraphBLAS extras on a five-node graph."""
+    """Exercise the benchmark page with the GraphBLAS extras on a path and a disconnected edge."""
     import graphistry
     import pandas as pd
 
     path = repo / "docs/source/gfql/benchmark_filter_pagerank.rst"
     block, = [b for b in extract_blocks(path) if b.language == "python"]
-    edges = pd.DataFrame({"src": list("aaaab"), "dst": list("bcdec")})
-    nodes = pd.DataFrame({"id": list("abcde"), "degree": [4, 2, 2, 1, 1]})
+    # The degree filter removes g-h. PageRank peaks at b and e, dropping c-d.
+    edges = pd.DataFrame({"src": list("abcdeg"), "dst": list("bcdefh")})
+    nodes = pd.DataFrame({"id": list("abcdefgh"), "degree": [1, 2, 2, 2, 2, 1, 1, 1]})
     ns = {"g": graphistry.edges(edges, "src", "dst").nodes(nodes, "id")}
     exec(compile(block.source, f"{path}:{block.line}", "exec"), ns)
-    result = ns["result"]
-    if sorted(result._nodes["id"]) != list("abcde"):
-        raise AssertionError("Unexpected accounts selected by the PageRank example")
-    if sorted(zip(result._edges["src"], result._edges["dst"])) != [("a", v) for v in "bcde"]:
-        raise AssertionError("Expected the four edges incident to the highest-ranked node")
+    for stage, pairs in (("scored", ["ab", "bc", "cd", "de", "ef"]), ("result", ["ab", "bc", "de", "ef"])):
+        graph = ns[stage]
+        if sorted(graph._nodes["id"]) != list("abcdef"):
+            raise AssertionError(f"Unexpected accounts after {stage}")
+        actual = sorted(zip(graph._edges["src"], graph._edges["dst"]))
+        if actual != [tuple(pair) for pair in pairs]:
+            raise AssertionError(f"Unexpected edges after {stage}: {actual}")
 
 
 def main() -> None:

@@ -3343,14 +3343,14 @@
     "pagerank.gplus.gfql_cpu": {
       "board_quotable": true,
       "comparison_allowed": true,
-      "decimals": 3,
+      "decimals": 2,
       "disclosures": [],
       "engine": "GFQL CPU (pandas + GraphBLAS)",
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 34.465,
+      "value": 34.47,
       "workload": "filter -> PageRank -> filter, gplus — GFQL CPU (pandas + GraphBLAS)",
       "measurement_contract": {
         "degree_quantile": 0.995,
@@ -3362,14 +3362,14 @@
     "pagerank.gplus.gfql_gpu": {
       "board_quotable": true,
       "comparison_allowed": true,
-      "decimals": 3,
+      "decimals": 2,
       "disclosures": [],
       "engine": "GFQL GPU (cuDF + cuGraph)",
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 2.723,
+      "value": 2.72,
       "workload": "filter -> PageRank -> filter, gplus — GFQL GPU (cuDF + cuGraph)",
       "measurement_contract": {
         "degree_quantile": 0.995,
@@ -3396,14 +3396,14 @@
     "pagerank.twitter.gfql_cpu": {
       "board_quotable": true,
       "comparison_allowed": true,
-      "decimals": 3,
+      "decimals": 2,
       "disclosures": [],
       "engine": "GFQL CPU (pandas + GraphBLAS)",
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 2.003,
+      "value": 2.0,
       "workload": "filter -> PageRank -> filter, twitter — GFQL CPU (pandas + GraphBLAS)",
       "measurement_contract": {
         "degree_quantile": 0.99,
@@ -3415,14 +3415,14 @@
     "pagerank.twitter.gfql_gpu": {
       "board_quotable": true,
       "comparison_allowed": true,
-      "decimals": 3,
+      "decimals": 2,
       "disclosures": [],
       "engine": "GFQL GPU (cuDF + cuGraph)",
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-0631-20261229",
       "status": "ok",
       "unit": "s",
-      "value": 0.294,
+      "value": 0.29,
       "workload": "filter -> PageRank -> filter, twitter — GFQL GPU (cuDF + cuGraph)",
       "measurement_contract": {
         "degree_quantile": 0.99,
@@ -4822,8 +4822,8 @@
     }
   },
   "contract_version": 5,
-  "generated_at": "2026-12-11T15:42:48Z",
-  "generated_by": "graphistry/pyg-bench 21fb914fb4144c07e22afc1e340f20f8bdec03dc scripts/export_docs_numbers.py",
+  "generated_at": "2026-12-29T05:47:08Z",
+  "generated_by": "PyGraphistry docs, PageRank update over graphistry/pyg-bench 21fb914fb4144c07e22afc1e340f20f8bdec03dc scripts/export_docs_numbers.py",
   "policy": {
     "accepted_regressions": [],
     "remeasure_issue": "https://github.com/graphistry/pyg-bench/issues/338",
@@ -5017,7 +5017,7 @@
       "runtime": "pandas 3.0.6 + python-graphblas 2026.11.0, cuDF 26.02.01 + cuGraph 26.02.00",
       "dataset": "SNAP twitter_combined (81,306 nodes / 2,420,766 edges) and gplus_combined (107,614 nodes / 30,494,866 edges); sha256 of each source file is recorded in the arm artifacts",
       "artifact": "filter-pagerank-0631-20261229.json",
-      "row_validation": "Equal selected node ID hashes and equal node and edge counts at each stage on both devices."
+      "row_validation": "Final selected node ID hashes, node counts and edge counts agree across CPU and GPU for each graph."
     }
   },
   "schema_version": 1

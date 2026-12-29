@@ -10,10 +10,10 @@
 <path class="neo" d="M16 94H436a4 4 0 0 1 4 4V114a4 4 0 0 1 -4 4H16Z"/>
 <text x="450" y="111"><tspan class="n">11.72 s</tspan></text>
 <text class="a" x="17" y="147">GFQL Cypher on CPU (pandas + GraphBLAS)</text>
-<path class="cpu" d="M16 156H84.5a4 4 0 0 1 4 4V176a4 4 0 0 1 -4 4H16Z"/>
-<text x="98.5" y="173"><tspan class="n">2.003 s</tspan></text>
+<path class="cpu" d="M16 156H84.4a4 4 0 0 1 4 4V176a4 4 0 0 1 -4 4H16Z"/>
+<text x="98.4" y="173"><tspan class="n">2.00 s</tspan></text>
 <text class="a" x="17" y="209">GFQL Cypher on GPU (cuDF + cuGraph)</text>
-<path class="gpu" d="M16 218H22.6a4 4 0 0 1 4 4V238a4 4 0 0 1 -4 4H16Z"/>
-<text x="36.6" y="235"><tspan class="n">0.294 s</tspan><tspan class="a" dx="11">6.8x faster than the GFQL CPU path</tspan></text>
+<path class="gpu" d="M16 218H22.5a4 4 0 0 1 4 4V238a4 4 0 0 1 -4 4H16Z"/>
+<text x="36.5" y="235"><tspan class="n">0.29 s</tspan><tspan class="a" dx="11">6.8x faster than the GFQL CPU path</tspan></text>
 <text class="m" x="16" y="279">GFQL times are medians of five runs after two warmups.</text>
 </g></svg>
