@@ -8,13 +8,32 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+- `to_gexf()` raises `ValueError` for a missing bound edge ID, or for two different IDs that would be written as the same text (such as `1` and `"1"`), instead of writing duplicate edge IDs (#3269).
+
+- **GEXF export rejects node ids that collide as XML text** (#3289): ids such as `1` and `"1"`, or `b"a"` and `"b'a'"`, passed the raw uniqueness check and were both written with the same node `id`, replacing any existing file at the target path with XML the reader then refused. Export now checks the exact text it writes for each node id, keeps the raw duplicate check (`1` vs `True` still rejected), and raises before touching the destination. Ids whose written text differs, such as `b"a"` and `"a"`, still export and round-trip.
+
+- `hypergraph(engine='polars')` and `hypergraph(engine='polars-gpu')` raise a `ValueError` that says the engine is not supported and names `engine='auto'` and `'pandas'` for Polars frames (#1775). They failed with `AttributeError: 'ValueError' object has no attribute 'copy'`.
+- **GEXF reader node/edge id attribute collisions**: `gexf_to_dfs()` and `from_gexf()` now protect `node_col` (default `node_id`) and `edge_id_col` (default `edge_id`) when a GEXF node or edge `<attribute>` has a colliding title, moving the structural id column to a safe `__gexf_*__` name and recording it in `meta` instead of letting `<attvalue>` overwrite the structural ids.
+
+- **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
+- `g.collapse(node="a", column="k", attribute=1)` now preserves isolated nodes and the final bindings when a filter leaves an empty edge table (#3295).
+
+- **GFQL indexes on Polars keep the dataset ID** (#3283): adding a local index to unchanged Polars tables, for example `g.gfql_index_all(engine="polars")`, no longer clears `g._dataset_id`, the URL and the file IDs. They are still cleared when a table is converted or its `NaN` values become null.
+
+### Docs
+
+- Document external PR queue ownership, conditional decisions and handoffs in the review skills.
+
+## [0.63.1] - 2026-12-28
+
+### Performance
+
+- On Polars CPU, GFQL can now filter edges directly for two undirected hops from integer node IDs when no edge ID is bound. For example, use `g.gfql([n({"id": IsIn(options=[0])}), e_undirected(hops=2, to_fixed_point=False), n()], engine="polars")`. With nodes `[3, 2, 1, 0]` and edges `[(0, 1), (0, 1), (1, 2), (2, 3)]`, the result contains nodes `[2, 1, 0]` and edge rows `[0, 1, 2]`.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
-
-### Fixed
-
-- `to_gexf()` raises `ValueError` for a missing bound edge ID, or for two different IDs that would be written as the same text (such as `1` and `"1"`), instead of writing duplicate edge IDs (#3269).
 
 ## [0.63.0] - 2026-12-28
 
