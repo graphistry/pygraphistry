@@ -806,7 +806,59 @@ class RowPipelineMixin:
             UnaryOp,
         )
 
-        fresh = RowPipelineMixin._gfql_fresh_col_name(columns, "__gfql_loop_var__")
+        # Fresh name must avoid body names too, or a nested ``__gfql_loop_var__`` captures it.
+        used = set(columns)
+
+        def _collect(node: "ExprNode") -> None:
+            if isinstance(node, Identifier):
+                used.add(node.name.split(".", 1)[0])
+            elif isinstance(node, PropertyAccessExpr):
+                _collect(node.value)
+            elif isinstance(node, QuantifierExpr):
+                used.add(node.var)
+                _collect(node.source)
+                _collect(node.predicate)
+            elif isinstance(node, ListComprehension):
+                used.add(node.var)
+                _collect(node.source)
+                if node.predicate is not None:
+                    _collect(node.predicate)
+                if node.projection is not None:
+                    _collect(node.projection)
+            elif isinstance(node, UnaryOp):
+                _collect(node.operand)
+            elif isinstance(node, BinaryOp):
+                _collect(node.left)
+                _collect(node.right)
+            elif isinstance(node, IsNullOp):
+                _collect(node.value)
+            elif isinstance(node, FunctionCall):
+                for arg in node.args:
+                    _collect(arg)
+            elif isinstance(node, CaseWhen):
+                _collect(node.condition)
+                _collect(node.when_true)
+                _collect(node.when_false)
+            elif isinstance(node, ListLiteral):
+                for item in node.items:
+                    _collect(item)
+            elif isinstance(node, MapLiteral):
+                for _key, value in node.items:
+                    _collect(value)
+            elif isinstance(node, SubscriptExpr):
+                _collect(node.value)
+                _collect(node.key)
+            elif isinstance(node, SliceExpr):
+                _collect(node.value)
+                if node.start is not None:
+                    _collect(node.start)
+                if node.stop is not None:
+                    _collect(node.stop)
+
+        for body in bodies:
+            if body is not None:
+                _collect(body)
+        fresh = RowPipelineMixin._gfql_fresh_col_name(used, "__gfql_loop_var__")
 
         def _rewrite(node: "ExprNode", shadowed: bool) -> "ExprNode":
             if isinstance(node, Identifier):

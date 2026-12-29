@@ -104,6 +104,26 @@ def _scored_graph(engine):
             "MATCH (n) WHERE any(score IN [5] WHERE any(score IN [1] WHERE score = n.score)) RETURN n.id AS id",
             ["a"],
         ),
+        # Inner variable spelled like the generated binding name must not
+        # capture the renamed outer references.
+        (
+            "MATCH (n) WHERE any(score IN [5] WHERE any(__gfql_loop_var__ IN [1] "
+            "WHERE score = 5 AND __gfql_loop_var__ = 1)) RETURN n.id AS id",
+            ["a", "b", "c"],
+        ),
+        # Same when the first fallback spelling is taken too.
+        (
+            "MATCH (n) WHERE any(score IN [5] WHERE any(__gfql_loop_var__ IN [1] "
+            "WHERE any(__gfql_loop_var___x IN [2] WHERE score = 5 "
+            "AND __gfql_loop_var__ = 1 AND __gfql_loop_var___x = 2))) RETURN n.id AS id",
+            ["a", "b", "c"],
+        ),
+        # Generated-name inner variable beside a real property read.
+        (
+            "MATCH (n) WHERE any(score IN [5] WHERE score = n.score "
+            "AND any(__gfql_loop_var__ IN [n.score] WHERE __gfql_loop_var__ = 5)) RETURN n.id AS id",
+            ["b"],
+        ),
     ],
 )
 def test_loop_variable_named_like_property_keeps_property(engine, query, expected):
@@ -125,6 +145,20 @@ def test_list_comprehension_variable_named_like_property_keeps_property(engine):
         return
     rows = _rows(graph.gfql(query, engine=engine)._nodes)
     assert [(row["id"], list(row["v"])) for row in rows] == [("a", []), ("b", [5]), ("c", [])]
+
+
+def test_list_comprehension_generated_name_inner_variable_does_not_capture(engine):
+    graph = _scored_graph(engine)
+    query = (
+        "MATCH (n) RETURN [score IN [5] WHERE any(__gfql_loop_var__ IN [1] "
+        "WHERE score = 5 AND __gfql_loop_var__ = 1) | score] AS v, n.id AS id"
+    )
+    if engine in {"polars", "polars-gpu"}:
+        with pytest.raises((NotImplementedError, GFQLUnsupportedError)):
+            graph.gfql(query, engine=engine)
+        return
+    rows = _rows(graph.gfql(query, engine=engine)._nodes)
+    assert [(row["id"], list(row["v"])) for row in rows] == [("a", [5]), ("b", [5]), ("c", [5])]
 
 
 def test_with_where_unshadowed_outer_output_stays_visible(engine):
