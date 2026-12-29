@@ -20,6 +20,7 @@ except (ImportError, ModuleNotFoundError):
 from graphistry.bolt_util import (
     bolt_graph_to_edges_dataframe,
     bolt_graph_to_nodes_dataframe,
+    flatten_spatial_col,
     neo_df_to_pd_df,
     node_id_key,
     node_type_key,
@@ -481,3 +482,113 @@ def test_neptune_results_without_element_id_keep_properties_named_type():
     assert nodes['type_property'].fillna('').tolist() == ['admin', '']
     assert edges[[start_node_id_key, end_node_id_key]].values.tolist() == [['1', '2']]
     assert edges[[relationship_type_key, 'type_property']].values.tolist() == [['KNOWS', 'work']]
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_expansion_preserves_clashing_properties():
+    # a generated field never replaces an input property, in either column
+    # order; it moves to the first unoccupied name (trailing underscores)
+    for columns in (["loc", "loc_latitude", "loc_x"], ["loc_x", "loc_latitude", "loc"]):
+        df = pd.DataFrame({
+            "loc": pd.Series([neo4j.spatial.WGS84Point((11., 22.)), None], dtype=object),
+            "loc_latitude": [901, 902],
+            "loc_x": ["east", "west"],
+        })[columns]
+        before = df.copy(deep=True)
+        out = neo_df_to_pd_df(df)
+        assert out["loc_latitude"].tolist() == [901, 902]
+        assert out["loc_x"].tolist() == ["east", "west"]
+        assert out["loc_latitude_"].iloc[0] == 22.
+        assert pd.isna(out["loc_latitude_"].iloc[1])
+        assert out["loc_x_"].iloc[0] == 11.
+        assert pd.isna(out["loc_x_"].iloc[1])
+        # the input frame is unchanged
+        assert list(df.columns) == columns
+        assert df["loc_latitude"].tolist() == before["loc_latitude"].tolist()
+        assert isinstance(df["loc"].iloc[0], neo4j.spatial.WGS84Point)
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_expansion_skips_occupied_fallback_names():
+    df = pd.DataFrame({
+        "loc": pd.Series([neo4j.spatial.WGS84Point((11., 22., 33.))], dtype=object),
+        "loc_latitude": [901],
+        "loc_latitude_": [902],
+        "loc_height": [903],
+    })
+    out = neo_df_to_pd_df(df)
+    assert out["loc_latitude"].tolist() == [901]
+    assert out["loc_latitude_"].tolist() == [902]
+    assert out["loc_latitude__"].tolist() == [22.]
+    assert out["loc_height"].tolist() == [903]
+    assert out["loc_height_"].tolist() == [33.]
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_expansion_cartesian_and_no_conflict_controls():
+    # Cartesian control: only the clashing generated field moves
+    df = pd.DataFrame({
+        "loc": pd.Series([neo4j.spatial.CartesianPoint([1., 2.]), None], dtype=object),
+        "loc_x": [901, 902],
+    })
+    out = neo_df_to_pd_df(df)
+    assert out["loc_x"].tolist() == [901, 902]
+    assert out["loc_x_"].iloc[0] == 1.
+    assert pd.isna(out["loc_x_"].iloc[1])
+    assert out["loc_y"].iloc[0] == 2.
+
+    # no-conflict control: generated names are exactly as before
+    wide = pd.DataFrame({
+        **{f"p{i}": [i] for i in range(20)},
+        "loc": pd.Series([neo4j.spatial.WGS84Point((11., 22.))], dtype=object),
+    })
+    out = neo_df_to_pd_df(wide)
+    assert out["loc_latitude"].tolist() == [22.]
+    assert out["loc_x"].tolist() == [11.]
+    assert [out[f"p{i}"].tolist() for i in range(20)] == [[i] for i in range(20)]
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_expansion_preserves_node_and_edge_properties():
+    props = {"loc": neo4j.spatial.WGS84Point((11., 22.)), "loc_latitude": 901}
+    a = _Node('1', ['Person'], dict(props))
+    b = _Node('2', ['Person'], {})
+    graph = _Graph([a, b], [_Relationship('r1', a, b, dict(props))])
+
+    nodes = bolt_graph_to_nodes_dataframe(graph)
+    edges = bolt_graph_to_edges_dataframe(graph)
+
+    assert nodes["loc_latitude"].iloc[0] == 901
+    assert nodes["loc_latitude_"].iloc[0] == 22.
+    assert edges["loc_latitude"].tolist() == [901]
+    assert edges["loc_latitude_"].tolist() == [22.]
+
+
+def test_flatten_spatial_col_collision_without_neo4j():
+    # runs in lanes without the neo4j driver: a point-like value only needs
+    # the spatial attributes flatten_spatial_col reads
+    from types import SimpleNamespace
+
+    df = pd.DataFrame({
+        "loc": pd.Series(
+            [SimpleNamespace(x=11., latitude=22.), None], dtype=object),
+        "loc_latitude": [901, 902],
+        "loc_latitude_": [903, 904],
+    })
+    out = flatten_spatial_col(df, "loc")
+    assert out["loc_latitude"].tolist() == [901, 902]
+    assert out["loc_latitude_"].tolist() == [903, 904]
+    assert out["loc_latitude__"].iloc[0] == 22.
+    assert pd.isna(out["loc_latitude__"].iloc[1])
+    assert out["loc_x"].iloc[0] == 11.
+
+
+def test_stringify_spatial_without_neo4j_driver(monkeypatch):
+    # without the neo4j driver installed, values pass through unchanged
+    import sys
+
+    from graphistry.bolt_util import stringify_spatial
+
+    monkeypatch.setitem(sys.modules, "neo4j", None)
+    assert stringify_spatial("test") == "test"
+    assert stringify_spatial(42) == 42

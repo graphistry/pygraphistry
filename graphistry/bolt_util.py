@@ -142,17 +142,29 @@ def bolt_graph_to_nodes_dataframe(graph) -> pd.DataFrame:
 
 # Knowing a col is all-spatial, flatten into primitive cols
 def flatten_spatial_col(df : pd.DataFrame, col : str) -> pd.DataFrame:  # noqa: C901
+    """Expand a spatial column into primitive ``<col>_<prop>`` columns.
+
+    Collision rule: an input property always keeps its name, so a generated
+    field whose name is already taken moves to the first unoccupied name
+    formed by appending underscores (``loc_latitude``, then
+    ``loc_latitude_``, then ``loc_latitude__``).
+    """
 
     out_df : pd.DataFrame = df.copy(deep=False)
 
     ####
 
+    taken = set(out_df.columns)
     for prop in ['x', 'y', 'z', 'srid', 'longtitude', 'latitude', 'height']:
         try:
             # v4.x + v5.x
             s = df[col].apply(lambda v: getattr(v, prop, None))
             if len(s.dropna()) > 0:
-                out_df[f'{col}_{prop}'] = s
+                name = f'{col}_{prop}'
+                while name in taken:
+                    name = f'{name}_'
+                taken.add(name)
+                out_df[name] = s
         except:
             continue
 
@@ -199,10 +211,13 @@ def neo_val_to_pd_val(v):
 
 
 def stringify_spatial(v):
-    import neo4j
     import re
     if v is None:
         return None
+    try:
+        import neo4j
+    except (ImportError, ModuleNotFoundError):
+        return v
     if isinstance(v, neo4j.spatial.Point):
         str_repr = str(v)
         # Handle both old and new Neo4j driver formats:
