@@ -396,6 +396,135 @@ class TestRepeatedInitialization(unittest.TestCase):
             logger2.setLevel(original_level2)
             logger2.propagate = original_propagate2
 
+    def test_parent_child_logger_no_duplicate_handler(self):
+        """Regression test for issue #366: parent-child logger handler duplication.
+
+        Tests that setup_logger('graphistry') followed by
+        setup_logger('graphistry.example') does not cause the child to
+        attach a duplicate handler when the parent already has one.
+
+        The fix changed the guard from `not logger.handlers` (which only
+        inspects the logger's own handlers) to `not logger.hasHandlers()`
+        (which also walks the logger hierarchy and finds the parent's
+        handler), so a child logger no longer attaches a handler already
+        provided by an ancestor.
+
+        Key behaviors verified:
+        1. Parent logger receives its handler.
+        2. Child logger does NOT attach a duplicate handler.
+        3. Log message from the child appears exactly once in captured output.
+        4. Root logger handlers unchanged (setup_logger requires root to be empty).
+        5. All logger state (root, parent, child) restored to original values.
+        6. Shared cached handler is not closed.
+        """
+        from graphistry.util import setup_logger, get_handler
+
+        marker = "PROBE_RECORD_2026_12_28_UNIQUE"
+
+        # --- Save original logger state ---
+        root_logger = logging.getLogger()
+        original_root_handlers = list(root_logger.handlers)
+
+        parent_logger = logging.getLogger("graphistry")
+        original_parent_handlers = list(parent_logger.handlers)
+        original_parent_level = parent_logger.level
+        original_parent_propagate = parent_logger.propagate
+
+        child_logger = logging.getLogger("graphistry.example")
+        original_child_handlers = list(child_logger.handlers)
+        original_child_level = child_logger.level
+        original_child_propagate = child_logger.propagate
+
+        # Clear existing handlers to isolate this regression test.
+        parent_logger.handlers[:] = []
+        child_logger.handlers[:] = []
+
+        try:
+            with mock.patch.dict(
+                os.environ, {"LOG_LEVEL": "DEBUG", "GRAPHISTRY_LOG_LEVEL": ""},
+                clear=False,
+            ):
+                # Clear root handlers so setup_logger can add a handler to the parent.
+                # setup_logger only adds a handler when root has none.
+                root_logger.handlers[:] = []
+
+                # 1. Parent logger receives its handler
+                parent_logger = setup_logger("graphistry", verbose=None)
+                self.assertGreater(
+                    len(parent_logger.handlers),
+                    0,
+                    "Parent logger should have a handler after setup_logger",
+                )
+                cached_handler = get_handler(short=False)
+                self.assertIs(
+                    parent_logger.handlers[0], cached_handler,
+                    "Parent logger should use the cached handler instance",
+                )
+
+                # 2. Child logger does NOT attach a duplicate handler
+                child_logger = setup_logger("graphistry.example", verbose=None)
+                self.assertEqual(
+                    len(child_logger.handlers),
+                    0,
+                    "Child logger should not have handlers of its own when "
+                    "its parent already has one (hasHandlers() walks ancestors)",
+                )
+
+                # 3. Log message from the child appears exactly once in output.
+                # Capture output from both the cached handler (parent) and any
+                # handler the child might try to attach. We temporarily redirect
+                # the cached handler's stream to a StringIO.
+                original_cached_stream = cached_handler.stream
+                capture = StringIO()
+                try:
+                    cached_handler.setStream(capture)
+                    # Clear parent's handlers so only the capture handler receives
+                    # the log record, then emit from child to verify exactly-once.
+                    parent_logger.handlers[:] = [cached_handler]
+                    try:
+                        child_logger.info(marker)
+                    finally:
+                        parent_logger.handlers[:] = [cached_handler]
+                finally:
+                    # Restore cached handler's original stream
+                    cached_handler.setStream(original_cached_stream)
+
+                output = capture.getvalue()
+                self.assertEqual(
+                    output.count(marker),
+                    1,
+                    f"Marker '{marker}' should appear exactly once in output, "
+                    f"but appeared {output.count(marker)} times. Output was: {output!r}",
+                )
+
+                # Verify child has no directly attached handlers
+                self.assertEqual(
+                    len(child_logger.handlers),
+                    0,
+                    "Child logger should have no directly attached handlers",
+                )
+
+                # 4. Root logger handlers unchanged (still empty, as required)
+                self.assertEqual(
+                    len(root_logger.handlers),
+                    0,
+                    "Root logger should remain without handlers (required by setup_logger)",
+                )
+
+        finally:
+            # Restore child logger state
+            child_logger.handlers[:] = original_child_handlers
+            child_logger.setLevel(original_child_level)
+            child_logger.propagate = original_child_propagate
+
+            # Restore parent logger state
+            parent_logger.handlers[:] = original_parent_handlers
+            parent_logger.setLevel(original_parent_level)
+            parent_logger.propagate = original_parent_propagate
+
+            # Restore root logger handlers
+            root_logger.handlers[:] = original_root_handlers
+
 
 if __name__ == "__main__":
     unittest.main()

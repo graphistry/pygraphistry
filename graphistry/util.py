@@ -60,7 +60,7 @@ def setup_logger(name='', verbose=VERBOSE, fullpath=TRACE):
 
     if (
         not bool(logging.getLogger().handlers)
-        and not logger.handlers  # don't double-attach
+        and not logger.hasHandlers()  # don't double-attach (checks parent loggers too)
         and (verbose is not None or env_level_used)
     ):
         logger.addHandler(get_handler(short=False))
