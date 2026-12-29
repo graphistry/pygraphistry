@@ -78,6 +78,55 @@ def test_with_where_list_comprehension_variable_shadows_match_alias(engine):
     assert [(row["t"]) for row in rows] == ["left", "right"]
 
 
+def _scored_graph(engine):
+    nodes = pd.DataFrame({"id": ["a", "b", "c"], "score": [1, 5, 9]})
+    if engine == "cudf":
+        import cudf
+
+        nodes = cudf.from_pandas(nodes)
+    elif engine in {"polars", "polars-gpu"}:
+        import polars as pl
+
+        nodes = pl.from_pandas(nodes)
+    return graphistry.nodes(nodes, "id")
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        # Loop variable named like the property must not replace n.score (#3288).
+        ("MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id AS id", ["b"]),
+        ("MATCH (n) WHERE all(score IN [5] WHERE score = n.score) RETURN n.id AS id", ["b"]),
+        ("MATCH (n) WHERE none(score IN [5] WHERE score = n.score) RETURN n.id AS id", ["a", "c"]),
+        ("MATCH (n) WHERE any(score IN [{score: 5}] WHERE score.score = n.score) RETURN n.id AS id", ["b"]),
+        # Inner loop rebinds the same name; n.score still reads the node.
+        (
+            "MATCH (n) WHERE any(score IN [5] WHERE any(score IN [1] WHERE score = n.score)) RETURN n.id AS id",
+            ["a"],
+        ),
+    ],
+)
+def test_loop_variable_named_like_property_keeps_property(engine, query, expected):
+    graph = _scored_graph(engine)
+    if engine in {"polars", "polars-gpu"}:
+        with pytest.raises((NotImplementedError, GFQLUnsupportedError)):
+            graph.gfql(query, engine=engine)
+        return
+    rows = _rows(graph.gfql(query, engine=engine)._nodes)
+    assert [row["id"] for row in rows] == expected
+
+
+def test_list_comprehension_variable_named_like_property_keeps_property(engine):
+    graph = _scored_graph(engine)
+    query = "MATCH (n) RETURN [score IN [5] WHERE score = n.score | score] AS v, n.id AS id"
+    if engine in {"polars", "polars-gpu"}:
+        with pytest.raises((NotImplementedError, GFQLUnsupportedError)):
+            graph.gfql(query, engine=engine)
+        return
+    rows = _rows(graph.gfql(query, engine=engine)._nodes)
+    assert [(row["id"], list(row["v"])) for row in rows] == [("a", []), ("b", [5]), ("c", [])]
+
+
 def test_with_where_unshadowed_outer_output_stays_visible(engine):
     graph = graphistry.nodes(_nodes(engine), "id")
     query = (
