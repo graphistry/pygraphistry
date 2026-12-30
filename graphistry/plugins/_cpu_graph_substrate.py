@@ -125,6 +125,20 @@ def _arrow_id_type_family(arr_type: pa.DataType) -> str:
     return "other"
 
 
+def _cast_arrow_id_array(
+    array: Union[pa.Array, pa.ChunkedArray],
+    target_type: pa.DataType,
+) -> Union[pa.Array, pa.ChunkedArray]:
+    try:
+        return pc.cast(array, target_type)
+    except pa.ArrowNotImplementedError:
+        if target_type == pa.large_string():
+            return pc.cast(pc.cast(array, pa.string()), pa.large_string())
+        if target_type == pa.large_binary():
+            return pc.cast(pc.cast(array, pa.binary()), pa.large_binary())
+        raise
+
+
 def _normalize_arrow_id_array(
     array: Union[pa.Array, pa.ChunkedArray],
 ) -> Union[pa.Array, pa.ChunkedArray]:
@@ -141,14 +155,14 @@ def _normalize_arrow_id_array(
         if target_type is not None:
             if isinstance(array, pa.ChunkedArray):
                 chunks = [
-                    pc.take(pc.cast(chunk.dictionary, target_type), chunk.indices)
+                    pc.take(_cast_arrow_id_array(chunk.dictionary, target_type), chunk.indices)
                     if isinstance(chunk, pa.DictionaryArray)
-                    else pc.cast(chunk, target_type)
+                    else _cast_arrow_id_array(chunk, target_type)
                     for chunk in array.chunks
                 ]
                 return pa.chunked_array(chunks, type=target_type)
             if isinstance(array, pa.DictionaryArray):
-                return pc.take(pc.cast(array.dictionary, target_type), array.indices)
+                return pc.take(_cast_arrow_id_array(array.dictionary, target_type), array.indices)
         if isinstance(array, pa.ChunkedArray):
             decoded_chunks = [
                 chunk.dictionary_decode() if isinstance(chunk, pa.DictionaryArray) else chunk
@@ -160,9 +174,9 @@ def _normalize_arrow_id_array(
         arr_type = array.type
     arr_type_name = str(arr_type)
     if arr_type_name == "string_view":
-        return pc.cast(array, pa.large_string())
+        return _cast_arrow_id_array(array, pa.large_string())
     if arr_type_name == "binary_view":
-        return pc.cast(array, pa.large_binary())
+        return _cast_arrow_id_array(array, pa.large_binary())
     return array
 
 

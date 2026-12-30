@@ -452,3 +452,47 @@ def test_normalize_arrow_id_array_promotes_dict_string_and_binary_to_large():
     norm_chunked = _normalize_arrow_id_array(chunked_dict_str)
     assert norm_chunked.type == pa.large_string()
     assert norm_chunked.to_pylist() == ["a", "b", "a", "a", "b", "a"]
+
+
+def test_normalize_arrow_id_array_falls_back_via_standard_cast_when_direct_view_to_large_unsupported(
+    monkeypatch,
+):
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    from graphistry.plugins import _cpu_graph_substrate as substrate
+
+    real_cast = pc.cast
+
+    def _reject_direct_view_to_large(arr, target_type, *args, **kwargs):
+        if str(arr.type) == "string_view" and target_type == pa.large_string():
+            raise pa.ArrowNotImplementedError(
+                "Unsupported cast from string_view to large_utf8 using function cast_large_string"
+            )
+        if str(arr.type) == "binary_view" and target_type == pa.large_binary():
+            raise pa.ArrowNotImplementedError(
+                "Unsupported cast from binary_view to large_binary using function cast_large_binary"
+            )
+        return real_cast(arr, target_type, *args, **kwargs)
+
+    def _forbid_pandas_fallback(_series):
+        raise AssertionError("unexpected pandas fallback")
+
+    monkeypatch.setattr(substrate.pc, "cast", _reject_direct_view_to_large)
+    monkeypatch.setattr(substrate, "series_to_numpy", _forbid_pandas_fallback)
+
+    sv_nodes = pd.Series(pa.array(["n0", "n1", "n2"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+    sv_src = pd.Series(pa.array(["n2", "n0"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+    assert substrate.dense_endpoint_ids(sv_nodes, sv_src, plugin_name="test").tolist() == [2, 0]
+
+    dict_sv = pa.array(["n0", "n1", "n2"], type=pa.string_view()).dictionary_encode()
+    assert substrate.dense_endpoint_ids(sv_nodes, sv_src, node_array=dict_sv, plugin_name="test").tolist() == [2, 0]
+
+    bv = pa.array([b"a", b"b"], type=pa.binary_view())
+    norm_bv = substrate._normalize_arrow_id_array(bv)
+    assert norm_bv.type == pa.large_binary()
+    assert norm_bv.to_pylist() == [b"a", b"b"]
+
+    dict_bv = pa.chunked_array([bv.dictionary_encode()])
+    norm_dict_bv = substrate._normalize_arrow_id_array(dict_bv)
+    assert norm_dict_bv.type == pa.large_binary()
+    assert norm_dict_bv.to_pylist() == [b"a", b"b"]
