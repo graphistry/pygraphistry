@@ -80,6 +80,30 @@ def test_engines_have_separate_entries_and_clear_caches_empties_the_memo(monkeyp
     assert calls["n"] > before
 
 
+def test_same_shape_in_place_object_mutation_and_recovery():
+    """Same-shape in-place mutation of an object column from all-strings to mixed
+    string/int keeps (id, shape, columns), so rebinding the same object stays stale
+    until a fresh copy is bound or gfql_clear_caches() is called."""
+    g = _graph(rows=10)
+    first = fbd._read_node_dtypes(g, "pandas")
+    assert "name" in first
+
+    g._nodes.loc[0, "name"] = 42  # same-shape in-place mutation: all-strings -> mixed
+
+    # Negative: same object (even rebound) hits the memo and keeps stale verdict
+    rebound_same = g.nodes(g._nodes, "id")
+    assert "name" in fbd._read_node_dtypes(g, "pandas")
+    assert "name" in fbd._read_node_dtypes(rebound_same, "pandas")
+
+    # Recovery 1: binding a fresh copy misses the memo and rescans
+    rebound_copy = g.nodes(g._nodes.copy(), "id")
+    assert "name" not in fbd._read_node_dtypes(rebound_copy, "pandas")
+
+    # Recovery 2: gfql_clear_caches() flushes the memo so the mutated frame rescans
+    gfql_clear_caches()
+    assert "name" not in fbd._read_node_dtypes(g, "pandas")
+
+
 def test_string_queries_hit_the_memo_end_to_end(monkeypatch):
     g = _graph()
     calls = _count_scans(monkeypatch)
