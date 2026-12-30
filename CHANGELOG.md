@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
+
 ### Added
 
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
