@@ -374,6 +374,7 @@ def _contract_guard_rejects(value: Any) -> bool:
 #: What a plain Python fold would produce for the witness-free declines.
 PYTHON_ANSWER: Dict[str, Any] = {
     "abs": 3, "sign": -1, "coalesce": 1,      # DENIED_BY_POLICY
+    "left": "ab", "right": "bc",              # DENIED_BY_POLICY
     "tostring": "1.5", "tointeger": 1,        # DENIED_UNVERIFIED
 }
 

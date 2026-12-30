@@ -392,6 +392,36 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
             return None
         # offset>=0, length>=0 (or None=to-end) → identical chars on pandas/polars.
         return args[0].str.slice(start_node.value, length_val)
+    if name in ("left", "right") and len(args) == 2:
+        from graphistry.compute.gfql.expr_parser import Literal, UnaryOp
+        max_len = 2147483647
+        length_node = node.args[1]
+        if isinstance(length_node, Literal):
+            if length_node.value is None:
+                return None
+            if isinstance(length_node.value, bool) or not isinstance(length_node.value, int):
+                raise ValueError(f"{name}() length must be an integer in [0, {max_len}], got {length_node.value!r}")
+            length = length_node.value
+        elif (
+            isinstance(length_node, UnaryOp)
+            and length_node.op == "-"
+            and isinstance(length_node.operand, Literal)
+            and isinstance(length_node.operand.value, int)
+            and not isinstance(length_node.operand.value, bool)
+        ):
+            length = -length_node.operand.value
+        else:
+            return None
+        if length < 0 or length > max_len:
+            raise ValueError(f"{name}() length must be an integer in [0, {max_len}], got {length!r}")
+        dt = _expr_output_dtype(args[0])
+        if dt == pl.Null:
+            return pl.lit(None, dtype=pl.String)
+        if dt != pl.String:
+            return None
+        if length == 0:
+            return pl.when(args[0].is_null()).then(pl.lit(None, dtype=pl.String)).otherwise(pl.lit("", dtype=pl.String))
+        return args[0].str.slice(0, length) if name == "left" else args[0].str.slice(-length, length)
     if name == "tointeger" and len(args) == 1:
         # Exact decimal-digit strings are normalized to ASCII, then parsed in Int64
         # without a lossy Float64 hop. Other non-integer strings use Float64, then

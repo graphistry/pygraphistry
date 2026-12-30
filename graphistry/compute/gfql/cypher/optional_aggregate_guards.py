@@ -34,7 +34,7 @@ _NULL_IN_NULL_OUT_BINARY_OPS = (
     GFQL_ARITHMETIC_BINARY_OPS | GFQL_COMPARISON_BINARY_OP_NAMES | GFQL_STRING_PREDICATE_OPS | frozenset({"xor"})
 )
 _NULL_FIRST_ARGUMENT_NULL_OUT_FUNCTIONS = frozenset({
-    "abs", "ceil", "ceiling", "floor", "head", "keys", "labels", "lower", "properties", "reverse", "round", "sign",
+    "abs", "ceil", "ceiling", "floor", "head", "keys", "labels", "left", "lower", "properties", "reverse", "right", "round", "sign",
     "size", "sqrt", "substring", "tail", "toboolean", "tofloat", "tointeger", "tolower", "tostring", "toupper", "upper",
 })
 

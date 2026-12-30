@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **GFQL Cypher `left()` and `right()` string functions** (#3341): support `left(s, n)` and `right(s, n)` for literal integer lengths in `[0, 2147483647]` on pandas and Polars (eager and lazy), handling ASCII, Unicode, supplementary codepoints, empty strings, nulls, zero, and overlong lengths. For example, `g.gfql("MATCH (n) RETURN left(n.s, 2) AS prefix, right(n.s, 2) AS suffix", engine="polars")` returns prefixes and suffixes. Negative, oversized, and non-integer literal lengths raise `ValueError`; dynamic lengths, explicit `null` lengths (deferred pending #3340), non-string inputs, and `cuDF` remain unsupported.
+
 - **Support for `GRAPHISTRY_LOG_LEVEL` environment variable**: Added new `GRAPHISTRY_LOG_LEVEL` environment variable for configuring log level in `pygraphistry[ai]`. Precedence order: explicit `verbose` argument > `GRAPHISTRY_LOG_LEVEL` > `LOG_LEVEL` > default. This maintains backward compatibility with `LOG_LEVEL`. See GitHub issue #366.
 
 - **GFQL `OPTIONAL MATCH` keeps 64-bit integer node IDs exact on pandas** (#3335): `g.gfql("MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b", engine="pandas")` rounded matched `int64`/`uint64` IDs outside ±2^53 (for example `9007199254740995` to `9007199254740996.0`) when another row had no match. Columns promoted to `float64` with any value outside ±2^53 now re-merge as nullable `Int64`/`UInt64` with `<NA>` for unmatched rows, matching `join_apply(how="left")` (#2661); values that fit `float64` keep `float64`.

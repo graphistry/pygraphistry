@@ -2664,6 +2664,32 @@ class RowPipelineMixin:
                     return False, None
                 return True, inner[start:stop]
 
+            if fn in {"left", "right"} and len(values) == 2:
+                inner, raw_length = values[0], values[1]
+                if is_series_like(raw_length):
+                    return False, None
+                if is_null_scalar(raw_length):
+                    return False, None
+                if isinstance(raw_length, bool) or not isinstance(raw_length, int):
+                    raise ValueError(f"{fn}() length must be an integer in [0, 2147483647], got {raw_length!r}")
+                if raw_length < 0 or raw_length > 2147483647:
+                    raise ValueError(f"{fn}() length must be an integer in [0, 2147483647], got {raw_length!r}")
+                if is_series_like(inner):
+                    if is_cudf_series(inner) or not isinstance(inner, pd.Series):
+                        return False, None
+                    if not pd.api.types.is_string_dtype(inner.dtype):
+                        return False, None
+                    if raw_length == 0:
+                        return True, inner.str.slice(0, 0)
+                    return True, inner.str.slice(0, raw_length) if fn == "left" else inner.str.slice(-raw_length)
+                if is_null_scalar(inner):
+                    return True, None
+                if not isinstance(inner, str):
+                    return False, None
+                if raw_length == 0:
+                    return True, ""
+                return True, inner[:raw_length] if fn == "left" else inner[-raw_length:]
+
             if fn == "toboolean" and len(values) == 1:
                 inner = values[0]
                 if hasattr(inner, "astype"):

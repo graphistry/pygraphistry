@@ -125,6 +125,8 @@ ANSWERED = [
     ("substring(n.s, 1)", ["", "s", "ΔΟΣ", ".b", "", None], False),
     ("substring(n.s, 0, 2)", ["ß", "ss", "ΟΔ", "a.", "", None], False),
     ("substring(n.s, 9, 2)", ["", "", "", "", "", None], False),
+    ("left(n.s, 1)", ["ß", "s", "Ο", "a", "", None], False),
+    ("right(n.s, 1)", ["ß", "s", "Σ", "b", "", None], False),
     ("size(n.s)", [1, 2, 4, 3, 0, None], False),
     ("n.s + '!'", ["ß!", "ss!", "ΟΔΟΣ!", "a.b!", "!", None], False),
     ("n.s + n.p", ["ßs", "ssS", "ΟΔΟΣΔ", "a.b.", "", None], False),
@@ -164,7 +166,7 @@ PANDAS_ONLY = [
 
 UNSUPPORTED_FUNCTIONS = [
     "trim(n.s)", "ltrim(n.s)", "rtrim(n.s)", "btrim(n.s)", "replace(n.s, 's', 'z')",
-    "split(n.s, '.')", "left(n.s, 1)", "right(n.s, 1)", "char_length(n.s)",
+    "split(n.s, '.')", "char_length(n.s)",
     "character_length(n.s)", "normalize(n.s)", "toStringOrNull(n.s)",
 ]
 DECLINED = "polars engine does not yet natively support cypher row op"
