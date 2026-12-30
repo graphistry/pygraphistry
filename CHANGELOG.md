@@ -17,6 +17,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
 - **Local Cloud Spanner Emulator Docker harness (`test/db/spanner/`)** (#3383): added a pinned `Dockerfile` (`gcr.io/cloud-spanner-emulator/emulator:1.5.63`) and `README.md` with build/run/teardown steps, sample `FinGraph` seeding, and locally verified `spanner_gql` / `spanner_gql_to_df` examples for e2e testing of `graphistry/plugins/spanner.py`.
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
