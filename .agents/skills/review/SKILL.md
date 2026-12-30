@@ -15,6 +15,17 @@ After security screening, classify the changed behavior before spending a review
 
 Stop implementation review if evidence is missing. Give one concrete route to provide it or split out CPU work. Ask the author to try the linked Colab or Kaggle workflow and share the command, device, versions and results in the PR. Invite hosted setup feedback in [#3165](https://github.com/graphistry/pygraphistry/issues/3165). Record the notice and allow about a week. Check for access problems or new evidence before recommending closure with a reproducible path to reopen. Respect repository authority for posts and closure. Preserve useful tests and credit. For an existing contribution solicited under older guidance, document a maintainer takeover only if actual hardware results and a bounded finish already exist. Keep independent maintainer validation.
 
+## Cheap intake gates (run before spending a review wave)
+
+Immediately after security screening (`screen-untrusted`), run deterministic intake gates before burning multi-wave review tokens or maintainer attention:
+
+1. **Wrong base branch (`main`/`master`):** Require targeting and rebasing onto `develop` (unless an explicit maintainer hotfix) and prompt the author to double-check the full review acceptance criteria (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.agents/skills/contribute/SKILL.md`). Keep CI held until rebased onto `develop`.
+2. **Mechanical completeness:** Require tests covering the changed behavior (0 test files modified/added when code changes need coverage) and a `CHANGELOG.md` entry under `## [Development]` with released sections untouched.
+3. **Database / connector e2e evidence gate:** For PRs touching database/connector plugins (Gremlin/Cosmos/Neptune, Kusto, TigerGraph, Neo4j, Spanner, Splunk, etc.), require reproducible end-to-end evidence run against a real database instance or official local Docker emulator (version, query, before/after output). Mocked unit tests alone are insufficient—bounce at intake before deep review or owner disposition. For new local DB harness contributions under `test/db/`, enforce the infra boundary: external PRs provide `Dockerfile` + `README.md` only; maintainers own bash scripts and `.github/workflows/**` automations.
+4. **GPU evidence at intake** (above).
+
+When an intake gate fails on a screened `PASS` head, issue a consolidated `🤖` bounce pointing to the missing criteria instead of starting Wave 1.
+
 ## Conversion and execution controls
 
 For lazy scans, verify projection, filters, row indices, partition columns and
@@ -171,6 +182,15 @@ Check paths, literals and other sensitive values before exposing diagnostics.
 Distinguish source inspection, mocked requests and actual endpoint tests.
 For new modules check per-file coverage inventories and downstream artifacts.
 
+### Check the boundary of a fix
+
+For each early return or fallback that excludes the fix, try an adjacent
+supported case. Combine two features and verify which rows must survive,
+including empty and repeated bindings. Compare generated identifiers with
+untouched input IDs. When a formatted label becomes a key, test collisions
+both before and after formatting. Record which cases already fail on base.
+Tie performance comparisons to correct results and observed dispatch.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -247,7 +267,12 @@ git show origin/<base>:<file>
   - **Null & `NaN` across all lanes:** null node/edge IDs, null/NaN filter predicates (Polars LazyFrame `NaN` must not pass `WHERE` comparisons; use `_pl_nan_to_null` where needed), null/NaN group keys and `count(x)` vs `count(*)`, and empty-result float-ID casts.
   - **Polars `LazyFrame` as a first-class input datatype:** `g._nodes` and `g._edges` may be `pl.LazyFrame`. Never call `len(df)`, `.shape`, or eager indexing on them without checking `is_lazy(df)` / using lazy-safe helpers, and never eagerly `.collect()` a full `LazyFrame` on a fast path or metadata check (e.g. node-only queries must not read the edge scan).
   - **Nullable endpoint membership:** never use raw `s.isin(rhs)` for node/edge ID membership in pandas/cuDF fast paths; use `endpoint_isin(...)` / `endpoint_membership_domain(...)` so nullable dtypes and `NaN` match safely.
-  - **Cache & mutation safety on `Plottable`:** never `setattr` ad-hoc caches onto the caller's `Plottable` across `gfql()` calls (leaks stale results after in-place frame mutation); use `get_registry(g)` (`ColStatsFact`, index registry) which validates frame identity and mutation.
+  - **GFQL 4-tier caching contract & stateful reset testing (Policy 1):**
+    - *Tier 1 — `ContextVar`:* single-query / lowering dynamic scope only (always set+reset with token). Never cross-query graph stats.
+    - *Tier 2 — per-query `cache_store` (or query-scoped `ContextVar`):* deduplicate repeated scans of an unindexed frame within one `gfql()` call; must reset on normal return and exception exit.
+    - *Tier 3 — `Plottable._gfql_index_registry` (`get_registry(g)`):* canonical home for cross-query data-dependent graph/column stats (`ColStatsFact`, `NodeIdIndex`, `DegreeFact`, etc.), cleanly reset by `g.drop_index()`. Never `setattr` ad-hoc caches onto `Plottable`.
+    - *Tier 4 — process-global memos (`cache_registry.py`):* allowed for pure AST/query caches, content-hashed indexes (`datetime_search_index`), and schema/immutable-only memos (must pass `test_clear_caches_covers_every_cache.py`). **Flag as `[BLOCKER]`** any cross-query process-global memo caching data-value predicates/stats on mutable frames (pandas/cuDF) keyed only by `id(df)` + `(height, dtype)`, because same-shape in-place edits silently break the pinned recoveries in `test_index.py::test_documented_recovery_from_in_place_mutation` (`g.drop_index()` and `graphistry.nodes(mutated_df)`).
+    - *Required stateful pos/neg + reset tests* for any caching/memo/index-fact PR: (a) positive hit assertions (spy-verified 0 rescan on indexed graphs; single-scan + exception-safe reset if per-query), (b) negative same-shape in-place value edits (`df.loc[...] = ...` on pandas, `replace_column(...)` on Polars) verifying all three documented recoveries (`g.nodes(fresh_copy)`, `g.drop_index()`, `graphistry.nodes(mutated_df)`) without calling `gfql_clear_caches()`, (c) explicit `gfql_clear_caches()` coverage leaving graph-keyed index state untouched, and (d) shape/dtype/rebind misses.
   - **Cross-version Polars & Python compatibility:** keep Polars code working across `1.21+` / `1.29+` / `2.x` (no unconditional `engine='streaming'` or Polars-2-only kwargs; respect `CpuCollectSite` policy) and test `routes_off` parity so fast paths cannot silently diverge from the general pipeline.
 ### Encoding: names, tests, structure — not prose
 
@@ -332,6 +357,10 @@ python -m pytest -q [targeted_test]
   before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
   workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
   the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Time new routes with a resident index too.** A fused or fast-path entry that runs before the
+  index policy is consulted can pre-empt a cheaper index-served path: #3035 was level on plain frames
+  and 3-10x slower once `gfql_index_all()` had been called. Include an indexed arm and compare the
+  served route on both sides.
 - **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
   per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
   choke-point or single-pass structure achieves the same invariant with lower overhead.
@@ -344,6 +373,9 @@ python -m pytest -q [targeted_test]
   assertion in pygraphistry tests is a finding.
   A new route also updates the hosted replay matrix and runs `graphistry/tests/compute/gfql/routes/test_replay.py`;
   focused local replay does not check hosted matrix coverage.
+  A new or widened route also gets a `ROUTES` entry with its admission predicate in
+  `routes/test_route_harness.py` and registers its shape table through `routes/registry.py`.
+  Switch registration and engagement pins alone leave it outside the shared corpus.
 - **Perf claims and perf issues live in pyg-bench.** File perf follow-ups found in review in pyg-bench, not pygraphistry.
   This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
   A number in a PR body or CHANGELOG needs a pyg-bench measurement
