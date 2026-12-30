@@ -15,6 +15,7 @@ from graphistry.compute.chain_fast_paths import (
     SeededReturn,
 )
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
+from graphistry.compute.gfql.identifiers import shadow_restore_column, shadow_restore_wanted
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from graphistry.compute.gfql.lazy.engine.polars.dtypes import endpoint_ids
 from graphistry.compute.gfql.lazy.engine.polars.hop_eager import ensure_nodes_polars
@@ -127,11 +128,12 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         return None
     if n0._name is not None and n0._name == n2._name:
         return None
-    if e1._name is not None and e1._name in edges_df.columns:
-        # The canonical combine restores shadowed payload columns after tagging aliases.
-        return None
     if e1._name is not None and e1._name in (scol, dcol, gf._edge):
         return None
+    if gf._edge is not None:
+        edge_ids = edges_df.get_column(gf._edge)
+        if edge_ids.null_count() > 0 or edge_ids.n_unique() != edge_ids.len():
+            return None
 
     gf, restore = _align_edge_endpoints(gf, ncol, scol, dcol)
     edges = drop_null_endpoint_edges(gf._edges, scol, dcol)
@@ -198,10 +200,13 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                 edges = edges.filter(forward_match)
             else:
                 reverse_match = is_in_ids(pl.col(dcol), from_ids) & is_in_ids(pl.col(scol), to_ids)
-                edges = edges.filter(forward_match | reverse_match)
-                if needs_roles:
-                    pairs = edges.select([scol, dcol] if scol != dcol else [scol])
-                    oriented_pairs = (pairs.filter(forward_match), pairs.filter(reverse_match))
+                role_pairs = edges.select([scol, dcol] if scol != dcol else [scol]) if needs_roles else None
+                masks = edges.select([forward_match.alias("__forward__"), reverse_match.alias("__reverse__")])
+                forward_mask = masks.get_column("__forward__")
+                reverse_mask = masks.get_column("__reverse__")
+                if role_pairs is not None:
+                    oriented_pairs = (role_pairs.filter(forward_mask), role_pairs.filter(reverse_mask))
+                edges = edges.filter(forward_mask | reverse_mask)
     else:
         from_col, to_col = (dcol, scol) if e1.direction == "reverse" else (scol, dcol)
         if from_has != to_has:
@@ -295,6 +300,9 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         f_col, r_col = (scol, dcol) if bound_is_from else (dcol, scol)
         oriented_pairs = (pairs.filter(is_in_ids(pl.col(f_col), bound_ids)), pairs.filter(is_in_ids(pl.col(r_col), bound_ids)))
     if needs_roles:
+        stale_aliases = [a for a in (n0._name, n2._name) if a is not None and a != ncol and a in nodes.columns]
+        if stale_aliases:
+            nodes = nodes.drop(stale_aliases)
         for alias, col, opposite in ((n0._name, scol, dcol), (n2._name, dcol, scol)):
             if alias is None or alias == ncol:
                 continue
@@ -309,6 +317,12 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                 ]).unique()
             nodes = nodes.with_columns(is_in_ids(pl.col(ncol), role_ids).alias(alias))
     if e1._name is not None:
+        if e1._name in edges.columns:
+            if shadow_restore_wanted():
+                restore_alias = shadow_restore_column(e1._name)
+                edges = edges.drop([c for c in (restore_alias,) if c in edges.columns]).rename({e1._name: restore_alias})
+            else:
+                edges = edges.drop([e1._name])
         edges = edges.with_columns(pl.lit(True).alias(e1._name))
     return gf.nodes(nodes, ncol).edges(_restore_edge_dtypes(edges, scol, dcol, restore), scol, dcol)
 

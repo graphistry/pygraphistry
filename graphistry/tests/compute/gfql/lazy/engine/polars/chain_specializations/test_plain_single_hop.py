@@ -134,13 +134,17 @@ def test_node_alias_shadowing_keeps_original_property_and_sets_role_marker():
     assert _signature(actual) == _signature(reference)
 
 
-def test_edge_alias_shadowing_declines_to_canonical_combine():
+def test_edge_alias_shadowing_serves_and_matches_the_canonical_combine():
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
     ops = [n({"degree": 2}, name="source"), e_undirected({"payload": 2}, name="payload"), n(name="target")]
     graph = _graph("polars")
-    assert hot._plain_single_hop_polars(graph, ops) is None
-    actual = graph.gfql(ops, engine="polars", index_policy="off")
+    served = hot._plain_single_hop_polars(graph, ops)
+    assert served is not None
+    with routes_off(["polars-plain"]):
+        canonical = graph.gfql(ops, engine="polars", index_policy="off")
     reference = _graph("pandas").gfql(ops, engine="pandas", index_policy="off")
-    assert _signature(actual) == _signature(reference)
+    assert _signature(served) == _signature(canonical) == _signature(reference)
 
 
 @pytest.mark.route_engaged("polars-plain")

@@ -125,6 +125,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows.py
     graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows_bounds.py
     graphistry/tests/compute/gfql/cypher/test_keyword_named_parameters.py
+    graphistry/tests/compute/gfql/test_relationship_type_flags.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
@@ -240,6 +241,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_point_rows.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_hotpaths.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_plain_single_hop.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_polars_filtered_undirected_onehop.py
     graphistry/tests/compute/gfql/test_polars_indexed_join_helpers.py
     graphistry/tests/compute/chain_specializations/test_native_admission.py
     graphistry/tests/compute/chain_specializations/test_point_rows.py
