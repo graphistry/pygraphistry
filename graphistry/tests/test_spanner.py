@@ -351,3 +351,49 @@ class TestSpannerDataFrames:
         assert nodes_df["groups"].tolist() == [{"g1", "g2"}]
         assert nodes_df["mixed"].tolist() == [{1: "int_key", "a": "str_key"}]
 
+    def test_unhashable_dedup_bool_int_nan_and_custom_objects(self):
+        import numpy as np
+
+        class UnhashableWithSameRepr:
+            __hash__ = None  # type: ignore[assignment]
+
+            def __init__(self, payload: int):
+                self.payload = payload
+
+            def __repr__(self) -> str:
+                return "UnhashableWithSameRepr(...)"
+
+        arr_a = np.arange(2000)
+        arr_b = np.arange(2000)
+        arr_b[1000] = -1
+        obj_a = UnhashableWithSameRepr(1)
+        obj_b = UnhashableWithSameRepr(2)
+
+        json_data = [{
+            "nodes": [
+                # bool vs int inside nested containers must not collide
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [1]}},
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [True]}},
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [0]}},
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [False]}},
+                # nested NaN rows should deduplicate
+                {"label": "Account", "identifier": "n_nan", "properties": {"vals": [float("nan")]}},
+                {"label": "Account", "identifier": "n_nan", "properties": {"vals": [float("nan")]}},
+                # large np.ndarray whose repr() truncates with '...' must not collapse distinct rows
+                {"label": "Account", "identifier": "n_arr", "properties": {"vals": arr_a}},
+                {"label": "Account", "identifier": "n_arr", "properties": {"vals": arr_a.copy()}},
+                {"label": "Account", "identifier": "n_arr", "properties": {"vals": arr_b}},
+                # custom unhashable objects with identical repr() must not collapse distinct rows
+                {"label": "Account", "identifier": "n_obj", "properties": {"vals": obj_a}},
+                {"label": "Account", "identifier": "n_obj", "properties": {"vals": obj_b}},
+            ],
+            "edges": [],
+        }]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+
+        assert len(nodes_df[nodes_df["identifier"] == "n_bool_int"]) == 4
+        assert len(nodes_df[nodes_df["identifier"] == "n_nan"]) == 1
+        assert len(nodes_df[nodes_df["identifier"] == "n_arr"]) == 2
+        assert len(nodes_df[nodes_df["identifier"] == "n_obj"]) == 2
+

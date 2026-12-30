@@ -1,7 +1,8 @@
 # graphistry/plugins/spannergraph.py
-import json, time
+import json, math, time
 from typing import Any, Dict, Hashable, List, Optional, Set, Tuple, TYPE_CHECKING, Union
 
+import numpy as np
 import pandas as pd
 from graphistry.bolt_util import _keep_clashing_properties
 from graphistry.Plottable import Plottable
@@ -20,8 +21,11 @@ else:
 logger = setup_logger(__name__)
 
 
+_NAN_SENTINEL = object()
+
+
 def _freeze_unhashable(
-    value: Union[Hashable, List[object], Tuple[object, ...], Set[object], Dict[object, object]],
+    value: Union[Hashable, List[object], Tuple[object, ...], Set[object], Dict[object, object], np.ndarray],
 ) -> Hashable:
     if isinstance(value, list):
         return (list, tuple(_freeze_unhashable(v) for v in value))
@@ -33,9 +37,17 @@ def _freeze_unhashable(
     if isinstance(value, dict):
         frozen_pairs = [(_freeze_unhashable(k), _freeze_unhashable(v)) for k, v in value.items()]
         return (dict, tuple(sorted(frozen_pairs, key=lambda kv: (type(kv[0]).__qualname__, repr(kv[0])))))
+    if isinstance(value, np.ndarray):
+        return (np.ndarray, value.shape, str(value.dtype), _freeze_unhashable(value.tolist()))
+    if isinstance(value, (float, np.floating)) and math.isnan(value):
+        return (float, _NAN_SENTINEL)
     if isinstance(value, Hashable):
-        return value
-    return repr(value)
+        try:
+            hash(value)
+            return (type(value), value)
+        except TypeError:
+            pass
+    return (object, id(value))
 
 
 def _drop_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
