@@ -87,6 +87,10 @@ def test_pre_tool_use_allows_arbitrary_sandboxed_commands() -> None:
         ("gh api repos/graphistry/pygraphistry/pulls/$PR", "$VAR expansion"),
         ("gh pr checks $(cat pr.txt)", "$(...) command substitution"),
         ("gh pr checks 3363 | head -n 5", "shell operator '|'"),
+        ("git -c core.sshCommand=ssh fetch origin develop", "before the git subcommand"),
+        ("git -C /tmp/l4p-w199-JVZWfd/w297/sync3251 push origin HEAD:refs/heads/fix", "fixed base repo path"),
+        ("git -C /tmp/l4p-w199-JVZWfd/w296/sys-agy-hooks push origin HEAD", "fixed base repo path"),
+        ("git --git-dir=/tmp/foo/.git push origin main", "before the git subcommand"),
     ],
 )
 def test_pre_tool_use_denies_prompt_prone_unsandboxed_shapes(cmd: str, expected_hint: str) -> None:

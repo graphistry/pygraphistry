@@ -19,6 +19,7 @@ CANONICAL_SCREEN_CMD = "python3 .agents/skills/screen-untrusted/scripts/screen_u
 WRAPPER_BINARIES = frozenset({"bash", "sh", "zsh", "dash", "env", "timeout", "xargs", "eval", "sudo"})
 SCRIPT_RUNNERS = frozenset({"node", "python", "python3"})
 SCREEN_SUFFIX = ".agents/skills/screen-untrusted/scripts/screen_untrusted.py"
+VARYING_WORKTREE_RE = re.compile(r"(^|/)(w\d+|sync\d+|pr-?\d+|s\d+|try\d+|wt-[^/]+)(/|$)")
 
 
 def _find_unquoted_shell_construct(cmd: str) -> Optional[str]:
@@ -143,6 +144,29 @@ def evaluate_pre_tool_use(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "`check_release_boundary.py`, and call `gh` or `git` directly for network steps."
             ),
         }
+
+    if head == "git" and len(tokens) >= 2:
+        if tokens[1] == "-c" or tokens[1].startswith("--git-dir") or tokens[1].startswith("--work-tree"):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Do not pass `{tokens[1]}` before the git subcommand with BypassSandbox: true "
+                    "(it breaks Antigravity prefix auto-approval). Set repo config inside the "
+                    "sandbox (BypassSandbox: false) and run clean `git <subcommand>` or one fixed "
+                    "`git -C <base-repo> <subcommand>`."
+                ),
+            }
+        if tokens[1] == "-C" and len(tokens) >= 3 and VARYING_WORKTREE_RE.search(tokens[2]):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Do not run unsandboxed `git -C {tokens[2]}` against a per-wake/per-PR "
+                    "worktree path: changing the path after `-C` breaks Antigravity prefix "
+                    "auto-approval. Commit inside the worktree with BypassSandbox: false, then "
+                    "push or fetch by SHA/ref from your ONE fixed base repo path (shared object "
+                    "store), e.g. `git -C <fixed-base-repo> push <url> <sha>:refs/heads/<branch>`."
+                ),
+            }
 
     if head in SCRIPT_RUNNERS and len(tokens) >= 2:
         target = tokens[1]
