@@ -93,7 +93,7 @@ If feedback seems wrong or you want a human review, reply in the same thread. A 
 
 ### Automated intake checks
 
-Before a full human or deep agent review begins, an automated first pass checks basic acceptance criteria—including targeting `develop` (not `master`/`main`), adding tests, placing a `CHANGELOG.md` entry under `[Development]` without editing released sections, filling in the PR template, and attaching real hardware/database evidence when applicable. If any of these are missing, an automated `🤖` reply will ask you to update the PR and recheck `.agents/skills/contribute/SKILL.md` first.
+Before a full human or deep agent review begins, an automated first pass checks basic acceptance criteria—including targeting `develop` (not `master`/`main`), adding tests, placing a `CHANGELOG.md` entry under `[Development]` without editing released sections, filling in the PR template, and attaching real hardware/database evidence when applicable. If any of these are missing, an automated reply will ask you to update the PR and recheck `.agents/skills/contribute/SKILL.md` first.
 
 ### What gets reviewed
 
