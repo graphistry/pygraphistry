@@ -2816,7 +2816,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             work = work.assign(**{size_col: 1})
         try:
             grouped = work.groupby(group_keys, sort=False, dropna=False, observed=True)
-            group_kwargs: dict[str, bool] = {"sort": False, "dropna": False, "observed": True}
+            group_kwargs: Dict[str, bool] = {"sort": False, "dropna": False, "observed": True}
         except TypeError:
             try:
                 grouped = work.groupby(group_keys, sort=False, dropna=False)
