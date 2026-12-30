@@ -11,6 +11,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Performance
 
 - GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
+- **GFQL Cypher `CALL` on Polars**: native-Polars CPU graph backends (`graphblas`, `igraph`, `scipy`, `networkit`, and `compute_pagerank`) preserve Polars frames during node materialization instead of round-tripping through pandas.
+- **CPU graph conversion for GraphBLAS**: `prepare_dense_graph_input` and `to_graphblas` batch Arrow endpoint lookups in a single pass with chunked-Arrow support, avoid redundant `2E` COO concatenation for undirected unweighted and lightest-parallel-edge builds, and keep `DenseGraphInput.pairs` and `node_ids` lazy with zero-copy `uint64` views across pandas and Polars inputs.
 
 ### Added
 
@@ -19,6 +21,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - `spanner_gql()` now preserves node and edge properties named `label`, `identifier`, `source`, or `destination` as `<name>_property` instead of overwriting the graph structure columns, avoids duplicate columns when both `type` and `type_` properties exist, and deduplicates rows containing list or dict properties without raising `TypeError`.
+
+- **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
 
 - **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.
 
@@ -33,6 +37,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL on pandas with repeated edge DataFrame index labels** (#3338): when no explicit edge ID column is bound, `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= 2 }", engine="pandas")` and `g.hop(...)` now assign unique positional internal edge IDs instead of reusing `edges.index`, preventing unrelated or duplicate edges from being pulled into the result while keeping caller indexes unchanged.
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
+
+- **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
 
 ### Changed
 
