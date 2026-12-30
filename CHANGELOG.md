@@ -28,6 +28,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Spanner `configure_spanner(project_id=..., instance_id=..., database_id=...)` argument order** (#3408): `init_spanner_client()` now calls `spanner_dbapi.connection.connect(cfg.instance_id, cfg.database_id, project=cfg.project_id)` (and forwards `project=cfg.project_id` when `credentials_file` is also set) instead of passing `(cfg.project_id, cfg.instance_id, cfg.database_id)` positionally, which previously failed with `404 Instance not found`.
+
 - **GFQL `GfqlIndexRegistry.is_empty()` and `without("node_type_segment")`** (#3382): `is_empty()` now accounts for `degrees`, `categories`, `endpoint_rows`, and `temporal_text` sidecars, and `without("node_type_segment")` clears `node_type_segments` instead of acting as a no-op. Also clarified the bound-frame immutability/recovery contract in `nan_clean.py` and `node_dtypes_memo.py` with stateful in-place mutation and recovery tests.
 
 - **GFQL two-star grouped count alias collisions** (#3147): projecting a grouped node property under an alias matching an edge attribute, edge endpoint, or internal temporary column (such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS type ORDER BY type ASC`) no longer reads edge values or raises column-collision errors on pandas, Polars eager, or Polars `LazyFrame`.
