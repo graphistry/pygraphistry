@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
 - **GFQL Cypher `CALL` on Polars**: native-Polars CPU graph backends (`graphblas`, `igraph`, `scipy`, `networkit`, and `compute_pagerank`) preserve Polars frames during node materialization instead of round-tripping through pandas.
 - **CPU graph conversion for GraphBLAS**: `prepare_dense_graph_input` and `to_graphblas` batch Arrow endpoint lookups in a single pass with chunked-Arrow support, avoid redundant `2E` COO concatenation for undirected unweighted and lightest-parallel-edge builds, and keep `DenseGraphInput.pairs` and `node_ids` lazy with zero-copy `uint64` views across pandas and Polars inputs.
+- **GFQL Polars filtered undirected one-hop chains** (#3390): serve alias-collision chains (such as chained stage-3 Cypher filters carrying prior node/edge aliases) on the single-pass Polars responder with shadow-restore parity, guard duplicate/null bound edge IDs via `n_unique`/`null_count`, and fuse crowded undirected endpoint masks into one pass.
 
 ### Added
 
