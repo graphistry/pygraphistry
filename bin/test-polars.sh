@@ -22,6 +22,8 @@ python -m pytest --version
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
     graphistry/tests/test_dot_export.py
+    # rows() results drop the upload identity on both engines (#3278).
+    graphistry/tests/test_dataset_id_invalidation.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
@@ -73,6 +75,8 @@ POLARS_TEST_FILES=(
     # polars single-alias lowering memo can only execute where polars is installed
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
+    graphistry/tests/compute/gfql/test_engine_polars_khop_ball.py
+    graphistry/tests/compute/gfql/routes/test_route_switch_khop.py
     graphistry/tests/compute/gfql/test_polars_gpu_off_engine_calls.py
     graphistry/tests/compute/gfql/test_polars_gpu_without_cudf.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
@@ -97,6 +101,7 @@ POLARS_TEST_FILES=(
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.
     graphistry/tests/compute/gfql/test_issue_2601_merge_dtypes.py
+    graphistry/tests/compute/gfql/test_optional_match_int64_id_precision_3335.py
     # engine-parametrized (pandas/polars/cudf/polars-gpu); the pandas params also run in
     # test-gfql-core, but only this lane has polars installed
     graphistry/tests/compute/gfql/test_power_operator_tck.py
@@ -139,6 +144,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_categorical_predicates.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_nonstring_2335.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_families_2335.py
+    graphistry/tests/compute/gfql/test_string_expression_parity.py
     graphistry/tests/compute/gfql/cypher/test_order_by_null_placement.py
     graphistry/tests/compute/gfql/cypher/test_polars_procedure_user_nodeid.py
     # #2806 the CALL directed option is engine-parametrized; Polars params only run in this lane
@@ -257,6 +263,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_engine_arrays.py
     graphistry/tests/compute/gfql/index/test_endpoint_rows_dense.py
     graphistry/tests/compute/gfql/index/test_auto_engine_agreement.py
+    graphistry/tests/compute/gfql/index/test_index_keeps_dataset_id.py
     graphistry/tests/compute/gfql/index/test_degree_consult.py
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
     graphistry/tests/compute/gfql/test_semi_join_key_frame.py
@@ -423,6 +430,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_result_order_repeatability.py
     graphistry/tests/compute/gfql/test_cudf_varlen_order_amplification.py
     graphistry/tests/compute/gfql/test_single_node_grouped.py
+    graphistry/tests/compute/gfql/test_duplicate_edge_index_3338.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out
