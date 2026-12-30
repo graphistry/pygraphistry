@@ -53,6 +53,7 @@ def native_fast_path_admits(
         if (
             engine == Engine.CUDF
             and e1.hops == 1
+            and e1.min_hops is None
             and bool(n0.filter_dict)
             and not n2.filter_dict
             and not e1.edge_match

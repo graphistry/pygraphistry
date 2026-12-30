@@ -40,10 +40,19 @@ def _ops(
     n0_query: Optional[str] = None,
     n2_query: Optional[str] = None,
     hops: Optional[int] = 1,
+    min_hops: Optional[int] = None,
+    max_hops: Optional[int] = None,
 ) -> List[ASTObject]:
     return [
         ASTNode(filter_dict=n0_filter, name=n0_name, query=n0_query),
-        ASTEdge(direction=direction, edge_match=edge_match, name=e1_name, hops=hops),
+        ASTEdge(
+            direction=direction,
+            edge_match=edge_match,
+            name=e1_name,
+            hops=hops,
+            min_hops=min_hops,
+            max_hops=max_hops,
+        ),
         ASTNode(filter_dict=n2_filter, name=n2_name, query=n2_query),
     ]
 
@@ -88,6 +97,12 @@ def test_admission_declines_edge_match_n2_filter_query_windows_and_unbounded_hop
     ) is None
     assert admission.native_fast_path_admits(
         _ops(n0_filter=SEED_FILTER, hops=None), Engine.CUDF, None
+    ) is None
+    assert admission.native_fast_path_admits(
+        _ops(n0_filter=SEED_FILTER, min_hops=1, max_hops=1), Engine.CUDF, None
+    ) is None
+    assert admission.native_fast_path_admits(
+        _ops(n0_filter=SEED_FILTER, min_hops=1), Engine.CUDF, None
     ) is None
     edge_zero = ASTEdge(direction="undirected", name="e", include_zero_hop_seed=True)
     assert admission.native_fast_path_admits(
@@ -167,9 +182,15 @@ def _flag_map(frame, alias: str) -> Dict[object, bool]:
     return dict(zip(_tolist(frame[NODE_ID]), [bool(v) for v in _tolist(frame[alias])]))
 
 
+def _norm_val(v: object) -> object:
+    if v is pd.NA or (isinstance(v, float) and math.isnan(v)):
+        return None
+    return v
+
+
 def _sorted_records(frame, sort_keys: Sequence[str]):
     pdf = frame.to_pandas()
-    records = pdf.to_dict("records")
+    records = [{k: _norm_val(v) for k, v in row.items()} for row in pdf.to_dict("records")]
     return sorted(records, key=lambda row: tuple(str(row[key]) for key in sort_keys))
 
 
@@ -402,6 +423,12 @@ def test_list_categorical_unbounded_hops_and_cross_frame_aliases(monkeypatch: py
     )
     assert set(_tolist(fast_unb._nodes[NODE_ID])) == {0, 1, 2}
     assert set(_tolist(slow_unb._nodes[NODE_ID])) == {0, 1, 2}
+    _assert_route_off_parity(
+        g_chain, monkeypatch, _ops(n0_filter=SEED_FILTER, min_hops=1, max_hops=1), expect_engaged=False
+    )
+    _assert_route_off_parity(
+        g_chain, monkeypatch, _ops(n0_filter=SEED_FILTER, min_hops=1), expect_engaged=False
+    )
 
     _assert_route_off_parity(
         g_chain,
