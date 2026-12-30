@@ -8,11 +8,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
+
 ### Added
 
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
 ### Fixed
+
+- **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
+
+- **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.
+
+- **`layout_graphviz()` on nodes that already have `x`/`y`** (#3330): positions from an earlier layout are now replaced. Before, for example, `g.layout_igraph('fr').layout_graphviz('dot')` returned `x_x`, `y_x`, `x_y`, `y_y` and no `x`/`y`, so bound positions pointed at missing columns.
+
+- **GraphBLAS `square_clustering` and `bethe_hessian_matrix` count each node pair once**: repeated or two-way edges were summed into a weight of 2 or more, and self-loops gave `square_clustering` values such as `-1.0` or `4.0`. Both now match the same simple graph.
 
 - **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
 
@@ -23,6 +35,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
 - **GFQL datetime bounds keep their nanoseconds** (#3249): a `pd.Timestamp` or ISO datetime with more than six fractional digits was cut to microseconds before comparison, so `g.gfql([n({"ts": eq(pd.Timestamp("2020-01-01T00:00:00.123456001"))})])` matched the row one nanosecond earlier and `gt(...)` included the bound itself, on pandas and Polars, with or without a node property index. The bound now keeps all nine digits on both sides of the epoch, and a value finer than a nanosecond, or one with sub-microsecond digits outside the nanosecond range, raises `GFQLTypeError` instead of being rounded.
+
+### Changed
+
+- **Optional ML `TYPE_CHECKING` imports in `feature_utils` and `Plottable`** (#574): removed redundant `try/except` fallback reassignments inside `if TYPE_CHECKING:` (which caused `mypy` `[misc]` and `[assignment]` errors when `sklearn`, `sentence_transformers`, `skrub`, `umap`, or `cugraph` are installed), dropped unused `TYPE_CHECKING` imports (`GapEncoder`, `SimilarityEncoder`, `BaseEstimator`, `TransformerMixin`), added `from __future__ import annotations` in `graphistry/feature_utils.py`, and widened `process_nodes_dataframes`'s encoder return slots to `Union[TableVectorizer, FunctionTransformer, Embedding]` and `Union[TableVectorizer, FunctionTransformer]`.
 
 ## [0.63.3] - 2026-12-30
 
