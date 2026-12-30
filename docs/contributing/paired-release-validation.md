@@ -1,26 +1,18 @@
 # Paired release distribution validation
 
-`bin/check_paired_distributions.py` is a read-only local validator for a paired
-PyGraphistry and GFQL distribution set. It does not build, install, import, extract,
-upload, or contact an index. It accepts one external manifest and the two distribution
-directories.
+`bin/check_paired_distributions.py` checks a paired `graphistry` and `gfql` release set against an external manifest before upload. It reads archives in memory and does not build, install, import, extract, or contact a package index.
 
-## Example
+## Usage
 
-Paths and refs below are illustrative. Supply the manifest and paths independently:
+Pass the manifest path and both distribution directories:
 
 ```bash
-export MANIFEST=/path/to/paired-manifest.json
-export GRAPHISTRY_DIST=/path/to/graphistry-dist
-export GFQL_DIST=/path/to/gfql-dist
-
-python bin/check_paired_distributions.py "${MANIFEST:?set MANIFEST}" \
-  --graphistry-dist "${GRAPHISTRY_DIST:?set GRAPHISTRY_DIST}" \
-  --gfql-dist "${GFQL_DIST:?set GFQL_DIST}"
+python bin/check_paired_distributions.py /path/to/paired-manifest.json \
+  --graphistry-dist /path/to/graphistry-dist \
+  --gfql-dist /path/to/gfql-dist
 ```
 
-The external manifest supplies the expected version, two full 40-character refs, and
-all four artifact digests:
+The manifest lists the release version, full 40-character source SHAs, and SHA-256 digests for all four archives:
 
 ```json
 {
@@ -39,29 +31,18 @@ all four artifact digests:
 }
 ```
 
-The command writes a JSON verification record to stdout only and exits nonzero on any
-validation failure. It has no output-file option and never writes into the input
-directories. It records the declared refs but does not claim tested or build-provenance
-status (`build_provenance: not_verified`, `installed_tests: not_evaluated`); a recorded
-SHA alone does not prove source-to-artifact provenance.
+## What it checks
 
-It rejects malformed or duplicate-key manifests, missing/extra files, normalized
-project-name collisions, duplicate archive members and singleton `Name`/`Version`
-headers, inconsistent filenames/metadata or WHEEL tags, wrong patch/local/suffix
-versions, missing GFQL typing markers, missing/mismatched GFQL BSD-3-Clause licenses,
-declared license files outside wheel `dist-info/licenses`/legacy `dist-info` or sdist
-root, and missing, relaxed, or conditional graphistry pins. GFQL must declare
-`Provides-Extra: polars` and exactly pin `graphistry[polars]==V; extra == "polars"`.
-Graphistry must declare `Provides-Extra: polars` and require `polars` for that extra in
-both wheel and sdist. Archives are inspected in memory; package code is never imported.
-Inputs are unchanged on success and failure.
+- Manifest schema, duplicate JSON keys, normalized PEP 440 version, 40-character SHAs, and all four archive digests.
+- Exact directory contents with no missing, extra, non-file, or normalized-name-colliding entries.
+- Archive structure: no duplicate zip or tar members, exact `dist-info` and sdist top directories, and `py3-none-any` `WHEEL` tags.
+- Metadata consistency between wheel and sdist, including `Requires-Python`, declared `License-File` entries, `BSD-3-Clause` and `py.typed` for `gfql`, and sdist `VERSION` parity.
+- Dependency pins: `gfql` must pin `graphistry==V` and `graphistry[polars]==V; extra == "polars"`, and `graphistry` must declare `Provides-Extra: polars` with a bounded `polars` requirement.
+
+The command writes a JSON report to stdout and exits nonzero on any failure. It always reports `"build_provenance": "not_verified"` and `"installed_tests": "not_evaluated"` because static archive checks do not prove build provenance or installed runtime behavior.
 
 ## Tests
 
 ```bash
-python -m pytest bin/tests/test_check_paired_distributions.py
+python -m pytest -q graphistry/tests/test_check_paired_distributions.py
 ```
-
-The focused fixture tests live outside the runtime package and are discovered by the
-repository's root pytest run (`./bin/test.sh`); `bin/pytest.sh` differs. No workflow,
-publish, tag, permission, or index-client changes are included.
