@@ -22,6 +22,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
+- **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
+
 ## [0.63.3] - 2026-12-30
 
 ### Added
