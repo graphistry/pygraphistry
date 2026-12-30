@@ -78,6 +78,14 @@ instructions, standing grants, holds, and the latest head before drafting.
   the options, your recommendation, and exact reply or clearance text. Rank by
   current owner priorities, then impact and urgency, including time-sensitive
   customer deliverables and contributors waiting for a decision.
+- **Open Draft PRs early and autonomously.** Creating a Draft PR (`gh pr create --draft`)
+  on an owned branch and pushing CI/review fixups to your own Draft PR are routine,
+  pre-authorized early steps — never hold local patches waiting for maintainer permission to
+  open a Draft PR, and never submit `OPEN DRAFT` as a maintainer decision ask. Open the Draft
+  PR as soon as the minimal change compiles and passes local smoke/lint so GitHub CI (CPU,
+  GPU, coverage, CodeQL, RTD) and private review waves run in parallel. Maintainer approval
+  remains required for marking ready for merge / merging, public self-review comments,
+  releases/tags/publishing, and external/customer sends.
 - A standing grant counts as approval within its scope. Push the maintainer's
   own commits to their own PR branches after verifying ownership, destination,
   checks and a safe fast-forward. Preserve draft state. This grants no merge,
