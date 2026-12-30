@@ -1331,3 +1331,24 @@ def test_hop_labels_node_only_missing_mask_guard():
     # 'b' must have hop=1; no crash from undefined edge_map
     node_hops = dict(zip(g2._nodes['v'].tolist(), g2._nodes['nh'].tolist()))
     assert node_hops.get('b') == 1
+
+
+def test_nullable_integer_probe_rejects_absent_neighbour_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from graphistry.compute.hop import (
+        _pandas_nullable_integer_isin_requires_null_filter as probe,
+    )
+
+    probe.cache_clear()
+    try:
+        assert isinstance(probe(), bool)
+        probe.cache_clear()
+        monkeypatch.setattr(
+            pd.Series,
+            'isin',
+            lambda self, values: pd.Series([True, True]),
+        )
+        assert probe() is True
+    finally:
+        probe.cache_clear()
