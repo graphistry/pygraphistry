@@ -14,8 +14,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GFQL Polars GPU nanosecond timestamp traversals** (#3160): equality and range filters on `Datetime("ns")` columns in `polars-gpu` traversals—such as `g.gfql([n(), e_forward({"time": "2026-01-01T12:30:01.123"}), n()], engine="polars-gpu")` or `g.gfql("MATCH (a)-[r {time: '2026-01-01T12:30:01.123'}]->(b) RETURN r.eid", engine="polars-gpu")`—no longer drop matching rows.
-
 - **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
 
 - **GFQL Cypher on pandas keeps booleans distinct from integers** (#3247): `DISTINCT`, grouping and `count(DISTINCT)` no longer merge `true` with `1` in a mixed object column.
