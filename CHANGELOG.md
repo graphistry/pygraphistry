@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **Undirected filtered single-hop GFQL queries on cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", params={"k": 2}, engine="cudf")` and equivalent chain calls run faster and use less GPU memory. The cuDF backend now evaluates these filters directly on GPU columns instead of running intermediate joins.
+- **Undirected filtered single-hop GFQL queries on pandas and cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", params={"k": 2})` and equivalent chain calls run faster and use less memory on both `engine="pandas"` and `engine="cudf"`. Both backends now evaluate these filters through a shared column-based path instead of running intermediate joins.
 
 - GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
 

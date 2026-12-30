@@ -26,7 +26,7 @@ def native_fast_path_admits(
     dispatcher admits: a node-only op without ``query``, a 3-op plain single hop whose
     node ops carry no ``query``, whose edge carries no node matches, queries, zero-hop seed
     or endpoint pruning, whose aliases are distinct, and which is either directed,
-    unconstrained unnamed undirected, or a cuDF source-filtered undirected 1-hop without
+    unconstrained unnamed undirected, or a pandas/cuDF source-filtered undirected 1-hop without
     edge or destination filters. Seeded chains (``start_nodes``) and other engines
     decline. Frame-dependent conditions (missing frames, alias equal to the node binding)
     are checked by the body after materialization."""
@@ -51,8 +51,7 @@ def native_fast_path_admits(
         return None
     if e1.direction == "undirected":
         if (
-            engine == Engine.CUDF
-            and e1.hops == 1
+            e1.hops == 1
             and e1.min_hops is None
             and bool(n0.filter_dict)
             and not n2.filter_dict
