@@ -20,6 +20,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL on pandas with repeated edge DataFrame index labels** (#3338): when no explicit edge ID column is bound, `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= 2 }", engine="pandas")` and `g.hop(...)` now assign unique positional internal edge IDs instead of reusing `edges.index`, preventing unrelated or duplicate edges from being pulled into the result while keeping caller indexes unchanged.
 
+- `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
+
 ## [0.63.3] - 2026-12-30
 
 ### Added
