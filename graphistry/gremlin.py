@@ -183,7 +183,6 @@ def flatten_vertex_dict(vertex: Mapping[K, object], id_col: str = 'id', label_co
 
     d: FlatRow = {}
     props: FlatRow = {}
-    by_name: Dict[Hashable, object] = {k: v for k, v in vertex.items()}
     for k in vertex.keys():
 
         if k == 'type':
@@ -194,7 +193,7 @@ def flatten_vertex_dict(vertex: Mapping[K, object], id_col: str = 'id', label_co
             continue
 
         if k == 'label' or k == 'T.label':
-            d[label_col] = by_name[label_col]
+            d[label_col] = vertex[k]
             continue
 
         v = vertex[k]
