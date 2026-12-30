@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import AdjacencyIndex, NodeIdIndex
 
 
-NativeFastPathShape = Literal["single-node", "seeded-hop"]
+NativeFastPathShape = Literal["single-node", "seeded-hop", "undirected-one-hop"]
 
 
 def native_fast_path_admits(
@@ -48,8 +48,16 @@ def native_fast_path_admits(
     named = [a for a in (n0._name, e1._name, n2._name) if a is not None]
     if len(named) != len(set(named)):
         return None
-    if e1.direction == "undirected" and (n0._name is not None or n2._name is not None or n0.filter_dict or n2.filter_dict):
-        return None
+    if e1.direction == "undirected":
+        if (
+            engine == Engine.CUDF
+            and bool(n0.filter_dict)
+            and not n2.filter_dict
+            and not e1.edge_match
+        ):
+            return "undirected-one-hop"
+        if n0._name is not None or n2._name is not None or n0.filter_dict or n2.filter_dict:
+            return None
     return "seeded-hop"
 
 
