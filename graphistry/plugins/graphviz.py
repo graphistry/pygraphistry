@@ -106,17 +106,44 @@ def g_to_pgv(
 
 
 def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
+    g_nodes_pdf = ensure_pandas(g._nodes)
+    node_col = g._node
+
+    key_col = '__pgv_node_key__'
+    while key_col in g_nodes_pdf.columns or key_col in ('x', 'y'):
+        key_col = f'_{key_col}'
 
     node_positions = []
     for node in graph.nodes():
         # Get the position of the node
         pos = node.attr['pos'].split(',')
         x, y = float(pos[0]), float(pos[1])
-        node_positions.append({g._node: str(node), 'x': x, 'y': y})
+        node_positions.append({key_col: str(node), 'x': x, 'y': y})
+
+    if not node_positions:
+        positions_df = pd.DataFrame({
+            node_col: pd.Series(dtype=g_nodes_pdf[node_col].dtype),
+            'x': pd.Series(dtype=float),
+            'y': pd.Series(dtype=float),
+        })
+        nodes_df = positions_df.merge(g_nodes_pdf, on=node_col, how='left')
+        return g.nodes(nodes_df)
+
     positions_df = pd.DataFrame(node_positions)
-    g_nodes_pdf = ensure_pandas(g._nodes)
-    positions_df[g._node] = positions_df[g._node].astype(g_nodes_pdf[g._node].dtype)
-    nodes_df = positions_df.merge(g_nodes_pdf, on=g._node, how='left')
+    g_nodes_keyed = g_nodes_pdf.assign(**{key_col: g_nodes_pdf[node_col].astype(str)})
+    nodes_df = positions_df.merge(g_nodes_keyed, on=key_col, how='left')
+    unmatched = nodes_df[node_col].isna() & ~nodes_df[key_col].isin(g_nodes_keyed[key_col])
+    if unmatched.any():
+        fallback = nodes_df.loc[unmatched, key_col]
+        try:
+            fallback = fallback.astype(g_nodes_pdf[node_col].dtype)
+        except (TypeError, ValueError):
+            nodes_df[node_col] = nodes_df[node_col].astype(object)
+        nodes_df.loc[unmatched, node_col] = fallback
+    nodes_df = nodes_df.drop(columns=[key_col])
+    other_cols = [c for c in nodes_df.columns if c not in (node_col, 'x', 'y')]
+    pos_cols = [c for c in ('x', 'y') if c in nodes_df.columns]
+    nodes_df = nodes_df[[node_col] + pos_cols + other_cols]
 
     return g.nodes(nodes_df)
 
