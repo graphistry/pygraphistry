@@ -20,6 +20,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Spanner `configure_spanner(project_id=..., instance_id=..., database_id=...)` argument order** (#3408): `init_spanner_client()` now calls `spanner_dbapi.connection.connect(cfg.instance_id, cfg.database_id, project=cfg.project_id)` (and forwards `project=cfg.project_id` when `credentials_file` is also set) instead of passing `(cfg.project_id, cfg.instance_id, cfg.database_id)` positionally, which previously failed with `404 Instance not found`.
+
 - **GFQL two-star grouped count alias collisions** (#3147): projecting a grouped node property under an alias matching an edge attribute, edge endpoint, or internal temporary column (such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS type ORDER BY type ASC`) no longer reads edge values or raises column-collision errors on pandas, Polars eager, or Polars `LazyFrame`.
 
 - **GFQL Polars GPU nanosecond timestamp traversals** (#3160): equality and range filters on `Datetime("ns")` columns in `polars-gpu` traversals—such as `g.gfql([n(), e_forward({"time": "2026-01-01T12:30:01.123"}), n()], engine="polars-gpu")` or `g.gfql("MATCH (a)-[r {time: '2026-01-01T12:30:01.123'}]->(b) RETURN r.eid", engine="polars-gpu")`—no longer drop matching rows.

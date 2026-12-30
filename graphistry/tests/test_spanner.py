@@ -154,3 +154,81 @@ class TestSpannerMocked:
         assert isinstance(df, pd.DataFrame)
         assert len(df) == 1
         assert 'test_col' in df.columns
+
+    @pytest.mark.skipif(not HAS_GOOGLE_MODULE, reason="Google module not installed")
+    @patch('google.cloud.spanner_dbapi.connection.connect')
+    def test_init_spanner_client_project_id_argument_order(self, mock_connect):
+        """Test init_spanner_client forwards (instance_id, database_id, project=project_id)."""
+        from graphistry.plugins.spanner import init_spanner_client
+        from graphistry.plugins_types.spanner_types import SpannerConfig
+
+        mock_connection = Mock()
+        mock_connect.return_value = mock_connection
+
+        cfg = SpannerConfig(
+            project_id="my-project",
+            instance_id="my-instance",
+            database_id="my-database",
+        )
+        conn = init_spanner_client(cfg)
+
+        mock_connect.assert_called_once_with(
+            "my-instance",
+            "my-database",
+            project="my-project",
+        )
+        assert conn is mock_connection
+        assert conn.read_only is True
+
+    @pytest.mark.skipif(not HAS_GOOGLE_MODULE, reason="Google module not installed")
+    @patch('google.cloud.spanner_dbapi.connection.connect')
+    def test_init_spanner_client_credentials_file_with_project_id(self, mock_connect):
+        """Test init_spanner_client forwards project alongside credentials_file."""
+        from graphistry.plugins.spanner import init_spanner_client
+        from graphistry.plugins_types.spanner_types import SpannerConfig
+
+        mock_connection = Mock()
+        mock_connect.return_value = mock_connection
+
+        cfg = SpannerConfig(
+            project_id="override-project",
+            instance_id="my-instance",
+            database_id="my-database",
+            credentials_file="/tmp/fake-creds.json",
+        )
+        conn = init_spanner_client(cfg)
+
+        mock_connect.assert_called_once_with(
+            "my-instance",
+            "my-database",
+            project="override-project",
+            credentials="/tmp/fake-creds.json",
+        )
+        assert conn is mock_connection
+        assert conn.read_only is True
+
+    @pytest.mark.skipif(not HAS_GOOGLE_MODULE, reason="Google module not installed")
+    @patch('google.cloud.spanner_dbapi.connection.connect')
+    def test_init_spanner_client_credentials_file_without_project_id(self, mock_connect):
+        """Test init_spanner_client passes project=None when only credentials_file is given."""
+        from graphistry.plugins.spanner import init_spanner_client
+        from graphistry.plugins_types.spanner_types import SpannerConfig
+
+        mock_connection = Mock()
+        mock_connect.return_value = mock_connection
+
+        cfg = SpannerConfig(
+            instance_id="my-instance",
+            database_id="my-database",
+            credentials_file="/tmp/fake-creds.json",
+        )
+        conn = init_spanner_client(cfg)
+
+        mock_connect.assert_called_once_with(
+            "my-instance",
+            "my-database",
+            project=None,
+            credentials="/tmp/fake-creds.json",
+        )
+        assert conn is mock_connection
+        assert conn.read_only is True
