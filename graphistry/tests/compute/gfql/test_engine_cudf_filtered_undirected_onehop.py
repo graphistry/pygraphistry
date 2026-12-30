@@ -588,8 +588,10 @@ def test_filtered_undirected_hop_cudf_cpu_unit_coverage(monkeypatch: pytest.Monk
     ) is None
     g_dup_eid = g.bind().edges(edges_df.assign(eid=[10, 10, 20, 30]), SRC, DST, "eid")
     assert hotpaths._filtered_undirected_hop_cudf(g_dup_eid, n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m") is None
+    reindexed_nodes = nodes_df.set_index(pd.Index(["r0", "r1", "r2", "r3"]))
+    assert not isinstance(reindexed_nodes.index, pd.RangeIndex)
     assert hotpaths._filtered_undirected_hop_cudf(
-        g.nodes(nodes_df.set_index(pd.Index([10, 20, 30, 40]))), n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m"
+        g.nodes(reindexed_nodes), n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m"
     ) is None
     dup_nodes = pd.DataFrame({NODE_ID: [1, 1, 2], "score": [10.0, 9.0, 1.0]})
     assert hotpaths._filtered_undirected_hop_cudf(
