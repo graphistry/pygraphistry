@@ -122,6 +122,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows.py
     graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows_bounds.py
     graphistry/tests/compute/gfql/cypher/test_keyword_named_parameters.py
+    graphistry/tests/compute/gfql/test_relationship_type_flags.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
