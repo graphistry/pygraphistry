@@ -203,6 +203,7 @@ def _extra_marker(extra_name: str) -> str:
 
 
 def _tokenize_marker(expr: str) -> Optional[List[str]]:
+    expr = expr.strip()
     tokens: List[str] = []
     pos = 0
     while pos < len(expr):
@@ -212,13 +213,13 @@ def _tokenize_marker(expr: str) -> Optional[List[str]]:
         token = next((group for group in match.groups() if group is not None), None)
         if token is None:
             return None
-        tokens.append(re.sub(r"\s+", " ", token))
+        tokens.append(token if token[0] in ("'", '"') else re.sub(r"\s+", " ", token))
         pos = match.end()
     return tokens
 
 
 def _unquote_marker_value(token: str) -> Optional[str]:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"') and "\\" not in token:
         return token[1:-1]
     return None
 
@@ -259,6 +260,8 @@ def _parse_marker_atom(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple
         return _MarkerExtraAtom(op=op, value=None, extra_on_left=True), pos
     if lhs == "extra" or rhs == "extra":
         raw_val = _unquote_marker_value(rhs if lhs == "extra" else lhs)
+        if raw_val is not None and op not in ("in", "not in") and _is_pep440_version(canonicalize_name(raw_val)):
+            raise _MarkerParseError
         return _MarkerExtraAtom(op=op, value=raw_val, extra_on_left=(lhs == "extra")), pos
     return _MarkerUnknown(), pos
 
@@ -274,29 +277,47 @@ def _collect_extra_literals(node: _MarkerNode, out: Set[str]) -> None:
         out.add(canonicalize_name(node.value))
 
 
+def _is_pep440_version(raw: str) -> bool:
+    try:
+        Version(raw)
+        return True
+    except InvalidVersion:
+        return False
+
+
+def _compare_marker_values(op: str, left: str, right: str) -> Optional[bool]:
+    if op == "in":
+        return left in right
+    if op == "not in":
+        return left not in right
+    if op == "==":
+        return left == right
+    if op == "!=":
+        return left != right
+    if op == "<":
+        return left < right
+    if op == "<=":
+        return left <= right
+    if op == ">":
+        return left > right
+    if op == ">=":
+        return left >= right
+    return None
+
+
 def _eval_extra_atom(atom: _MarkerExtraAtom, extra_val: str, *, is_sentinel: bool) -> Optional[bool]:
     if atom.value is None:
         return None if (is_sentinel or extra_val == "") else False
-    if atom.op == "==":
-        return extra_val == canonicalize_name(atom.value)
-    if atom.op == "!=":
-        return extra_val != canonicalize_name(atom.value)
+    val = canonicalize_name(atom.value)
+    if atom.op in ("==", "!="):
+        return _compare_marker_values(atom.op, extra_val, val)
     if is_sentinel:
         return None
-    left = extra_val if atom.extra_on_left else atom.value
-    right = atom.value if atom.extra_on_left else extra_val
-    if atom.op == "<":
-        return left < right
-    if atom.op == "<=":
-        return left <= right
-    if atom.op == ">":
-        return left > right
-    if atom.op == ">=":
-        return left >= right
-    if atom.op == "in":
-        return left in right
-    if atom.op == "not in":
-        return left not in right
+    left = extra_val if atom.extra_on_left else val
+    right = val if atom.extra_on_left else extra_val
+    result = _compare_marker_values(atom.op, left, right)
+    if result is not None:
+        return result
     return None if extra_val == "" else False
 
 

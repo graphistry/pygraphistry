@@ -746,18 +746,19 @@ class PairedDistributionValidatorTests(unittest.TestCase):
                 self.assertIn(expected_code, _codes(self._validate(case_files)))
 
     def test_graphistry_marker_ast_is_host_independent_and_rejects_bypasses(self) -> None:
-        host_env_extras = ("polars", "wincolor", "cfg", "grp", "alt", "narrow", "mem")
+        host_env_extras = ("polars", "wincolor", "cfg", "grp", "alt", "narrow", "mem", "foo-bar")
         g_meta = _metadata(
             "graphistry",
             VERSION,
             requires=(
-                'polars>=1.29; extra == "polars"',
-                'colorama>=0.4; sys_platform == "win32" and extra == "wincolor"',
+                'polars>=1.29; extra == "polars" ',
+                'colorama>=0.4; sys_platform == "win32" and extra == "wincolor"\t',
                 'tomli>=2; python_version < "3.11" and extra == "cfg"',
                 'pkg; "dev" in dependency_groups and extra == "grp"',
                 'pkg2; ("linux" not in sys_platform and "alt" == extra) or extra == "alt"',
                 'pkg3; extra == "narrow" and extra != "polars"',
-                'pkg4; extra == "mem" and extra in "mem polars"',
+                'pkg4; extra == "mem" and extra in "MEM polars"',
+                'pkg5; extra == "foo_bar" and extra in "foo_bar"',
             ),
             provides=host_env_extras,
         )
@@ -789,6 +790,11 @@ class PairedDistributionValidatorTests(unittest.TestCase):
             ('extra == "ghost" and extra <= "ghost" and extra >= "ghost"', frozenset({"ghost"})),
             ('extra == "ghost" and extra > "aaa"', frozenset({"ghost"})),
             ('extra == "ghost" and extra < "aaa"', frozenset()),
+            ('extra == "ghost" and extra < "Z"', frozenset({"ghost"})),
+            ('extra == "v2" and extra < "v10"', frozenset()),
+            ('extra == "v10" and extra < "v2"', frozenset()),
+            ('extra == "v1" and extra != "1"', frozenset()),
+            ('extra == "a  b" and extra == "a b"', frozenset()),
         ):
             with self.subTest(expr=expr):
                 self.assertEqual(VALIDATOR._marker_positive_extras(expr), expected_extras)
@@ -832,6 +838,11 @@ class PairedDistributionValidatorTests(unittest.TestCase):
             ("dead_or_branch", 'decoy; (extra == "ghost" and extra != "ghost") or extra == "polars"'),
             ("mixed_ordering_op", 'decoy; extra == "ghost" and extra < "ghost"'),
             ("mixed_in_contradiction", 'decoy; extra == "ghost" and "g" not in extra'),
+            ("mixed_case_gt_contradiction", 'decoy; extra == "ghost" and extra > "Z"'),
+            ("mixed_case_not_in_contradiction", 'decoy; extra == "ghost" and "GHOST" not in extra'),
+            ("mixed_underscore_lt_contradiction", 'decoy; extra == "foo-bar" and extra < "foo_bar"'),
+            ("unicode_escape_neq_contradiction", r'decoy; extra == "ghost" and extra != "gh\u006fst"'),
+            ("hex_escape_neq_contradiction", r'decoy; extra == "ghost" and extra != "gh\x6fst"'),
             ("mixed_arbitrary_eq", 'decoy; extra == "ghost" and extra === "ghost"'),
             ("self_extra_op", 'decoy; extra == "ghost" or extra == extra'),
         )
