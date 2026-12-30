@@ -1,4 +1,5 @@
 from typing import Union
+import copy
 import logging
 import pandas as pd
 import numpy as np
@@ -528,24 +529,10 @@ def collapse_by(
     :returns graphistry instance with collapsed and normalized nodes.
     """
     from time import time
-    from graphistry.Engine import Engine
-    from .gfql.index import EDGE_OUT_ADJ, EMPTY_REGISTRY, drop_index, get_registry, set_registry
-
-    # Collapse rewrites both frames in place, but live client handles cannot be copied.
-    g = drop_index(self.nodes(self._nodes.copy()).edges(self._edges.copy()))
+    
+    
+    g = copy.deepcopy(self.bind())
     g = check_default_columns_present_and_coerce_to_string(g)
-
-    # Traversal writes scratch columns only. Normalization changes the endpoint bindings.
-    if self._source is not None and self._destination is not None:
-        cols = (self._source, self._destination)
-        adj = get_registry(self).get_valid(EDGE_OUT_ADJ, self._edges, cols, Engine.PANDAS)
-        if (
-            adj is not None
-            and adj.source_ref is not None
-            and all(self._edges[c].equals(g._edges[c]) for c in cols)
-        ):
-            registry = EMPTY_REGISTRY.with_index(EDGE_OUT_ADJ, adj)
-            g = set_registry(g, registry.rebind_edges(g._edges, self._edges))
 
     n_edges = len(g._edges)
     if (VERBOSE or verbose) and n_edges > 5000:
@@ -577,5 +564,5 @@ def collapse_by(
             f"Total Collapse took {delta_mins:.2f} minutes or {n_edges / delta_mins:.2f} edges per minute"
         )
     return normalize_graph(
-        drop_index(g), self_edges=self_edges, unwrap=unwrap
+        g, self_edges=self_edges, unwrap=unwrap
     )
