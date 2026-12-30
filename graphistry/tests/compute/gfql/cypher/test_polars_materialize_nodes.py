@@ -15,9 +15,30 @@ def _nodes(edges):
     return graphistry.edges(edges, "s", "d").materialize_nodes(engine="polars")._nodes
 
 
+# Numeric endpoints take Polars' own supertype. Polars 2 widens UInt64 with Int64 to Int128; the
+# 1.x floor lanes give Float64, which cannot hold every id of either column.
+WIDE_INTS = (
+    pl.concat(
+        [pl.DataFrame({"_": pl.Series([], dtype=pl.UInt64)}), pl.DataFrame({"_": pl.Series([], dtype=pl.Int64)})],
+        how="vertical_relaxed",
+    ).dtypes[0]
+    == pl.Int128
+)
+
+
+def _strict_cast_refuses_unit_overflow():
+    """Whether this Polars raises on a strict Datetime('ms') -> ('ns') cast that overflows; the
+    1.29 floor lane does not."""
+    try:
+        pl.Series([datetime.datetime(2500, 1, 1)], dtype=pl.Datetime("ms")).cast(pl.Datetime("ns"), strict=True)
+    except pl.exceptions.InvalidOperationError:
+        return True
+    return False
+
+
 COMPATIBLE = [
     (pl.Int32, pl.Int64, pl.Int64),
-    (pl.UInt64, pl.Int64, pl.Int128),
+    (pl.UInt64, pl.Int64, pl.Int128 if WIDE_INTS else pl.Float64),
     (pl.Int8, pl.UInt8, pl.Int16),
     (pl.Float32, pl.Float64, pl.Float64),
     (pl.Int64, pl.Float64, pl.Float64),
@@ -58,7 +79,13 @@ def test_endpoint_supertype_refuses_incompatible_families_both_ways(left, right)
 @pytest.mark.parametrize(
     ("src", "dst", "dtype", "ids"),
     [
-        (pl.Series([2**63], dtype=pl.UInt64), pl.Series([-1], dtype=pl.Int64), pl.Int128, [2**63, -1]),
+        pytest.param(
+            pl.Series([2**63], dtype=pl.UInt64),
+            pl.Series([-1], dtype=pl.Int64),
+            pl.Int128,
+            [2**63, -1],
+            marks=pytest.mark.skipif(not WIDE_INTS, reason="this Polars widens UInt64 with Int64 to Float64"),
+        ),
         (pl.Series([-1], dtype=pl.Int8), pl.Series([255], dtype=pl.UInt8), pl.Int16, [-1, 255]),
         (pl.Series([1.5], dtype=pl.Float32), pl.Series([2.25], dtype=pl.Float64), pl.Float64, [1.5, 2.25]),
         (
@@ -99,6 +126,9 @@ def test_lazy_frame_edges_match_the_eager_result():
     assert lazy.to_dicts() == eager.to_dicts()
 
 
+@pytest.mark.skipif(
+    not _strict_cast_refuses_unit_overflow(), reason="this Polars does not detect the overflow on a strict cast"
+)
 def test_a_value_the_finer_time_unit_cannot_hold_is_refused_strictly():
     edges = pl.DataFrame(
         {
