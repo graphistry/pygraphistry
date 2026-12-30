@@ -84,7 +84,11 @@ def test_same_shape_in_place_object_mutation_and_recovery():
     """Same-shape in-place mutation of an object column from all-strings to mixed
     string/int keeps (id, shape, columns), so rebinding the same object stays stale
     until a fresh copy is bound or gfql_clear_caches() is called."""
-    g = _graph(rows=10)
+    nodes = pd.DataFrame({
+        "id": range(10),
+        "name": pd.Series([f"n{i}" for i in range(10)], dtype=object),
+    })
+    g = graphistry.nodes(nodes, "id")
     first = fbd._read_node_dtypes(g, "pandas")
     assert "name" in first
 
