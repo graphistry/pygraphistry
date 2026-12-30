@@ -105,6 +105,12 @@ def test_documented_safe_exemption_requires_nonempty_reason():
     )
     assert GUARD.analyze_source(allowed, "graphistry/compute/gfql_fast_paths.py") == []
 
+    allowed_above = (
+        "# gfql-merge-guard-ok: complete 1:1 group keys from same groupby\n"
+        'out = left.merge(right, on="k", how="left")\n'
+    )
+    assert GUARD.analyze_source(allowed_above, "graphistry/compute/gfql_fast_paths.py") == []
+
     missing_reason = 'out = left.merge(right, on="k", how="left")  # gfql-merge-guard-ok:\n'
     findings = GUARD.analyze_source(missing_reason, "graphistry/compute/gfql_fast_paths.py")
     assert [(f.line, f.how) for f in findings] == [(1, "left")]
@@ -141,5 +147,5 @@ def test_guard_scans_sibling_gfql_modules_and_plugins(tmp_path):
 
 
 def test_pandas_precision_oracle_verifies_helper_semantics():
-    assert GUARD.verify_pandas_precision_oracle() == []
+    assert GUARD.verify_pandas_precision_oracle(require_pandas=True) == []
 

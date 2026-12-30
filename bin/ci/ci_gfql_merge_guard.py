@@ -123,11 +123,15 @@ def _merge_how(call: ast.Call, func: ast.Attribute) -> Optional[str]:
 
 
 def _has_documented_exemption(lines: List[str], node: ast.Call) -> bool:
-    """Return True when the call span carries '# gfql-merge-guard-ok: <reason>'."""
+    """Return True when the call span or immediately preceding comment carries '# gfql-merge-guard-ok: <reason>'."""
     start = max(1, node.lineno)
     end = max(start, getattr(node, "end_lineno", start) or start)
     for line_no in range(start, min(end, len(lines)) + 1):
         if EXEMPT_COMMENT_RE.search(lines[line_no - 1]):
+            return True
+    if start > 1:
+        prev = lines[start - 2].strip()
+        if prev.startswith("#") and EXEMPT_COMMENT_RE.search(prev):
             return True
     return False
 
@@ -177,13 +181,18 @@ def scan_repo(repo_root: Path) -> List[Finding]:
     return sorted(findings, key=lambda finding: (finding.path, finding.line, finding.how))
 
 
-def verify_pandas_precision_oracle() -> List[str]:
+def verify_pandas_precision_oracle(require_pandas: bool = False) -> List[str]:
     """Run a pandas precision oracle against the shared helper so a wrapper name alone cannot pass."""
     repo_root_str = str(REPO_ROOT)
     if repo_root_str not in sys.path:
         sys.path.insert(0, repo_root_str)
 
-    import pandas as pd
+    try:
+        import pandas as pd
+    except ModuleNotFoundError:
+        if require_pandas:
+            return ["pandas is required to run the precision oracle"]
+        return []
     from graphistry.Engine import Engine
     from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 
