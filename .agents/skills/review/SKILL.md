@@ -277,17 +277,14 @@ git show origin/<base>:<file>
 
 ### GFQL vs PyGraphistry repository boundary
 
-Audit every PR touching `graphistry/gfql` or cross-repo GFQL packaging/docs for repository placement before approving:
+Audit PRs touching `graphistry/gfql` or cross-repo GFQL packaging/docs for placement before approving:
 
-| Contribution type | Canonical repo | Acceptance rule |
+| Repo | Owns | Rule |
 | --- | --- | --- |
-| Thin wrapper API (`Graph`, `from_graphistry`/`to_graphistry`, `gfql()`, `get_degrees()`, re-exported AST constructors), frame/binding validation, strict `py.typed` contract | `graphistry/gfql` | Must stay a thin delegation layer with zero leaked PyGraphistry server/viz methods. |
-| Exact `graphistry==V` pairing, forwarded `graphistry[<extra>]==V` extras (`polars`, `graphblas`, `igraph`, `networkx`, `networkit`), packaging/release workflows, installed-package / example / plugin / GPU smoke tests | `graphistry/gfql` | Must verify installed wheel/sdist metadata and pass `bin/check_paired_distributions.py` against `pygraphistry`. |
-| Package front-door docs (`README.md`, `docs/quickstart.rst`, `DEVELOP.md`, `MAINTAINERS.md`, `CHANGELOG.md`) | `graphistry/gfql` | Keep lean and package-focused; link to shared guides on `gfql.readthedocs.io` instead of duplicating upstream prose. |
-| Query semantics, Cypher parser/planner/lowering, chain/hop execution, engine adapters (`pandas`, `Polars`, `cuDF`, `polars-gpu`), indexes, algorithm plugins (`graphblas`, `igraph`, `networkx`, `networkit`, `cugraph`), `Plottable`/viz/server APIs | `graphistry/pygraphistry` | **Flag as `[BLOCKER]`** if implemented or worked around in `graphistry/gfql`; route upstream to `pygraphistry`, then add only a thin regression test or version/pin bump in `gfql`. |
-| Deep GFQL user guides, language reference, algorithm docs, notebooks, connector tutorials (`docs/source/gfql/**`) | `graphistry/pygraphistry` | **Flag as `[BLOCKER]`** if forked or duplicated inside `graphistry/gfql`; edit upstream in `pygraphistry` and refresh the pinned commit in `gfql/docs/prepare.sh`. |
+| `graphistry/gfql` | Thin `Graph` wrapper & `py.typed` API, `graphistry==V` / forwarded extras packaging, installed/plugin/GPU smoke tests, lean front-door docs (`README.md`, `docs/quickstart.rst`, `DEVELOP.md`, `MAINTAINERS.md`, `CHANGELOG.md`) | Delegate without leaking server/viz APIs; pass `bin/check_paired_distributions.py`; link `docs.gfql.org` instead of duplicating guides. |
+| `graphistry/pygraphistry` | Query semantics, Cypher/chain/hop engines (`pandas`, `Polars`, `cuDF`, `polars-gpu`), indexes, algorithm plugins, `Plottable`/viz/server APIs, shared GFQL guides/notebooks (`docs/source/gfql/**`) | **`[BLOCKER]`** if implemented, worked around, or forked in `gfql`; land upstream in `pygraphistry`, then bump pin/rev or add a thin test in `gfql`. |
 
-When a change spans both repositories, require a linked upstream `pygraphistry` PR/commit and explicit paired-distribution compatibility evidence.
+Cross-repo changes require a linked `pygraphistry` PR/commit and paired-distribution evidence.
 
 ### Encoding: names, tests, structure — not prose
 
