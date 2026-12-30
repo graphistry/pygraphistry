@@ -22,6 +22,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
+- **`layout_graphviz()` with `object`, `category` or `bool` node IDs** (#3365): IDs such as `1` in an `object` column came back as `"1"`, and node attributes were lost or attached to the wrong node. IDs and attributes are now kept.
+
 ## [0.63.3] - 2026-12-30
 
 ### Added
