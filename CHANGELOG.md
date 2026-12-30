@@ -8,15 +8,26 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Added
-
-- **Support for `GRAPHISTRY_LOG_LEVEL` environment variable**: Added new `GRAPHISTRY_LOG_LEVEL` environment variable for configuring log level in `pygraphistry[ai]`. Precedence order: explicit `verbose` argument > `GRAPHISTRY_LOG_LEVEL` > `LOG_LEVEL` > default. This maintains backward compatibility with `LOG_LEVEL`. See GitHub issue #366.
-
-- **GFQL `OPTIONAL MATCH` keeps 64-bit integer node IDs exact on pandas** (#3335): `g.gfql("MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b", engine="pandas")` rounded matched `int64`/`uint64` IDs outside ±2^53 (for example `9007199254740995` to `9007199254740996.0`) when another row had no match. Columns promoted to `float64` with any value outside ±2^53 now re-merge as nullable `Int64`/`UInt64` with `<NA>` for unmatched rows, matching `join_apply(how="left")` (#2661); values that fit `float64` keep `float64`.
-
 ### Fixed
 
 - **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
+
+- **GFQL Cypher on pandas keeps booleans distinct from integers** (#3247): `DISTINCT`, grouping and `count(DISTINCT)` no longer merge `true` with `1` in a mixed object column.
+
+- **GFQL on pandas with repeated edge DataFrame index labels** (#3338): when no explicit edge ID column is bound, `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= 2 }", engine="pandas")` and `g.hop(...)` now assign unique positional internal edge IDs instead of reusing `edges.index`, preventing unrelated or duplicate edges from being pulled into the result while keeping caller indexes unchanged.
+
+## [0.63.3] - 2026-12-30
+
+### Added
+
+- Set `GRAPHISTRY_LOG_LEVEL` to configure PyGraphistry logging independently of other libraries. An explicit `verbose` argument takes precedence, and `LOG_LEVEL` remains the fallback (#3242).
+
+### Fixed
+
+- On pandas, GFQL `OPTIONAL MATCH` preserves 64-bit integer node IDs above 2^53 in magnitude when a result also contains unmatched rows (#3335).
+
+- PyGraphistry respects handlers on parent loggers to prevent duplicate log messages (#3242).
+
 - **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
 
 - **GFQL Cypher quantifier/comprehension variable named like a property** (#3288): `MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id` returned every node, because binding the loop variable overwrote the `score` column that `n.score` reads. The loop variable now binds under a fresh internal column when its name collides with an existing column, so `n.score` keeps reading the property in `any`/`all`/`none`/`single` and list comprehensions.
@@ -27,15 +38,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
 
-- **GFQL undirected multi-hop with the node id named like an edge endpoint, or `index`**: with `g.edges(edges, 'src', 'dst').nodes(nodes, 'src')`, `MATCH (a {src: 'a'})-[*1..2]-(b) RETURN b.src` and `e_undirected(hops=2)` raised `KeyError` on pandas. The same happened with a node id column named `index`, as `reset_index()` makes.
+- On pandas, undirected multi-hop queries now work when the node ID column is named `index` or shares a name with an edge endpoint (#3076).
 
 ### Changed
-
-- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
 
 - **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
 
 ### Tests
+
+- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
 
 - Check the ordering of object keys in the GFQL index against `np.argsort` on the installed NumPy version, including 2.6 (#3296).
 
