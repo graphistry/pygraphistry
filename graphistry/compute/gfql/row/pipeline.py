@@ -780,6 +780,150 @@ class RowPipelineMixin:
         return col
 
     @staticmethod
+    def _gfql_bind_loop_var(
+        columns: Iterable[str], var: str, bodies: Tuple[Optional["ExprNode"], ...]
+    ) -> Tuple[str, Tuple[Optional["ExprNode"], ...]]:
+        """Column to bind a quantifier/comprehension variable under, plus its bodies.
+
+        Binding under ``var`` itself would overwrite a same-named outer column, so a
+        qualified reference to that column (``n.score`` beside ``any(score IN ...)``)
+        would read the loop value instead of the property. On a collision, bind under
+        a fresh column and rename only the loop variable's own references; a nested
+        loop rebinding the same name keeps its own scope (its source still reads the
+        outer binding)."""
+        if var not in columns:
+            return var, bodies
+        from graphistry.compute.gfql.expr_parser import (
+            BinaryOp,
+            CaseWhen,
+            FunctionCall,
+            Identifier,
+            IsNullOp,
+            ListComprehension,
+            ListLiteral,
+            MapLiteral,
+            PropertyAccessExpr,
+            QuantifierExpr,
+            SliceExpr,
+            SubscriptExpr,
+            UnaryOp,
+        )
+
+        # Fresh name must avoid body names too, or a nested ``__gfql_loop_var__`` captures it.
+        used = set(columns)
+
+        def _collect(node: "ExprNode") -> None:
+            if isinstance(node, Identifier):
+                used.add(node.name.split(".", 1)[0])
+            elif isinstance(node, PropertyAccessExpr):
+                _collect(node.value)
+            elif isinstance(node, QuantifierExpr):
+                used.add(node.var)
+                _collect(node.source)
+                _collect(node.predicate)
+            elif isinstance(node, ListComprehension):
+                used.add(node.var)
+                _collect(node.source)
+                if node.predicate is not None:
+                    _collect(node.predicate)
+                if node.projection is not None:
+                    _collect(node.projection)
+            elif isinstance(node, UnaryOp):
+                _collect(node.operand)
+            elif isinstance(node, BinaryOp):
+                _collect(node.left)
+                _collect(node.right)
+            elif isinstance(node, IsNullOp):
+                _collect(node.value)
+            elif isinstance(node, FunctionCall):
+                for arg in node.args:
+                    _collect(arg)
+            elif isinstance(node, CaseWhen):
+                _collect(node.condition)
+                _collect(node.when_true)
+                _collect(node.when_false)
+            elif isinstance(node, ListLiteral):
+                for item in node.items:
+                    _collect(item)
+            elif isinstance(node, MapLiteral):
+                for _key, value in node.items:
+                    _collect(value)
+            elif isinstance(node, SubscriptExpr):
+                _collect(node.value)
+                _collect(node.key)
+            elif isinstance(node, SliceExpr):
+                _collect(node.value)
+                if node.start is not None:
+                    _collect(node.start)
+                if node.stop is not None:
+                    _collect(node.stop)
+
+        for body in bodies:
+            if body is not None:
+                _collect(body)
+        fresh = RowPipelineMixin._gfql_fresh_col_name(used, "__gfql_loop_var__")
+
+        def _rewrite(node: "ExprNode", shadowed: bool) -> "ExprNode":
+            if isinstance(node, Identifier):
+                if shadowed:
+                    return node
+                if node.name == var:
+                    return Identifier(fresh, quoted=node.quoted)
+                if node.name.startswith(f"{var}."):
+                    return Identifier(f"{fresh}{node.name[len(var):]}", quoted=node.quoted)
+                return node
+            if isinstance(node, PropertyAccessExpr):
+                return PropertyAccessExpr(_rewrite(node.value, shadowed), node.property)
+            if isinstance(node, QuantifierExpr):
+                return QuantifierExpr(
+                    node.fn,
+                    node.var,
+                    _rewrite(node.source, shadowed),
+                    _rewrite(node.predicate, shadowed or node.var == var),
+                )
+            if isinstance(node, ListComprehension):
+                nested = shadowed or node.var == var
+                return ListComprehension(
+                    node.var,
+                    _rewrite(node.source, shadowed),
+                    predicate=None if node.predicate is None else _rewrite(node.predicate, nested),
+                    projection=None if node.projection is None else _rewrite(node.projection, nested),
+                )
+            if isinstance(node, UnaryOp):
+                return UnaryOp(node.op, _rewrite(node.operand, shadowed))
+            if isinstance(node, BinaryOp):
+                return BinaryOp(node.op, _rewrite(node.left, shadowed), _rewrite(node.right, shadowed))
+            if isinstance(node, IsNullOp):
+                return IsNullOp(_rewrite(node.value, shadowed), negated=node.negated)
+            if isinstance(node, FunctionCall):
+                return FunctionCall(
+                    node.name,
+                    tuple(_rewrite(arg, shadowed) for arg in node.args),
+                    distinct=node.distinct,
+                )
+            if isinstance(node, CaseWhen):
+                return CaseWhen(
+                    _rewrite(node.condition, shadowed),
+                    _rewrite(node.when_true, shadowed),
+                    _rewrite(node.when_false, shadowed),
+                )
+            if isinstance(node, ListLiteral):
+                return ListLiteral(tuple(_rewrite(item, shadowed) for item in node.items))
+            if isinstance(node, MapLiteral):
+                return MapLiteral(tuple((key, _rewrite(value, shadowed)) for key, value in node.items))
+            if isinstance(node, SubscriptExpr):
+                return SubscriptExpr(_rewrite(node.value, shadowed), _rewrite(node.key, shadowed))
+            if isinstance(node, SliceExpr):
+                return SliceExpr(
+                    _rewrite(node.value, shadowed),
+                    None if node.start is None else _rewrite(node.start, shadowed),
+                    None if node.stop is None else _rewrite(node.stop, shadowed),
+                )
+            return node
+
+        return fresh, tuple(None if body is None else _rewrite(body, False) for body in bodies)
+
+    @staticmethod
     def _gfql_coerce_case_branch_dtypes(a: Any, b: Any) -> "Tuple[Any, Any]":  # pragma: no cover - only reached from the cuDF CASE-mixed-dtype retry above; no cuDF coverage lane (validated on dgx)
         """Cast two CASE branches to a common dtype for engines (cuDF) whose ``.where`` rejects
         mismatched dtypes, where pandas coerces. Prefer a numeric common type (covers int / float /
@@ -2722,8 +2866,11 @@ class RowPipelineMixin:
                     **{"__gfql_q_pos_ast__": expanded.groupby(row_col, sort=False).cumcount()}
                 )
                 expanded = expanded.loc[expanded["__gfql_q_pos_ast__"] < expanded[total_col]]
-                expanded = expanded.assign(**{node.var: expanded[list_col]})
-                pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, node.predicate)
+                bind_name, (predicate,) = RowPipelineMixin._gfql_bind_loop_var(
+                    expanded.columns, node.var, (node.predicate,)
+                )
+                expanded = expanded.assign(**{bind_name: expanded[list_col]})
+                pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, predicate)
                 if not pred_ok:
                     return False, None
                 if not hasattr(pred_value, "astype"):
@@ -2835,16 +2982,19 @@ class RowPipelineMixin:
             expanded = non_null.explode(list_col)
             if len(expanded) > 0:
                 expanded = expanded.reset_index(drop=True)
+                bind_name, (lc_predicate, lc_projection) = RowPipelineMixin._gfql_bind_loop_var(
+                    expanded.columns, node.var, (node.predicate, node.projection)
+                )
                 expanded = expanded.assign(
                     **{
                         "__gfql_lc_pos_ast__": expanded.groupby(row_col, sort=False).cumcount(),
-                        node.var: expanded[list_col],
+                        bind_name: expanded[list_col],
                     }
                 )
                 expanded = expanded.loc[expanded["__gfql_lc_pos_ast__"] < expanded[len_col]]
 
-                if node.predicate is not None:
-                    pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, node.predicate)
+                if lc_predicate is not None:
+                    pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, lc_predicate)
                     if not pred_ok:
                         return False, None
                     if not hasattr(pred_value, "astype"):
@@ -2852,7 +3002,7 @@ class RowPipelineMixin:
                     pred_mask = self._gfql_bool_mask(expanded, pred_value)
                     expanded = expanded.loc[pred_mask]
 
-                proj_node = node.projection if node.projection is not None else Identifier(node.var)
+                proj_node = lc_projection if lc_projection is not None else Identifier(bind_name)
                 proj_ok, projected = self._gfql_eval_expr_ast(expanded, proj_node)
                 if not proj_ok:
                     return False, None
