@@ -23,10 +23,11 @@ def native_fast_path_admits(
     """The shape the pandas/cuDF chain fast path serves for ``ops``, or None when the full
     path must run. This is the dispatcher's own gate (``chain._try_chain_fast_path`` calls
     it first), so a test that filters a shape corpus with it exercises exactly what the
-    dispatcher admits: a node-only op without ``query``, or a 3-op plain single hop whose
+    dispatcher admits: a node-only op without ``query``, a 3-op plain single hop whose
     node ops carry no ``query``, whose edge carries no node matches, queries, zero-hop seed
-    or endpoint pruning, whose aliases are distinct, and which is not an undirected hop
-    with names or with node filters. Seeded chains (``start_nodes``) and other engines
+    or endpoint pruning, whose aliases are distinct, and which is either directed,
+    unconstrained unnamed undirected, or a cuDF source-filtered undirected 1-hop without
+    edge or destination filters. Seeded chains (``start_nodes``) and other engines
     decline. Frame-dependent conditions (missing frames, alias equal to the node binding)
     are checked by the body after materialization."""
     from graphistry.Engine import Engine
@@ -51,6 +52,7 @@ def native_fast_path_admits(
     if e1.direction == "undirected":
         if (
             engine == Engine.CUDF
+            and e1.hops == 1
             and bool(n0.filter_dict)
             and not n2.filter_dict
             and not e1.edge_match

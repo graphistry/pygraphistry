@@ -1,9 +1,8 @@
 """Unit and route-off parity tests for the cuDF filtered-undirected 1-hop fast path (PR-A).
 
-The admission and index-policy tests run on CPU. The cuDF helper and route-off parity tests
-(including all W12743 item 1129 edge cases: single-null is_unique node ID, self-loop hop_nodes,
-adjacent-seed alias_n0, and colliding existing alias column reorder) skip cleanly when cuDF/GPU
-is unavailable and run under `TEST_CUDF=1 pytest`.
+The admission tests run on CPU. The cuDF helper, Cypher shadow-restore, bound-edge column-order,
+dtype-decline, and route-off parity tests skip cleanly when cuDF/GPU is unavailable and run under
+`TEST_CUDF=1 pytest`.
 """
 from __future__ import annotations
 
@@ -40,10 +39,11 @@ def _ops(
     edge_match: Optional[Dict[str, object]] = None,
     n0_query: Optional[str] = None,
     n2_query: Optional[str] = None,
+    hops: Optional[int] = 1,
 ) -> List[ASTObject]:
     return [
         ASTNode(filter_dict=n0_filter, name=n0_name, query=n0_query),
-        ASTEdge(direction=direction, edge_match=edge_match, name=e1_name),
+        ASTEdge(direction=direction, edge_match=edge_match, name=e1_name, hops=hops),
         ASTNode(filter_dict=n2_filter, name=n2_name, query=n2_query),
     ]
 
@@ -73,7 +73,7 @@ def test_admission_directed_never_returns_new_shape() -> None:
         assert shape != "undirected-one-hop"
 
 
-def test_admission_declines_edge_match_n2_filter_query_windows() -> None:
+def test_admission_declines_edge_match_n2_filter_query_windows_and_unbounded_hops() -> None:
     assert admission.native_fast_path_admits(
         _ops(n0_filter=SEED_FILTER, edge_match={"w": 1}), Engine.CUDF, None
     ) is None
@@ -85,6 +85,9 @@ def test_admission_declines_edge_match_n2_filter_query_windows() -> None:
     ) is None
     assert admission.native_fast_path_admits(
         _ops(n0_filter=SEED_FILTER, n2_query="MATCH (n) RETURN n"), Engine.CUDF, None
+    ) is None
+    assert admission.native_fast_path_admits(
+        _ops(n0_filter=SEED_FILTER, hops=None), Engine.CUDF, None
     ) is None
     edge_zero = ASTEdge(direction="undirected", name="e", include_zero_hop_seed=True)
     assert admission.native_fast_path_admits(
@@ -128,6 +131,10 @@ def _cudf():
     return cudf
 
 
+def _tolist(series) -> List[object]:
+    return list(series.to_pandas().tolist())
+
+
 def _graph(cudf, nodes_rows: Sequence[Tuple[int, float]], edges_rows: Sequence[Tuple[int, int]]) -> Plottable:
     import graphistry
 
@@ -157,7 +164,7 @@ def _call_helper(
 
 
 def _flag_map(frame, alias: str) -> Dict[object, bool]:
-    return dict(zip(frame[NODE_ID].to_pylist(), frame[alias].to_pylist()))
+    return dict(zip(_tolist(frame[NODE_ID]), [bool(v) for v in _tolist(frame[alias])]))
 
 
 def _sorted_records(frame, sort_keys: Sequence[str]):
@@ -167,7 +174,11 @@ def _sorted_records(frame, sort_keys: Sequence[str]):
 
 
 def _assert_route_off_parity(
-    g: Plottable, monkeypatch: pytest.MonkeyPatch, ops: Optional[List[ASTObject]] = None
+    g: Plottable,
+    monkeypatch: pytest.MonkeyPatch,
+    ops: Optional[List[ASTObject]] = None,
+    *,
+    expect_engaged: bool = True,
 ) -> Tuple[Plottable, Plottable]:
     import graphistry.compute.chain as chain_mod
 
@@ -184,13 +195,13 @@ def _assert_route_off_parity(
         calls.append(out is not None)
         return out
 
-    monkeypatch.setattr(chain_mod, "_try_chain_fast_path", spy)
-    fast = run_gfql(g, chain_ops, engine="cudf")
-    if not os.environ.get("GFQL_ROUTES_OFF"):
-        assert calls and any(calls), "expected cuDF filtered-undirected fast path to engage"
-
-    monkeypatch.setattr(chain_mod, "_try_chain_fast_path", lambda *a, **k: None)
-    slow = run_gfql(g, chain_ops, engine="cudf")
+    with monkeypatch.context() as mp:
+        mp.setattr(chain_mod, "_try_chain_fast_path", spy)
+        fast = run_gfql(g, chain_ops, engine="cudf")
+        if expect_engaged and not os.environ.get("GFQL_ROUTES_OFF"):
+            assert calls and any(calls), "expected cuDF filtered-undirected fast path to engage"
+        mp.setattr(chain_mod, "_try_chain_fast_path", lambda *a, **k: None)
+        slow = run_gfql(g, chain_ops, engine="cudf")
 
     assert list(fast._nodes.columns) == list(slow._nodes.columns)
     assert list(fast._edges.columns) == list(slow._edges.columns)
@@ -216,11 +227,11 @@ def test_far_ids_only_n2_alias() -> None:
     out = _call_helper(g)
     assert out is not None
     nodes = out._nodes
-    assert list(nodes[NODE_ID].to_pylist()) == [1, 3]
+    assert _tolist(nodes[NODE_ID]) == [1, 3]
     assert _flag_map(nodes, "n") == {1: True, 3: False}
     assert _flag_map(nodes, "m") == {1: False, 3: True}
-    assert list(out._edges[SRC].to_pylist()) == [1]
-    assert list(out._edges["e"].to_pylist()) == [True]
+    assert _tolist(out._edges[SRC]) == [1]
+    assert _tolist(out._edges["e"]) == [True]
 
 
 def test_w12743_route_parity_single_null_node_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,8 +250,8 @@ def test_w12743_route_parity_single_null_node_id(monkeypatch: pytest.MonkeyPatch
     assert node_frame[NODE_ID].is_unique
     g = graphistry.edges(edge_frame, SRC, DST).nodes(node_frame, NODE_ID)
     fast, _ = _assert_route_off_parity(g, monkeypatch)
-    vals = list(fast._nodes[NODE_ID].to_pylist())
-    assert vals == [1.0, 2.0]
+    vals = _tolist(fast._nodes[NODE_ID])
+    assert len(vals) == 2 and set(vals) == {1.0, 2.0}
     assert not any(isinstance(v, float) and math.isnan(v) for v in vals)
 
 
@@ -249,7 +260,7 @@ def test_w12743_route_parity_self_loop_hop_nodes(monkeypatch: pytest.MonkeyPatch
     cudf = _cudf()
     g = _graph(cudf, [(0, 10.0), (1, 1.0)], [(0, 0)])
     fast, _ = _assert_route_off_parity(g, monkeypatch)
-    assert list(fast._nodes[NODE_ID].to_pylist()) == [0]
+    assert _tolist(fast._nodes[NODE_ID]) == [0]
     assert _flag_map(fast._nodes, "n") == {0: True}
     assert _flag_map(fast._nodes, "m") == {0: True}
 
@@ -285,7 +296,118 @@ def test_w12743_route_parity_colliding_existing_aliases(monkeypatch: pytest.Monk
     assert list(fast._edges.columns) == [SRC, DST, "e"]
     assert _flag_map(fast._nodes, "n") == {0: True, 1: False}
     assert _flag_map(fast._nodes, "m") == {0: False, 1: True}
-    assert list(fast._edges["e"].to_pylist()) == [True]
+    assert _tolist(fast._edges["e"]) == [True]
+
+
+def test_cypher_shadow_restore_edge_and_node_alias_collisions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cypher RETURN reading shadowed edge or cross-alias node properties matches general path."""
+    cudf = _cudf()
+    import graphistry
+    import graphistry.compute.chain as chain_mod
+
+    nf_edge = cudf.DataFrame({NODE_ID: [0, 1, 2], "score": [10.0, 1.0, 1.0]})
+    ef_edge = cudf.DataFrame({SRC: [1, 0], DST: [2, 1], "e": ["WRONG_EDGE", "RIGHT_EDGE"]})
+    g_edge = graphistry.edges(ef_edge, SRC, DST).nodes(nf_edge, NODE_ID)
+    q_edge = "MATCH (n)-[e]-(m) WHERE n.score >= 5.0 RETURN e.e"
+    fast_edge = run_gfql(g_edge, q_edge, engine="cudf")
+    with monkeypatch.context() as mp:
+        mp.setattr(chain_mod, "_try_chain_fast_path", lambda *a, **k: None)
+        slow_edge = run_gfql(g_edge, q_edge, engine="cudf")
+    assert _sorted_records(fast_edge._nodes, ["e.e"]) == [{"e.e": "RIGHT_EDGE"}]
+    assert _sorted_records(fast_edge._nodes, ["e.e"]) == _sorted_records(slow_edge._nodes, ["e.e"])
+
+    nf_node = cudf.DataFrame({
+        NODE_ID: [0, 1, 2],
+        "score": [10.0, 1.0, 1.0],
+        "m": ["real_m_0", "real_m_1", "real_m_2"],
+    })
+    ef_node = cudf.DataFrame({SRC: [1, 0], DST: [2, 1]})
+    g_node = graphistry.edges(ef_node, SRC, DST).nodes(nf_node, NODE_ID)
+    q_node = "MATCH (n)-[e]-(m) WHERE n.score >= 5.0 WITH n RETURN n.m"
+    fast_node = run_gfql(g_node, q_node, engine="cudf")
+    with monkeypatch.context() as mp:
+        mp.setattr(chain_mod, "_try_chain_fast_path", lambda *a, **k: None)
+        slow_node = run_gfql(g_node, q_node, engine="cudf")
+    assert _sorted_records(fast_node._nodes, ["n.m"]) == [{"n.m": "real_m_0"}]
+    assert _sorted_records(fast_node._nodes, ["n.m"]) == _sorted_records(slow_node._nodes, ["n.m"])
+
+
+def test_bound_edge_column_order_all_layouts_and_duplicate_edge_id_decline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bound g._edge keeps edge ID as column 0 across named/unnamed/colliding/empty and declines duplicate edge IDs."""
+    cudf = _cudf()
+    import graphistry
+
+    nf = cudf.DataFrame({NODE_ID: [1, 2, 3], "score": [10.0, 10.0, 1.0]})
+    for ef, ops in (
+        (
+            cudf.DataFrame({SRC: [1, 2], DST: [3, 3], "eid": [10, 20]}),
+            _ops(n0_filter=SEED_FILTER),
+        ),
+        (
+            cudf.DataFrame({SRC: [1, 2], DST: [3, 3], "eid": [10, 20]}),
+            _ops(n0_filter=SEED_FILTER, n0_name=None, e1_name=None, n2_name=None),
+        ),
+        (
+            cudf.DataFrame({"eid": [10, 20], SRC: [1, 2], DST: [3, 3]}),
+            _ops(n0_filter=SEED_FILTER),
+        ),
+        (
+            cudf.DataFrame({SRC: [1, 2], "e": ["x", "y"], DST: [3, 3], "eid": [10, 20]}),
+            _ops(n0_filter=SEED_FILTER),
+        ),
+        (
+            cudf.DataFrame({SRC: [1, 2], DST: [3, 3], "eid": [10, 20]}),
+            _ops(n0_filter={"score": ge(99.0)}),
+        ),
+    ):
+        g = graphistry.edges(ef, SRC, DST, "eid").nodes(nf, NODE_ID)
+        _assert_route_off_parity(g, monkeypatch, ops)
+
+    ef_dup = cudf.DataFrame({"eid": [100, 100], SRC: [1, 2], DST: [2, 3], "w": [1, 2]})
+    g_dup = graphistry.edges(ef_dup, SRC, DST, "eid").nodes(
+        cudf.DataFrame({NODE_ID: [1, 2, 3], "score": [10.0, 1.0, 1.0]}), NODE_ID
+    )
+    assert _call_helper(g_dup) is None
+    _assert_route_off_parity(g_dup, monkeypatch, expect_engaged=False)
+
+
+def test_list_categorical_unbounded_hops_and_cross_frame_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """List/Categorical node IDs and unbounded hops=None decline safely; legal cross-frame aliases serve."""
+    cudf = _cudf()
+    import graphistry
+
+    g_list = graphistry.edges(
+        cudf.DataFrame({SRC: cudf.Series([[1]]), DST: cudf.Series([[2]])}), SRC, DST
+    ).nodes(
+        cudf.DataFrame({NODE_ID: cudf.Series([[1], [2]]), "score": [10.0, 1.0]}), NODE_ID
+    )
+    assert _call_helper(g_list) is None
+    _assert_route_off_parity(g_list, monkeypatch, expect_engaged=False)
+
+    c1 = cudf.CategoricalDtype(["a", "b", "c"], ordered=True)
+    c2 = cudf.CategoricalDtype(["c", "b", "a"], ordered=True)
+    g_cat = graphistry.edges(
+        cudf.DataFrame({SRC: cudf.Series(["a", "b"], dtype=c2), DST: cudf.Series(["b", "c"], dtype=c2)}),
+        SRC,
+        DST,
+    ).nodes(
+        cudf.DataFrame({NODE_ID: cudf.Series(["a", "b", "c"], dtype=c1), "score": [10.0, 1.0, 1.0]}),
+        NODE_ID,
+    )
+    assert _call_helper(g_cat) is None
+
+    g_chain = _graph(cudf, [(0, 10.0), (1, 1.0), (2, 1.0)], [(0, 1), (1, 2)])
+    fast_unb, slow_unb = _assert_route_off_parity(
+        g_chain, monkeypatch, _ops(n0_filter=SEED_FILTER, hops=None), expect_engaged=False
+    )
+    assert set(_tolist(fast_unb._nodes[NODE_ID])) == {0, 1, 2}
+    assert set(_tolist(slow_unb._nodes[NODE_ID])) == {0, 1, 2}
+
+    _assert_route_off_parity(
+        g_chain,
+        monkeypatch,
+        _ops(n0_filter=SEED_FILTER, n0_name=SRC, e1_name=NODE_ID, n2_name="hop_dst"),
+    )
 
 
 def test_empty_edges_and_empty_seeds_preserve_alias_schema() -> None:
@@ -312,8 +434,8 @@ def test_duplicate_node_ids_and_missing_endpoints() -> None:
     g_missing = _graph(cudf, [(1, 10.0), (3, 1.0)], [(1, 99), (1, 3)])
     out = _call_helper(g_missing)
     assert out is not None
-    assert list(zip(out._edges[SRC].to_pylist(), out._edges[DST].to_pylist())) == [(1, 3)]
-    assert list(out._nodes[NODE_ID].to_pylist()) == [1, 3]
+    assert list(zip(_tolist(out._edges[SRC]), _tolist(out._edges[DST]))) == [(1, 3)]
+    assert _tolist(out._nodes[NODE_ID]) == [1, 3]
 
 
 def test_bound_edge_multifilter_and_non_range_index(monkeypatch: pytest.MonkeyPatch) -> None:

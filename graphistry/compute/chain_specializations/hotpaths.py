@@ -251,10 +251,9 @@ def _filtered_undirected_hop_cudf(
 ) -> Optional[Plottable]:
     """cuDF filtered undirected single hop with far_ids-only n2 alias."""
     from graphistry.compute.filter_by_dict import filter_by_dict
+    from graphistry.compute.gfql.identifiers import shadow_restore_wanted
     from graphistry.compute.gfql.index.api import index_policy_may_serve
     if index_policy_may_serve(g):
-        return None
-    if g._edge is not None and alias_e1 == g._edge:
         return None
     nodes_df, edges_df = g._nodes, g._edges
     if nodes_df is None or edges_df is None:
@@ -263,6 +262,10 @@ def _filtered_undirected_hop_cudf(
         return None
     if src == dst:
         return None
+    edge_id = g._edge
+    if edge_id is not None:
+        if alias_e1 == edge_id or edge_id not in edges_df.columns or not edges_df[edge_id].is_unique:
+            return None
     import cudf
     import pandas as pd
 
@@ -271,7 +274,16 @@ def _filtered_undirected_hop_cudf(
     if not nodes_df[node].is_unique:
         return None
     node_dtype = nodes_df[node].dtype
-    if str(node_dtype) != str(edges_df[src].dtype) or str(node_dtype) != str(edges_df[dst].dtype):
+    src_dtype = edges_df[src].dtype
+    dst_dtype = edges_df[dst].dtype
+    unsupported_dtypes = (cudf.ListDtype, cudf.StructDtype, cudf.CategoricalDtype)
+    if (
+        isinstance(node_dtype, unsupported_dtypes)
+        or isinstance(src_dtype, unsupported_dtypes)
+        or isinstance(dst_dtype, unsupported_dtypes)
+    ):
+        return None
+    if node_dtype != src_dtype or node_dtype != dst_dtype:
         return None
     if pd.api.types.is_bool_dtype(node_dtype) or not (
         pd.api.types.is_integer_dtype(node_dtype)
@@ -283,7 +295,7 @@ def _filtered_undirected_hop_cudf(
     aliases = [a for a in (alias_n0, alias_e1, alias_n2) if a is not None]
     if len(aliases) != len(set(aliases)):
         return None
-    if any(a == node or a == src or a == dst for a in aliases):
+    if alias_n0 == node or alias_n2 == node or alias_e1 in (src, dst):
         return None
     if not n0.filter_dict or any(col not in nodes_df.columns for col in n0.filter_dict):
         return None
@@ -292,26 +304,28 @@ def _filtered_undirected_hop_cudf(
     base_edge_cols = list(edges_df.columns)
     existing_node_aliases = [a for a in (alias_n0, alias_n2) if a is not None and a in base_node_cols]
     new_node_aliases = [a for a in (alias_n0, alias_n2) if a is not None and a not in base_node_cols]
+    existing_edge_aliases = [alias_e1] if (alias_e1 is not None and alias_e1 in base_edge_cols) else []
+    new_edge_aliases = [alias_e1] if (alias_e1 is not None and alias_e1 not in base_edge_cols) else []
+    if shadow_restore_wanted() and (existing_node_aliases or existing_edge_aliases):
+        return None
     remaining_node_cols = [c for c in base_node_cols if c != node and c not in existing_node_aliases]
     ordered_node_cols = [node, *new_node_aliases, *remaining_node_cols, *existing_node_aliases]
+    remaining_edge_cols = [c for c in base_edge_cols if c != edge_id and c not in existing_edge_aliases]
+    ordered_edge_cols = (
+        [edge_id, *new_edge_aliases, *remaining_edge_cols, *existing_edge_aliases]
+        if edge_id is not None
+        else [*new_edge_aliases, *remaining_edge_cols, *existing_edge_aliases]
+    )
 
     def _empty_result() -> Plottable:
-        out_nodes = nodes_df.iloc[0:0].copy()
-        for alias in (alias_n0, alias_n2):
-            if alias is not None:
-                out_nodes[alias] = out_nodes[node].notna()
-        out_nodes = out_nodes[ordered_node_cols].reset_index(drop=True)
-        out_edges = edges_df.iloc[0:0].copy()
-        if alias_e1 is not None:
-            if alias_e1 in base_edge_cols:
-                out_edges = out_edges.drop(columns=[alias_e1])
-                out_edges[alias_e1] = out_edges[src].notna()
-                edge_cols = [c for c in base_edge_cols if c != alias_e1] + [alias_e1]
-            else:
-                out_edges[alias_e1] = out_edges[src].notna()
-                edge_cols = [alias_e1, *base_edge_cols]
-            out_edges = out_edges[edge_cols]
-        return g.nodes(out_nodes.reset_index(drop=True)).edges(out_edges.reset_index(drop=True))
+        empty_nodes = nodes_df.iloc[0:0]
+        node_assign = {alias: empty_nodes[node].notna() for alias in (alias_n0, alias_n2) if alias is not None}
+        out_nodes = (empty_nodes.assign(**node_assign) if node_assign else empty_nodes)[ordered_node_cols].reset_index(drop=True)
+        empty_edges = edges_df.iloc[0:0]
+        out_edges = (
+            empty_edges.assign(**{alias_e1: empty_edges[src].notna()}) if alias_e1 is not None else empty_edges
+        )[ordered_edge_cols].reset_index(drop=True)
+        return g.nodes(out_nodes).edges(out_edges)
 
     seed_nodes = filter_by_dict(nodes_df, n0.filter_dict, EngineAbstract.CUDF)
     seed_vals = seed_nodes[node].dropna()
@@ -333,31 +347,20 @@ def _filtered_undirected_hop_cudf(
     seed_side_dst = final_edges[dst][dst_seed_f]
     seed_side_on_nodes = endpoint_isin(seed_nodes[node], seed_side_src, Engine.CUDF) | endpoint_isin(seed_nodes[node], seed_side_dst, Engine.CUDF)
     seeds_in_edges = seed_nodes[seed_side_on_nodes]
-    hop_nodes = nodes_df[endpoint_isin(nodes_df[node], far_src, Engine.CUDF) | endpoint_isin(nodes_df[node], far_dst, Engine.CUDF)].drop_duplicates(subset=[node])
+    hop_nodes = nodes_df[endpoint_isin(nodes_df[node], far_src, Engine.CUDF) | endpoint_isin(nodes_df[node], far_dst, Engine.CUDF)]
     if len(seeds_in_edges) > 0 and len(hop_nodes) > 0:
         hop_nodes = hop_nodes[~endpoint_isin(hop_nodes[node], seeds_in_edges[node], Engine.CUDF)]
     out_nodes = cudf.concat([seeds_in_edges, hop_nodes], ignore_index=True)
-    if len(out_nodes) == 0:
-        return _empty_result()
+    node_assign = {}
     if alias_n0 is not None:
-        out_nodes[alias_n0] = endpoint_isin(out_nodes[node], seed_vals, Engine.CUDF) & (
-            endpoint_isin(out_nodes[node], far_src, Engine.CUDF) | endpoint_isin(out_nodes[node], far_dst, Engine.CUDF)
-            | endpoint_isin(out_nodes[node], seed_side_src, Engine.CUDF) | endpoint_isin(out_nodes[node], seed_side_dst, Engine.CUDF)
-        )
+        node_assign[alias_n0] = endpoint_isin(out_nodes[node], seed_side_src, Engine.CUDF) | endpoint_isin(out_nodes[node], seed_side_dst, Engine.CUDF)
     if alias_n2 is not None:
-        out_nodes[alias_n2] = endpoint_isin(out_nodes[node], far_src, Engine.CUDF) | endpoint_isin(out_nodes[node], far_dst, Engine.CUDF)
-    out_nodes = out_nodes[ordered_node_cols].reset_index(drop=True)
-    out_edges = final_edges.reset_index(drop=True)
-    if alias_e1 is not None:
-        if alias_e1 in base_edge_cols:
-            out_edges = out_edges.drop(columns=[alias_e1])
-            out_edges[alias_e1] = out_edges[src].notna()
-            edge_cols = [c for c in base_edge_cols if c != alias_e1] + [alias_e1]
-        else:
-            out_edges[alias_e1] = out_edges[src].notna()
-            edge_cols = [alias_e1, *base_edge_cols]
-        out_edges = out_edges[edge_cols]
-    return g.nodes(out_nodes).edges(out_edges.reset_index(drop=True))
+        node_assign[alias_n2] = endpoint_isin(out_nodes[node], far_src, Engine.CUDF) | endpoint_isin(out_nodes[node], far_dst, Engine.CUDF)
+    out_nodes = (out_nodes.assign(**node_assign) if node_assign else out_nodes)[ordered_node_cols].reset_index(drop=True)
+    out_edges = (
+        final_edges.assign(**{alias_e1: final_edges[src].notna()}) if alias_e1 is not None else final_edges
+    )[ordered_edge_cols].reset_index(drop=True)
+    return g.nodes(out_nodes).edges(out_edges)
 
 
 def _try_chain_fast_path(
@@ -374,8 +377,9 @@ def _try_chain_fast_path(
     suites); the 1-hop additionally preserves int node dtypes (the full path upcasts
     int→float via merge — the merge is the artifact, int is the Cypher-conformant type).
     Gated to unqueried nodes + a plain single-hop edge; NAMED ops are served (the alias
-    flags are reconstructed by `_tag_fast_path_aliases`) except when undirected or when
-    the same alias is reused. filtered-undirected and seeded chains fall through.
+    flags are reconstructed by `_tag_fast_path_aliases`, or by `_filtered_undirected_hop_cudf`
+    for cuDF source-filtered undirected 1-hop chains) unless the same alias is reused.
+    Pandas filtered-undirected and seeded chains fall through.
     polars/dask/spark also fall through (own fast path / lazy semantics)."""
     from graphistry.compute.filter_by_dict import filter_by_dict
 

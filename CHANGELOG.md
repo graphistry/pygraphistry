@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **Undirected filtered single-hop GFQL queries on cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", engine="cudf")` and equivalent chain calls now evaluate the undirected filter directly on GPU columns without intermediate joins. End-to-end GPU PageRank pipelines run up to 2.7× faster on Twitter and 2.1× faster on Google+ while reducing peak GPU memory by 19–23% with matching results.
+- **Undirected filtered single-hop GFQL queries on cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", params={"k": 2}, engine="cudf")` and equivalent chain calls run faster and use less GPU memory. The cuDF backend now evaluates these filters directly on GPU columns instead of running intermediate joins.
 
 ### Added
 
