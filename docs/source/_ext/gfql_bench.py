@@ -82,9 +82,9 @@ def _bench_role(diagnostic: bool):
         if cell is None:
             return [nodes.strong(rawtext, '[MISSING BENCHMARK NUMBER: {}]'.format(key))], []
         text = format_cell(cell)
-        if diagnostic:
-            text = '{} (diagnostic)'.format(text)
         result: List[nodes.Node] = [nodes.literal(rawtext, text)]
+        if diagnostic:
+            result = [nodes.abbreviation(rawtext, text, explanation='Diagnostic timing. See Benchmark details.')]
         if key in state.stale_keys:
             _log_stale(state, str(cell['run']))
         return result, []
@@ -229,7 +229,7 @@ class BenchBoard(Directive):
             if key.strip():
                 labels[key.strip()] = label.strip()
         before = len(state.problems)
-        table = nodes.table()
+        table = nodes.table(classes=['gfql-bench-board'])
         tgroup = nodes.tgroup(cols=len(columns) + 2)
         table += tgroup
         for _ in range(len(columns) + 2):
