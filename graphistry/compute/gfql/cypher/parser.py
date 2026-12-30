@@ -828,7 +828,7 @@ def _build_transformer(source: str) -> _TransformerLike:
         labels = rel_types = _string_tuple
 
         def parameter(self, meta: Any, items: Sequence[Any]) -> ParameterRef:
-            if len(items) != 1:
+            if len(items) != 1 or not str(items[0]):
                 raise _to_syntax_error("Invalid parameter reference", line=meta.line, column=meta.column)
             return ParameterRef(name=str(items[0]), span=_span_from_meta(meta))
 

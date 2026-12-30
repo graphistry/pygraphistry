@@ -484,12 +484,20 @@ def _build_projection_plan(
             )
         else:
             if isinstance(runtime_expr, str):
-                output_to_expr_source[output_name] = runtime_expr
+                expr_source = runtime_expr
+            else:
+                rendered_literal = _cypher_literal_expr_text(runtime_expr)
+                expr_source = (
+                    rendered_literal
+                    if isinstance(runtime_expr, (list, tuple, dict))
+                    else f"({rendered_literal})"
+                )
+            output_to_expr_source[output_name] = expr_source
             projection_columns.append(
                 ResultProjectionColumn(
                     output_name=output_name,
                     kind="expr",
-                    source_name=runtime_expr if isinstance(runtime_expr, str) else item.expression.text,
+                    source_name=expr_source,
                 )
             )
 
@@ -990,3 +998,56 @@ def _plan_with_visible_projected_columns(
 
 def _projection_output_names(plan: _ProjectionPlan) -> Set[str]:
     return {name for name, _ in plan.projection_items} | set(plan.whole_row_output_names)
+
+
+def _build_whole_row_projected_columns(
+    plan: _ProjectionPlan,
+    *,
+    extend_mode: bool,
+) -> Dict[str, _StageColumnBinding]:
+    out: Dict[str, _StageColumnBinding] = {}
+    for column in plan.projection_columns:
+        if column.source_name is None:
+            continue
+        if column.kind == "property":
+            kind: Literal["property", "expr"] = "expr" if extend_mode else "property"
+        elif column.kind == "expr":
+            kind = "expr"
+        else:
+            continue
+        out[column.output_name] = _StageColumnBinding(
+            kind=kind,
+            source_name=column.output_name if extend_mode else column.source_name,
+        )
+    return out
+
+
+def _rewrite_whole_row_stage_where(
+    where_expr: ExpressionText,
+    *,
+    plan: _ProjectionPlan,
+    projected_columns: Mapping[str, _StageColumnBinding],
+    params: Optional[Mapping[str, object]],
+    alias_targets: Mapping[str, ASTObject],
+) -> ExpressionText:
+    where_projected = {
+        name: (
+            _StageColumnBinding(
+                kind="expr",
+                source_name=(
+                    f"{render_cypher_identifier(plan.source_alias)}."
+                    f"{render_cypher_identifier(binding.source_name)}"
+                ),
+            )
+            if binding.kind == "property" and "." not in binding.source_name
+            else binding
+        )
+        for name, binding in projected_columns.items()
+    }
+    return _rewrite_expr_to_projected_sources(
+        where_expr,
+        projected_columns=where_projected,
+        params=params,
+        alias_targets=alias_targets,
+        field="with.where",
+    )

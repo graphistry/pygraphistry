@@ -54,6 +54,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL Cypher quantifier/comprehension variable named like a property** (#3288): `MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id` returned every node, because binding the loop variable overwrote the `score` column that `n.score` reads. The loop variable now binds under a fresh internal column when its name collides with an existing column, so `n.score` keeps reading the property in `any`/`all`/`none`/`single` and list comprehensions.
 
+- **GFQL Cypher numeric and backticked parameters** (#3220): support numeric (`$0`) and backtick-quoted (`` $`my param` ``) parameter names across `WHERE`, `RETURN`, `WITH`, `SKIP`, `LIMIT`, `IN`, and map properties on pandas and Polars, preserve aliased `WITH` parameter bindings in subsequent `WHERE`/`RETURN` clauses, and reject empty backtick parameter names (`` $`` ``).
+
 - **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
 
 - GFQL `rows()` clears the uploaded dataset ID, URL and invalid file IDs on pandas and Polars. Unchanged node rows can reuse their node file. The original graph keeps its upload information (#3278).
