@@ -88,7 +88,10 @@ instructions, standing grants, holds, and the latest head before drafting.
   `PUSH`, or `REBASE` on an owned branch as an owner decision ask. Open Draft
   PRs and rebase/push as soon as local smoke/lint passes so GitHub CI (CPU,
   GPU, coverage, CodeQL, RTD) and private review run in parallel. Preserve
-  draft state until ready.
+  draft state until ready. The open/takeover gate applies only when taking
+  over an external contributor's PR (fork writes or opening a replacement PR,
+  per [external-pr-disposition](../external-pr-disposition/SKILL.md)), never
+  to our own branches or PRs.
 - A standing grant counts as approval within its scope. On our own repos,
   owned branches allow pushes and `--force-with-lease` rebases after verifying
   ownership, destination, and local checks. This grants no merge into
