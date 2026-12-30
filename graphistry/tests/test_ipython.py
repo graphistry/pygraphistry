@@ -39,13 +39,14 @@ class TestPlotterReturnValue(NoAuthTestCase):
 
 def test_http_iframe_warns_in_https_notebooks():
     url = "http://viz.example.org:8080/graph?dataset=example"
-    with patch("graphistry.util.uuid.uuid4", return_value="plot-id"):
-        html = make_iframe(url, 400)
-    assert 'class="graphistry-warning-plot-id" role="alert" hidden' in html
-    assert "getElementsByClassName('graphistry-warning-plot-id')" in html
+    html = make_iframe(url, 400)
+    plot_id = html.split('<iframe id="', 1)[1].split('"', 1)[0]
+    assert f'class="graphistry-warning-{plot_id}" role="alert" hidden' in html
+    assert f"getElementsByClassName('graphistry-warning-{plot_id}')" in html
     assert "warning.hidden = false" in html
     assert "mixed content" in html
-    assert "window.location.protocol === 'https:'" in html
+    assert "ancestorOrigins" in html
+    assert "window.top.location.protocol" in html
     assert f'src="{url}"' in html
     assert html.count(url) == 1
 
@@ -57,8 +58,16 @@ def test_http_iframe_warns_in_https_notebooks():
     "http://viz.localhost/graph",
     "http://127.0.0.2/graph",
     "http://[::1]/graph",
+    "http://[::ffff:127.0.0.1]/graph",
+    "http://[invalid/graph",
+    None,
+    42,
 ])
 def test_iframe_without_mixed_content(url):
     html = make_iframe(url, 400)
     assert "mixed content" not in html
     assert f'src="{url}"' in html
+
+
+def test_mapped_remote_http_iframe_warns():
+    assert "mixed content" in make_iframe("http://[::ffff:192.0.2.1]/graph", 400)
