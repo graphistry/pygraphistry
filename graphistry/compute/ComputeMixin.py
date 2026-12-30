@@ -280,13 +280,36 @@ class ComputeMixin(Plottable):
 
         concat_fn = df_concat(engine_concrete)
         edges = comparable_endpoints(edges, g._source, g._destination)
-        concat_df = concat_fn([edges[g._source], edges[g._destination]])
         if engine_concrete in POLARS_ENGINES:
             # polars Series has no row index and uses .unique() (== pandas drop_duplicates
             # keep-first with maintain_order) + .to_frame(); .drop_duplicates()/.reset_index
             # are pandas-only and raise on a polars Series (edges-only graph under engine='polars').
-            nodes_df = concat_df.rename(node_id).unique(maintain_order=True).to_frame()
+            import polars as pl
+
+            if isinstance(edges, pl.DataFrame):
+                src_series, dst_series = edges[g._source], edges[g._destination]
+                if src_series.dtype == dst_series.dtype:
+                    nodes_df = pl.concat([src_series, dst_series]).rename(node_id).unique(maintain_order=True).to_frame()
+                else:
+                    src_dt, dst_dt = src_series.dtype, dst_series.dtype
+                    src_is_str = src_dt in (pl.String, pl.Categorical) or isinstance(src_dt, pl.Enum)
+                    dst_is_str = dst_dt in (pl.String, pl.Categorical) or isinstance(dst_dt, pl.Enum)
+                    if src_is_str == dst_is_str or src_dt == pl.Null or dst_dt == pl.Null:
+                        if isinstance(src_dt, pl.Enum):
+                            src_series = src_series.cast(pl.String)
+                        if isinstance(dst_dt, pl.Enum):
+                            dst_series = dst_series.cast(pl.String)
+                        nodes_df = pl.concat(
+                            [src_series.rename(node_id).to_frame(), dst_series.rename(node_id).to_frame()],
+                            how="vertical_relaxed",
+                        ).unique(maintain_order=True)
+                    else:
+                        nodes_df = pl.concat([src_series, dst_series]).rename(node_id).unique(maintain_order=True).to_frame()
+            else:
+                concat_df = concat_fn([edges[g._source], edges[g._destination]])
+                nodes_df = concat_df.rename(node_id).unique(maintain_order=True).to_frame()
         else:
+            concat_df = concat_fn([edges[g._source], edges[g._destination]])
             nodes_df = concat_df.rename(node_id).drop_duplicates().to_frame().reset_index(drop=True)
         return g.nodes(nodes_df, node_id)
 
