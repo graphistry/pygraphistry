@@ -62,7 +62,7 @@ def test_hooks_json_references_existing_script() -> None:
         "gh api repos/graphistry/pygraphistry/pulls/3363 --jq '[.number,.head.sha]|@tsv'",
         "gh api -X POST repos/graphistry/pygraphistry/actions/runs/52675130007/approve",
         "gh api graphql -f query='query($c:String){viewer{login}}'",
-        "git -C /tmp/work fetch origin pull/3363/head:pr-3363 --force",
+        "git fetch origin develop",
     ],
 )
 def test_pre_tool_use_allows_direct_literal_gh_and_git(cmd: str) -> None:
@@ -88,8 +88,9 @@ def test_pre_tool_use_allows_arbitrary_sandboxed_commands() -> None:
         ("gh pr checks $(cat pr.txt)", "$(...) command substitution"),
         ("gh pr checks 3363 | head -n 5", "shell operator '|'"),
         ("git -c core.sshCommand=ssh fetch origin develop", "before the git subcommand"),
-        ("git -C /tmp/l4p-w199-JVZWfd/w297/sync3251 push origin HEAD:refs/heads/fix", "fixed base repo path"),
-        ("git -C /tmp/l4p-w199-JVZWfd/w296/sys-agy-hooks push origin HEAD", "fixed base repo path"),
+        ("git -C /tmp/l4p-w199-JVZWfd/base push https://github.com/pcbeingused33/pygraphistry.git abc:refs/heads/fix", "gh api"),
+        ("git -C /tmp/l4p-w199-JVZWfd/w296/sys-agy-hooks push origin HEAD", "gh api"),
+        ("git push https://github.com/pcbeingused33/pygraphistry.git abc:refs/heads/fix", "pure `gh api`"),
         ("git --git-dir=/tmp/foo/.git push origin main", "before the git subcommand"),
     ],
 )
