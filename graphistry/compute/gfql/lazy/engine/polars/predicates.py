@@ -984,11 +984,25 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
 
     for col, val in filter_dict.items():
         if col == "type" and isinstance(val, IsIn):
-            flags = type_flag_columns(_filter_schema(), val)
-            if flags:
-                exprs.append(pl.any_horizontal([pl.col(name).eq(True).fill_null(False) for name in flags]))
-                continue
-        resolved = resolve_filter_column_or_absent(df, col, val)
+            schema = _filter_schema()
+            if "type" in schema:
+                resolved: Optional[Tuple[str, Any]] = ("type", val)
+            else:
+                flags = type_flag_columns(schema, val)
+                if flags:
+                    flag_exprs = [
+                        (
+                            pl.col(name).fill_null(False)
+                            if schema.get(name) == pl.Boolean
+                            else pl.col(name).eq(True).fill_null(False)
+                        )
+                        for name in flags
+                    ]
+                    exprs.append(pl.any_horizontal(flag_exprs) if len(flag_exprs) > 1 else flag_exprs[0])
+                    continue
+                resolved = resolve_filter_column_or_absent(df, col, val)
+        else:
+            resolved = resolve_filter_column_or_absent(df, col, val)
         if resolved is None:
             if not absent_column_matches(val):
                 return pl.lit(False)  # absent column is all-null; 3VL never matches (#1916)
