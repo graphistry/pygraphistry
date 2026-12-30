@@ -1187,10 +1187,45 @@ def _chain_with_strictness(
                     "GFQL engine='polars-gpu' requires the RAPIDS cudf_polars stack (NVIDIA GPU). "
                     "Install RAPIDS/cudf_polars, or use engine='polars' for native CPU execution."
                 )
+    original = self
     self = _coerce_input_formats(self, engine_concrete_early)
     if engine_concrete_early == Engine.PANDAS:
         self = ensure_local_engine_match(self, engine_concrete_early)
 
+    result = _execute_coerced_chain(
+        self, ops, engine, engine_concrete_early, validate_schema, policy, context, start_nodes)
+    if (original._nodes_file_id is not None
+            or original._edges_file_id is not None
+            or original._url is not None):
+        from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
+
+        steps = ops.chain if isinstance(ops, Chain) else ops
+        if (steps and isinstance(steps[-1], ASTCall) and is_row_pipeline_call(steps[-1].function)
+                and any(isinstance(step, ASTCall) and step.function == "rows" for step in steps)):
+            # Only direct node rows on an unchanged input can reuse the uploaded file.
+            unchanged = (
+                len(steps) == 1 and isinstance(steps[0], ASTCall)
+                and steps[0].params == {"table": "nodes"} and start_nodes is None
+                and original._nodes is not None and self._nodes is original._nodes
+            )
+            result = result.bind()
+            result._dataset_id = None
+            result._url = None
+            result._nodes_file_id = original._nodes_file_id if unchanged else None
+            result._edges_file_id = None
+    return result
+
+
+def _execute_coerced_chain(
+    self: Plottable,
+    ops: Union[List[ASTObject], Chain],
+    engine: EngineAbstract,
+    engine_concrete_early: Engine,
+    validate_schema: bool,
+    policy: Optional[Dict[str, PolicyFunction]],
+    context: 'ExecutionContext',
+    start_nodes: Optional[DataFrameT],
+) -> Plottable:
     if engine_concrete_early in POLARS_ENGINES:
         # Native polars chain lives in a dedicated dispatched module so the
         # production pandas/cuDF orchestration below stays untouched (see
@@ -1563,17 +1598,10 @@ def _chain_impl(
             GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', g._edges, prefix='__gfql_', suffix='__')
 
             added_edge_index = True
-            # Attach the synthetic per-edge id WITHOUT copying edge data (#1670):
-            # the previous reset_index(drop=False) + rename deep-copied AND
-            # block-consolidated the whole edge frame (~70ms @2M edges) on every
-            # chain call — even node-only queries. A shallow copy + assigning the
-            # index as a column yields the identical id values (the frame's index)
-            # with no O(E) data copy. The column is internal-only — dropped on
-            # every exit path (see added_edge_index consumers below) — so only
-            # uniqueness matters.
+            # Shallow-copy positional edge ids so repeated dataframe index labels stay distinct.
             pre_index_edges_df = g._edges
             indexed_edges_df = g._edges.copy(deep=False)
-            indexed_edges_df[GFQL_EDGE_INDEX] = indexed_edges_df.index
+            indexed_edges_df[GFQL_EDGE_INDEX] = range(len(indexed_edges_df))
             g = g.edges(indexed_edges_df, edge=GFQL_EDGE_INDEX)
             # Pass the frame this was derived FROM: only an index still valid for it may migrate.
             from graphistry.compute.gfql.index import get_registry, set_registry
