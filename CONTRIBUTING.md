@@ -60,6 +60,12 @@ Please leave a short setup tip in the PR or issue for the next GPU contributor. 
 
 New tests should run on every engine the change can affect. Copy the pattern of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py` (`ALL_ENGINES`, `_require_engine`, `_frame`): it parametrizes over `pandas`, `polars`, `cudf` and `polars-gpu` and skips the GPU engines when they are not available.
 
+### Database and connector changes
+
+PRs touching database or connector plugins (such as Gremlin/Cosmos/Neptune, Kusto, TigerGraph, Neo4j, Spanner, or Splunk) cannot be accepted on mocked unit tests alone. Include reproducible end-to-end evidence run against a real database instance or an official local Docker emulator (image/server version, query, and before/after output).
+
+Where the repository does not yet have a local Docker harness under `test/db/` (today only `test/db/neo4j/` exists; see `#3379`, `#3380`, `#3381`, `#3383`), external harness contributions should stay limited to `Dockerfile` and `README.md` (covering common and custom data/queries). Maintainers own shell scripts (`.sh`) and GitHub Actions (`.github/workflows/**`) automations.
+
 ### GFQL changes that can affect performance
 
 For a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch) or one that adds work per row or edge, include before-and-after measurements for the changed case and two unaffected paths. A rename, message, or test-only change does not need one (write "n/a" in the template). If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](https://github.com/graphistry/pygraphistry/blob/develop/benchmarks/gfql/README.md#contributor-before-and-after-recipe). For performance and memory issues requiring the full suite, open an issue; maintainers will run it.
@@ -84,6 +90,10 @@ An AI agent may post from a maintainer’s account. Look at the first line of th
 - **Personal maintainer decision** names the person and what they personally decided. For example, a maintainer can authorize a merge once checks pass while an agent runs the checks and merges. Look for “personally reviewed” to see whether the maintainer inspected the code.
 
 If feedback seems wrong or you want a human review, reply in the same thread. A small example showing what you expected and what happened helps us investigate.
+
+### Automated intake checks
+
+Before a full human or deep agent review begins, an automated first pass checks basic acceptance criteria—including targeting `develop` (not `master`/`main`), adding tests, placing a `CHANGELOG.md` entry under `[Development]` without editing released sections, filling in the PR template, and attaching real hardware/database evidence when applicable. If any of these are missing, an automated `🤖` reply will ask you to update the PR and recheck `.agents/skills/contribute/SKILL.md` first.
 
 ### What gets reviewed
 
