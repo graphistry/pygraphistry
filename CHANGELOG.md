@@ -18,6 +18,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
+### Docs
+
+- **Local Gremlin Server harness (`test/db/gremlin/`)** (#3380): a Dockerfile pinned to `tinkerpop/gremlin-server:3.8.3` and a README with build, run and teardown commands, a seed graph, and `g.gremlin(...)` examples with their verified output.
+
 ### Fixed
 
 - **GFQL two-star grouped count alias collisions** (#3147): projecting a grouped node property under an alias matching an edge attribute, edge endpoint, or internal temporary column (such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS type ORDER BY type ASC`) no longer reads edge values or raises column-collision errors on pandas, Polars eager, or Polars `LazyFrame`.
