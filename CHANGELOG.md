@@ -8,6 +8,61 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **Support for `GRAPHISTRY_LOG_LEVEL` environment variable**: Added new `GRAPHISTRY_LOG_LEVEL` environment variable for configuring log level in `pygraphistry[ai]`. Precedence order: explicit `verbose` argument > `GRAPHISTRY_LOG_LEVEL` > `LOG_LEVEL` > default. This maintains backward compatibility with `LOG_LEVEL`. See GitHub issue #366.
+
+- **GFQL `OPTIONAL MATCH` keeps 64-bit integer node IDs exact on pandas** (#3335): `g.gfql("MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b", engine="pandas")` rounded matched `int64`/`uint64` IDs outside ±2^53 (for example `9007199254740995` to `9007199254740996.0`) when another row had no match. Columns promoted to `float64` with any value outside ±2^53 now re-merge as nullable `Int64`/`UInt64` with `<NA>` for unmatched rows, matching `join_apply(how="left")` (#2661); values that fit `float64` keep `float64`.
+
+### Fixed
+
+- **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
+
+- **GFQL Cypher quantifier/comprehension variable named like a property** (#3288): `MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id` returned every node, because binding the loop variable overwrote the `score` column that `n.score` reads. The loop variable now binds under a fresh internal column when its name collides with an existing column, so `n.score` keeps reading the property in `any`/`all`/`none`/`single` and list comprehensions.
+
+- **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
+
+- GFQL `rows()` clears the uploaded dataset ID, URL and invalid file IDs on pandas and Polars. Unchanged node rows can reuse their node file. The original graph keeps its upload information (#3278).
+
+- `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
+
+- **GFQL undirected multi-hop with the node id named like an edge endpoint, or `index`**: with `g.edges(edges, 'src', 'dst').nodes(nodes, 'src')`, `MATCH (a {src: 'a'})-[*1..2]-(b) RETURN b.src` and `e_undirected(hops=2)` raised `KeyError` on pandas. The same happened with a node id column named `index`, as `reset_index()` makes.
+
+### Changed
+
+- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
+
+- **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
+
+### Tests
+
+- Check the ordering of object keys in the GFQL index against `np.argsort` on the installed NumPy version, including 2.6 (#3296).
+
+## [0.63.2] - 2026-12-29
+
+### Fixed
+
+- **GEXF export rejects node ids that collide as XML text** (#3289): ids such as `1` and `"1"`, or `b"a"` and `"b'a'"`, passed the raw uniqueness check and were both written with the same node `id`, replacing any existing file at the target path with XML the reader then refused. Export now checks the exact text it writes for each node id, keeps the raw duplicate check (`1` vs `True` still rejected), and raises before touching the destination. Ids whose written text differs, such as `b"a"` and `"a"`, still export and round-trip.
+
+- `hypergraph(engine='polars')` and `hypergraph(engine='polars-gpu')` raise a `ValueError` that says the engine is not supported and names `engine='auto'` and `'pandas'` for Polars frames (#1775). They failed with `AttributeError: 'ValueError' object has no attribute 'copy'`.
+- **GEXF reader node/edge id attribute collisions**: `gexf_to_dfs()` and `from_gexf()` now protect `node_col` (default `node_id`) and `edge_id_col` (default `edge_id`) when a GEXF node or edge `<attribute>` has a colliding title, moving the structural id column to a safe `__gexf_*__` name and recording it in `meta` instead of letting `<attvalue>` overwrite the structural ids.
+
+- **`collapse()` traversal on self-loops and nonmatching cycles** (#3243): track visited `(parent, child)` pairs in the nonmatching-parent branch and remove the early `return` on start-node self-loops so `g.collapse(node="a", attribute="red", column="color")` visits reachable matches regardless of edge order and terminates without `RecursionError` on nonmatching cycles.
+- `g.collapse(node="a", column="k", attribute=1)` now preserves isolated nodes and the final bindings when a filter leaves an empty edge table (#3295).
+
+- **GFQL indexes on Polars keep the dataset ID** (#3283): adding a local index to unchanged Polars tables, for example `g.gfql_index_all(engine="polars")`, no longer clears `g._dataset_id`, the URL and the file IDs. They are still cleared when a table is converted or its `NaN` values become null.
+
+### Docs
+
+- Refresh the Twitter and GPlus PageRank benchmarks with CPU and GPU timings, charts and examples (#3308).
+- Document external PR queue ownership, conditional decisions and handoffs, and how to screen drafts and verify fast paths, in the review skills (#3194, #3323).
+
+## [0.63.1] - 2026-12-28
+
+### Performance
+
+- On Polars CPU, GFQL can now filter edges directly for two undirected hops from integer node IDs when no edge ID is bound. For example, use `g.gfql([n({"id": IsIn(options=[0])}), e_undirected(hops=2, to_fixed_point=False), n()], engine="polars")`. With nodes `[3, 2, 1, 0]` and edges `[(0, 1), (0, 1), (1, 2), (2, 3)]`, the result contains nodes `[2, 1, 0]` and edge rows `[0, 1, 2]`.
+
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
