@@ -132,11 +132,7 @@ def _cast_arrow_id_array(
     try:
         return pc.cast(array, target_type)
     except pa.ArrowNotImplementedError:
-        if target_type == pa.large_string():
-            return pc.cast(pc.cast(array, pa.string()), pa.large_string())
-        if target_type == pa.large_binary():
-            return pc.cast(pc.cast(array, pa.binary()), pa.large_binary())
-        raise
+        return pa.array(array.to_pylist(), type=target_type)
 
 
 def _normalize_arrow_id_array(

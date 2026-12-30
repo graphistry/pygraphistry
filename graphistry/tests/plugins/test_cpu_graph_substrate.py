@@ -454,7 +454,7 @@ def test_normalize_arrow_id_array_promotes_dict_string_and_binary_to_large():
     assert norm_chunked.to_pylist() == ["a", "b", "a", "a", "b", "a"]
 
 
-def test_normalize_arrow_id_array_falls_back_via_standard_cast_when_direct_view_to_large_unsupported(
+def test_normalize_arrow_id_array_falls_back_when_view_cast_unsupported(
     monkeypatch,
 ):
     import pyarrow as pa
@@ -463,21 +463,17 @@ def test_normalize_arrow_id_array_falls_back_via_standard_cast_when_direct_view_
 
     real_cast = pc.cast
 
-    def _reject_direct_view_to_large(arr, target_type, *args, **kwargs):
-        if str(arr.type) == "string_view" and target_type == pa.large_string():
+    def _reject_view_cast(arr, target_type, *args, **kwargs):
+        if str(arr.type) in ("string_view", "binary_view"):
             raise pa.ArrowNotImplementedError(
-                "Unsupported cast from string_view to large_utf8 using function cast_large_string"
-            )
-        if str(arr.type) == "binary_view" and target_type == pa.large_binary():
-            raise pa.ArrowNotImplementedError(
-                "Unsupported cast from binary_view to large_binary using function cast_large_binary"
+                f"Unsupported cast from {arr.type} to {target_type} using function cast"
             )
         return real_cast(arr, target_type, *args, **kwargs)
 
     def _forbid_pandas_fallback(_series):
         raise AssertionError("unexpected pandas fallback")
 
-    monkeypatch.setattr(substrate.pc, "cast", _reject_direct_view_to_large)
+    monkeypatch.setattr(substrate.pc, "cast", _reject_view_cast)
     monkeypatch.setattr(substrate, "series_to_numpy", _forbid_pandas_fallback)
 
     sv_nodes = pd.Series(pa.array(["n0", "n1", "n2"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
@@ -486,6 +482,16 @@ def test_normalize_arrow_id_array_falls_back_via_standard_cast_when_direct_view_
 
     dict_sv = pa.array(["n0", "n1", "n2"], type=pa.string_view()).dictionary_encode()
     assert substrate.dense_endpoint_ids(sv_nodes, sv_src, node_array=dict_sv, plugin_name="test").tolist() == [2, 0]
+
+    sv_chunked_nulls = pa.chunked_array([pa.array(["a", None], type=pa.string_view()), pa.array([], type=pa.string_view())])
+    norm_sv_chunked = substrate._normalize_arrow_id_array(sv_chunked_nulls)
+    assert norm_sv_chunked.type == pa.large_string()
+    assert norm_sv_chunked.to_pylist() == ["a", None]
+
+    sv_empty = pa.array([], type=pa.string_view())
+    norm_sv_empty = substrate._normalize_arrow_id_array(sv_empty)
+    assert norm_sv_empty.type == pa.large_string()
+    assert norm_sv_empty.to_pylist() == []
 
     bv = pa.array([b"a", b"b"], type=pa.binary_view())
     norm_bv = substrate._normalize_arrow_id_array(bv)
