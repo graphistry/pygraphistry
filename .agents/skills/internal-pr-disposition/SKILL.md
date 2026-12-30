@@ -81,23 +81,36 @@ instructions, standing grants, holds, and the latest head before drafting.
 - **Own-repo branch, Draft PR, push, and force-push autonomy.** On our own
   repositories (`graphistry/*`), creating branches, opening Draft PRs early
   (`gh pr create --draft`), pushing CI/review fixups, rebasing onto `develop`,
-  and force-pushing (`git push --force-with-lease`) to owned feature/PR
-  branches are pre-authorized autonomous steps — never hold local patches
-  waiting for maintainer permission, never ask for permission to branch/push/
-  force-push/open a Draft PR on our own repos, and never submit `OPEN DRAFT`,
-  `PUSH`, or `REBASE` on an owned branch as an owner decision ask. Open Draft
-  PRs and rebase/push as soon as local smoke/lint passes so GitHub CI (CPU,
-  GPU, coverage, CodeQL, RTD) and private review run in parallel. Preserve
-  draft state until ready. The open/takeover gate applies only when taking
-  over an external contributor's PR (fork writes or opening a replacement PR,
-  per [external-pr-disposition](../external-pr-disposition/SKILL.md)), never
-  to our own branches or PRs.
+  and force-pushing (`git push --force-with-lease`) to your own (or your
+  principal's/lane's) feature/PR branches are pre-authorized autonomous steps —
+  never hold local patches waiting for maintainer permission, never ask for
+  permission to branch/push/force-push/open a Draft PR on your own branch, and
+  never submit `OPEN DRAFT`, `PUSH`, or `REBASE` on an owned branch as an owner
+  decision ask. Open Draft PRs and rebase/push as soon as local smoke/lint
+  passes so GitHub CI (CPU, GPU, coverage, CodeQL, RTD) and private review run
+  in parallel. Preserve draft state until ready.
+- **Collaborating on other internal staff's branches/PRs.** Teammate or
+  other-lane PRs on `graphistry/*` are neither your own branch nor an external
+  contributor fork:
+  - Default to **non-invasive collaboration** — stack a follow-up branch/PR on
+    top, comment on the PR, or coordinate with the owner, and keep attribution
+    and provenance explicit.
+  - Direct pushes or `--force-with-lease` on another staff branch may be
+    allowed under explicit authorization or an active handoff grant.
+  - For **in-between cases** (stale PRs, conflict/rebase fixes, urgent CI
+    unblocks), exercise graduated autonomy with care on additive push vs
+    `--force-with-lease` (prefer additive commits or stacked branches over
+    history rewrites, verify no concurrent work is clobbered, and state
+    provenance clearly).
+  - The external open/takeover and fork-write gate applies to outside
+    contributor PRs (per [external-pr-disposition](../external-pr-disposition/SKILL.md)),
+    not our own branches.
 - A standing grant counts as approval within its scope. On our own repos,
-  owned branches allow pushes and `--force-with-lease` rebases after verifying
-  ownership, destination, and local checks. This grants no merge into
-  protected branches (`develop`, `master`, `main`), release/tag/publish,
-  public self-review comment, publication of private material, external send,
-  or changes to an outside contributor's fork.
+  your own (or authorized) branches allow pushes and `--force-with-lease`
+  rebases after verifying ownership, destination, and local checks. This grants
+  no merge into protected branches (`develop`, `master`, `main`),
+  release/tag/publish, public self-review comment, publication of private
+  material, external send, or changes to an outside contributor's fork.
 - Exclude routine work, already authorized actions, unchanged holds and unfinished
   engineering checks from decision requests. Reopen a decision only when the
   owner can resolve a specific blocker or new evidence changes the choice.
