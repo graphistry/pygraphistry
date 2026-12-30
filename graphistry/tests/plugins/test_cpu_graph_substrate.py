@@ -270,3 +270,185 @@ def test_prepare_dense_graph_input_rejects_unknown_dense_vid_endpoint():
 
     with pytest.raises(ValueError, match="edge endpoint ID is not present in node IDs"):
         prepare_dense_graph_input(graph, use_vids=True, params={})
+
+
+def test_dense_endpoint_ids_categorical_stays_arrow_native(monkeypatch):
+    from graphistry.plugins import _cpu_graph_substrate as substrate
+
+    def _forbid_pandas_fallback(_series):
+        raise AssertionError("unexpected pandas fallback")
+
+    monkeypatch.setattr(substrate, "series_to_numpy", _forbid_pandas_fallback)
+
+    nodes = pd.Series(pd.Categorical(["a", "b", "c"], categories=["a", "b", "c"]))
+    src = pd.Series(pd.Categorical(["c", "a"], categories=["c", "b", "a"]))
+    dst = pd.Series(pd.Categorical(["b", "c"], categories=["b", "c", "a"]))
+
+    assert substrate.dense_endpoint_ids(nodes, src, plugin_name="test").tolist() == [2, 0]
+    src_ids, dst_ids = substrate._dense_endpoint_ids_pair(nodes, src, dst, plugin_name="test")
+    assert src_ids.tolist() == [2, 0]
+    assert dst_ids.tolist() == [1, 2]
+
+
+def test_dense_endpoint_ids_string_view_and_dict_string_view_stay_arrow_native(monkeypatch):
+    import pyarrow as pa
+    from graphistry.plugins import _cpu_graph_substrate as substrate
+
+    def _forbid_pandas_fallback(_series):
+        raise AssertionError("unexpected pandas fallback")
+
+    monkeypatch.setattr(substrate, "series_to_numpy", _forbid_pandas_fallback)
+
+    sv_nodes = pd.Series(pa.array(["n0", "n1", "n2"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+    sv_src = pd.Series(pa.array(["n2", "n0"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+    sv_dst = pd.Series(pa.array(["n1", "n2"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+
+    assert substrate.dense_endpoint_ids(sv_nodes, sv_src, plugin_name="test").tolist() == [2, 0]
+    src_ids, dst_ids = substrate._dense_endpoint_ids_pair(sv_nodes, sv_src, sv_dst, plugin_name="test")
+    assert src_ids.tolist() == [2, 0]
+    assert dst_ids.tolist() == [1, 2]
+
+    dict_sv_nodes = pa.array(["n0", "n1", "n2"], type=pa.string_view()).dictionary_encode()
+    assert substrate.dense_endpoint_ids(sv_nodes, sv_src, node_array=dict_sv_nodes, plugin_name="test").tolist() == [
+        2,
+        0,
+    ]
+
+
+def test_prepare_dense_graph_input_categorical_and_string_view_stay_arrow_native(monkeypatch):
+    import pyarrow as pa
+    from graphistry.plugins import _cpu_graph_substrate as substrate
+
+    def _forbid_pandas_fallback(_series):
+        raise AssertionError("unexpected pandas fallback")
+
+    monkeypatch.setattr(substrate, "series_to_numpy", _forbid_pandas_fallback)
+
+    cat_graph = graphistry.nodes(
+        pd.DataFrame({"id": pd.Categorical(["a", "b", "c"], categories=["a", "b", "c"])}), "id"
+    ).edges(
+        pd.DataFrame({
+            "s": pd.Categorical(["c", "a"], categories=["c", "b", "a"]),
+            "d": pd.Categorical(["b", "c"], categories=["b", "c", "a"]),
+        }),
+        "s",
+        "d",
+    )
+    prepared_cat = prepare_dense_graph_input(cat_graph, use_vids=False, params={})
+    assert prepared_cat.pairs.tolist() == [[2, 1], [0, 2]]
+
+    sv_type = pd.ArrowDtype(pa.string_view())
+    sv_graph = graphistry.nodes(
+        pd.DataFrame({"id": pd.Series(pa.array(["x", "y"], type=pa.string_view()), dtype=sv_type)}), "id"
+    ).edges(
+        pd.DataFrame({
+            "s": pd.Series(pa.array(["y"], type=pa.string_view()), dtype=sv_type),
+            "d": pd.Series(pa.array(["x"], type=pa.string_view()), dtype=sv_type),
+        }),
+        "s",
+        "d",
+    )
+    prepared_sv = prepare_dense_graph_input(sv_graph, use_vids=False, params={})
+    assert prepared_sv.pairs.tolist() == [[1, 0]]
+
+
+@pytest.mark.parametrize("node_dtype", [np.int64, np.uint64])
+def test_dense_endpoint_ids_int_uint_nodes_vs_float64_endpoints(node_dtype):
+    from graphistry.plugins._cpu_graph_substrate import _dense_endpoint_ids_pair, dense_endpoint_ids
+
+    exact_val = 2**53
+    unrepresentable = 2**53 + 1
+    nodes = pd.Series(np.asarray([exact_val, unrepresentable], dtype=node_dtype))
+    endpoints_hit = pd.Series(np.asarray([float(exact_val)], dtype=np.float64))
+
+    assert dense_endpoint_ids(nodes, endpoints_hit, plugin_name="test").tolist() == [0]
+    s_ids, d_ids = _dense_endpoint_ids_pair(nodes, endpoints_hit, endpoints_hit, plugin_name="test")
+    assert s_ids.tolist() == [0]
+    assert d_ids.tolist() == [0]
+
+    nodes_only_big = pd.Series(np.asarray([unrepresentable], dtype=node_dtype))
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        dense_endpoint_ids(nodes_only_big, endpoints_hit, plugin_name="test")
+
+
+def test_dense_endpoint_ids_chunked_node_array():
+    import pyarrow as pa
+    from graphistry.plugins._cpu_graph_substrate import dense_endpoint_ids
+
+    nodes = pd.Series(["a", "b", "c"])
+    ends = pd.Series(["c", "a"])
+    chunked = pa.chunked_array([pa.array(["a", "b"]), pa.array(["c"])])
+    assert dense_endpoint_ids(nodes, ends, node_array=chunked, plugin_name="test").tolist() == [2, 0]
+
+    chunked_sv = pa.chunked_array([
+        pa.array(["a", "b"], type=pa.string_view()),
+        pa.array(["c"], type=pa.string_view()),
+    ])
+    assert dense_endpoint_ids(nodes, ends, node_array=chunked_sv, plugin_name="test").tolist() == [2, 0]
+
+    chunked_dict_sv = pa.chunked_array([
+        pa.array(["a", "b"], type=pa.string_view()).dictionary_encode(),
+        pa.array(["c"], type=pa.string_view()).dictionary_encode(),
+    ])
+    assert dense_endpoint_ids(nodes, ends, node_array=chunked_dict_sv, plugin_name="test").tolist() == [2, 0]
+
+
+def test_dense_endpoint_ids_empty_categorical_and_string_view():
+    import pyarrow as pa
+    from graphistry.plugins._cpu_graph_substrate import _dense_endpoint_ids_pair, dense_endpoint_ids
+
+    sv_type = pd.ArrowDtype(pa.string_view())
+    empty_sv = pd.Series(pa.array([], type=pa.string_view()), dtype=sv_type)
+    assert dense_endpoint_ids(empty_sv, empty_sv, plugin_name="test").tolist() == []
+    s_ids, d_ids = _dense_endpoint_ids_pair(empty_sv, empty_sv, empty_sv, plugin_name="test")
+    assert s_ids.tolist() == []
+    assert d_ids.tolist() == []
+
+    empty_cat = pd.Series(pd.Categorical([], categories=["a", "b"]))
+    assert dense_endpoint_ids(empty_cat, empty_cat, plugin_name="test").tolist() == []
+    s_ids, d_ids = _dense_endpoint_ids_pair(empty_cat, empty_cat, empty_cat, plugin_name="test")
+    assert s_ids.tolist() == []
+    assert d_ids.tolist() == []
+
+
+def test_dense_endpoint_ids_rejects_string_binary_vs_numeric_mismatch():
+    import pyarrow as pa
+    from graphistry.plugins._cpu_graph_substrate import _dense_endpoint_ids_pair, dense_endpoint_ids
+
+    cat_nodes = pd.Series(pd.Categorical(["01", "2"]))
+    int_endpoints = pd.Series([1, 2], dtype=np.int64)
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        dense_endpoint_ids(cat_nodes, int_endpoints, plugin_name="test")
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        _dense_endpoint_ids_pair(cat_nodes, int_endpoints, int_endpoints, plugin_name="test")
+
+    sv_nodes = pd.Series(pa.array(["01", "2"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        dense_endpoint_ids(sv_nodes, int_endpoints, plugin_name="test")
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        _dense_endpoint_ids_pair(sv_nodes, int_endpoints, int_endpoints, plugin_name="test")
+
+    # Mixed source/destination types where one matches and one mismatches
+    str_endpoints = pd.Series(["01", "2"])
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        _dense_endpoint_ids_pair(cat_nodes, str_endpoints, int_endpoints, plugin_name="test")
+
+
+def test_normalize_arrow_id_array_promotes_dict_string_and_binary_to_large():
+    import pyarrow as pa
+    from graphistry.plugins._cpu_graph_substrate import _normalize_arrow_id_array
+
+    dict_str = pa.array(["a", "b", "a"], type=pa.string()).dictionary_encode()
+    norm_str = _normalize_arrow_id_array(dict_str)
+    assert norm_str.type == pa.large_string()
+    assert norm_str.to_pylist() == ["a", "b", "a"]
+
+    dict_bin = pa.array([b"a", b"b", b"a"], type=pa.binary()).dictionary_encode()
+    norm_bin = _normalize_arrow_id_array(dict_bin)
+    assert norm_bin.type == pa.large_binary()
+    assert norm_bin.to_pylist() == [b"a", b"b", b"a"]
+
+    chunked_dict_str = pa.chunked_array([dict_str, dict_str])
+    norm_chunked = _normalize_arrow_id_array(chunked_dict_str)
+    assert norm_chunked.type == pa.large_string()
+    assert norm_chunked.to_pylist() == ["a", "b", "a", "a", "b", "a"]
