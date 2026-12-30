@@ -18,8 +18,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GFQL `GfqlIndexRegistry.is_empty()` and `without("node_type_segment")`** (#3382): `is_empty()` now accounts for `degrees`, `categories`, `endpoint_rows`, and `temporal_text` sidecars, and `without("node_type_segment")` clears `node_type_segments` instead of acting as a no-op. Also clarified the bound-frame immutability/recovery contract in `nan_clean.py` and `node_dtypes_memo.py` with stateful in-place mutation and recovery tests.
-
 - **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
 
 - **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.
