@@ -169,6 +169,16 @@ def test_pandas_hop_rejects_dangling_nullable_integer_endpoint(dtype, base):
     assert sorted(out._nodes["id"].dropna().tolist()) == [base, base + 1]
 
 
+def test_pandas_nullable_integer_probe_checks_absent_neighbour():
+    from graphistry.compute.hop import _pandas_nullable_integer_isin_requires_null_filter
+
+    _pandas_nullable_integer_isin_requires_null_filter.cache_clear()
+    try:
+        assert isinstance(_pandas_nullable_integer_isin_requires_null_filter(), bool)
+    finally:
+        _pandas_nullable_integer_isin_requires_null_filter.cache_clear()
+
+
 def test_endpoint_isin_rhs_domains_are_sanitized_or_explicitly_safe():
     """Keep direct GFQL ``isin`` calls from bypassing endpoint null handling."""
     root = Path(__file__).resolve().parents[4]
