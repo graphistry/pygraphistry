@@ -22,6 +22,8 @@ python -m pytest --version
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
     graphistry/tests/test_dot_export.py
+    # rows() results drop the upload identity on both engines (#3278).
+    graphistry/tests/test_dataset_id_invalidation.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
@@ -99,6 +101,7 @@ POLARS_TEST_FILES=(
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.
     graphistry/tests/compute/gfql/test_issue_2601_merge_dtypes.py
+    graphistry/tests/compute/gfql/test_optional_match_int64_id_precision_3335.py
     # engine-parametrized (pandas/polars/cudf/polars-gpu); the pandas params also run in
     # test-gfql-core, but only this lane has polars installed
     graphistry/tests/compute/gfql/test_power_operator_tck.py

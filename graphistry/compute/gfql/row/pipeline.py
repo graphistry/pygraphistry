@@ -42,7 +42,10 @@ from graphistry.compute.dataframe_utils import (
 )
 from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
-from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
+from graphistry.compute.gfql.merge import (
+    gfql_merge_preserve_integer_payloads,
+    pandas_left_join_exact_int_dtypes,
+)
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
 from graphistry.compute.predicates.is_in import integer_column_isin_options
 from graphistry.compute.predicates.str import _str_ops_series
@@ -775,6 +778,150 @@ class RowPipelineMixin:
         while col in columns:
             col = f"{col}_x"
         return col
+
+    @staticmethod
+    def _gfql_bind_loop_var(
+        columns: Iterable[str], var: str, bodies: Tuple[Optional["ExprNode"], ...]
+    ) -> Tuple[str, Tuple[Optional["ExprNode"], ...]]:
+        """Column to bind a quantifier/comprehension variable under, plus its bodies.
+
+        Binding under ``var`` itself would overwrite a same-named outer column, so a
+        qualified reference to that column (``n.score`` beside ``any(score IN ...)``)
+        would read the loop value instead of the property. On a collision, bind under
+        a fresh column and rename only the loop variable's own references; a nested
+        loop rebinding the same name keeps its own scope (its source still reads the
+        outer binding)."""
+        if var not in columns:
+            return var, bodies
+        from graphistry.compute.gfql.expr_parser import (
+            BinaryOp,
+            CaseWhen,
+            FunctionCall,
+            Identifier,
+            IsNullOp,
+            ListComprehension,
+            ListLiteral,
+            MapLiteral,
+            PropertyAccessExpr,
+            QuantifierExpr,
+            SliceExpr,
+            SubscriptExpr,
+            UnaryOp,
+        )
+
+        # Fresh name must avoid body names too, or a nested ``__gfql_loop_var__`` captures it.
+        used = set(columns)
+
+        def _collect(node: "ExprNode") -> None:
+            if isinstance(node, Identifier):
+                used.add(node.name.split(".", 1)[0])
+            elif isinstance(node, PropertyAccessExpr):
+                _collect(node.value)
+            elif isinstance(node, QuantifierExpr):
+                used.add(node.var)
+                _collect(node.source)
+                _collect(node.predicate)
+            elif isinstance(node, ListComprehension):
+                used.add(node.var)
+                _collect(node.source)
+                if node.predicate is not None:
+                    _collect(node.predicate)
+                if node.projection is not None:
+                    _collect(node.projection)
+            elif isinstance(node, UnaryOp):
+                _collect(node.operand)
+            elif isinstance(node, BinaryOp):
+                _collect(node.left)
+                _collect(node.right)
+            elif isinstance(node, IsNullOp):
+                _collect(node.value)
+            elif isinstance(node, FunctionCall):
+                for arg in node.args:
+                    _collect(arg)
+            elif isinstance(node, CaseWhen):
+                _collect(node.condition)
+                _collect(node.when_true)
+                _collect(node.when_false)
+            elif isinstance(node, ListLiteral):
+                for item in node.items:
+                    _collect(item)
+            elif isinstance(node, MapLiteral):
+                for _key, value in node.items:
+                    _collect(value)
+            elif isinstance(node, SubscriptExpr):
+                _collect(node.value)
+                _collect(node.key)
+            elif isinstance(node, SliceExpr):
+                _collect(node.value)
+                if node.start is not None:
+                    _collect(node.start)
+                if node.stop is not None:
+                    _collect(node.stop)
+
+        for body in bodies:
+            if body is not None:
+                _collect(body)
+        fresh = RowPipelineMixin._gfql_fresh_col_name(used, "__gfql_loop_var__")
+
+        def _rewrite(node: "ExprNode", shadowed: bool) -> "ExprNode":
+            if isinstance(node, Identifier):
+                if shadowed:
+                    return node
+                if node.name == var:
+                    return Identifier(fresh, quoted=node.quoted)
+                if node.name.startswith(f"{var}."):
+                    return Identifier(f"{fresh}{node.name[len(var):]}", quoted=node.quoted)
+                return node
+            if isinstance(node, PropertyAccessExpr):
+                return PropertyAccessExpr(_rewrite(node.value, shadowed), node.property)
+            if isinstance(node, QuantifierExpr):
+                return QuantifierExpr(
+                    node.fn,
+                    node.var,
+                    _rewrite(node.source, shadowed),
+                    _rewrite(node.predicate, shadowed or node.var == var),
+                )
+            if isinstance(node, ListComprehension):
+                nested = shadowed or node.var == var
+                return ListComprehension(
+                    node.var,
+                    _rewrite(node.source, shadowed),
+                    predicate=None if node.predicate is None else _rewrite(node.predicate, nested),
+                    projection=None if node.projection is None else _rewrite(node.projection, nested),
+                )
+            if isinstance(node, UnaryOp):
+                return UnaryOp(node.op, _rewrite(node.operand, shadowed))
+            if isinstance(node, BinaryOp):
+                return BinaryOp(node.op, _rewrite(node.left, shadowed), _rewrite(node.right, shadowed))
+            if isinstance(node, IsNullOp):
+                return IsNullOp(_rewrite(node.value, shadowed), negated=node.negated)
+            if isinstance(node, FunctionCall):
+                return FunctionCall(
+                    node.name,
+                    tuple(_rewrite(arg, shadowed) for arg in node.args),
+                    distinct=node.distinct,
+                )
+            if isinstance(node, CaseWhen):
+                return CaseWhen(
+                    _rewrite(node.condition, shadowed),
+                    _rewrite(node.when_true, shadowed),
+                    _rewrite(node.when_false, shadowed),
+                )
+            if isinstance(node, ListLiteral):
+                return ListLiteral(tuple(_rewrite(item, shadowed) for item in node.items))
+            if isinstance(node, MapLiteral):
+                return MapLiteral(tuple((key, _rewrite(value, shadowed)) for key, value in node.items))
+            if isinstance(node, SubscriptExpr):
+                return SubscriptExpr(_rewrite(node.value, shadowed), _rewrite(node.key, shadowed))
+            if isinstance(node, SliceExpr):
+                return SliceExpr(
+                    _rewrite(node.value, shadowed),
+                    None if node.start is None else _rewrite(node.start, shadowed),
+                    None if node.stop is None else _rewrite(node.stop, shadowed),
+                )
+            return node
+
+        return fresh, tuple(None if body is None else _rewrite(body, False) for body in bodies)
 
     @staticmethod
     def _gfql_coerce_case_branch_dtypes(a: Any, b: Any) -> "Tuple[Any, Any]":  # pragma: no cover - only reached from the cuDF CASE-mixed-dtype retry above; no cuDF coverage lane (validated on dgx)
@@ -2500,6 +2647,14 @@ class RowPipelineMixin:
                     return False, None
                 if length is not None and (not isinstance(length, int) or isinstance(length, bool)):
                     return False, None
+                if start < 0 or (length is not None and length < 0):
+                    raise GFQLTypeError(
+                        ErrorCode.E203,
+                        "Cypher substring() start and length must be non-negative",
+                        field="expression",
+                        value="substring",
+                        suggestion="Use a start and length of zero or more.",
+                    )
                 stop = None if length is None else start + length
                 if hasattr(inner, "str") and hasattr(inner.str, "slice"):
                     return True, inner.str.slice(start, stop)
@@ -2737,8 +2892,11 @@ class RowPipelineMixin:
                     **{"__gfql_q_pos_ast__": expanded.groupby(row_col, sort=False).cumcount()}
                 )
                 expanded = expanded.loc[expanded["__gfql_q_pos_ast__"] < expanded[total_col]]
-                expanded = expanded.assign(**{node.var: expanded[list_col]})
-                pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, node.predicate)
+                bind_name, (predicate,) = RowPipelineMixin._gfql_bind_loop_var(
+                    expanded.columns, node.var, (node.predicate,)
+                )
+                expanded = expanded.assign(**{bind_name: expanded[list_col]})
+                pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, predicate)
                 if not pred_ok:
                     return False, None
                 if not hasattr(pred_value, "astype"):
@@ -2850,16 +3008,19 @@ class RowPipelineMixin:
             expanded = non_null.explode(list_col)
             if len(expanded) > 0:
                 expanded = expanded.reset_index(drop=True)
+                bind_name, (lc_predicate, lc_projection) = RowPipelineMixin._gfql_bind_loop_var(
+                    expanded.columns, node.var, (node.predicate, node.projection)
+                )
                 expanded = expanded.assign(
                     **{
                         "__gfql_lc_pos_ast__": expanded.groupby(row_col, sort=False).cumcount(),
-                        node.var: expanded[list_col],
+                        bind_name: expanded[list_col],
                     }
                 )
                 expanded = expanded.loc[expanded["__gfql_lc_pos_ast__"] < expanded[len_col]]
 
-                if node.predicate is not None:
-                    pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, node.predicate)
+                if lc_predicate is not None:
+                    pred_ok, pred_value = self._gfql_eval_expr_ast(expanded, lc_predicate)
                     if not pred_ok:
                         return False, None
                     if not hasattr(pred_value, "astype"):
@@ -2867,7 +3028,7 @@ class RowPipelineMixin:
                     pred_mask = self._gfql_bool_mask(expanded, pred_value)
                     expanded = expanded.loc[pred_mask]
 
-                proj_node = node.projection if node.projection is not None else Identifier(node.var)
+                proj_node = lc_projection if lc_projection is not None else Identifier(bind_name)
                 proj_ok, projected = self._gfql_eval_expr_ast(expanded, proj_node)
                 if not proj_ok:
                     return False, None
@@ -6749,26 +6910,8 @@ class RowPipelineMixin:
 
     @staticmethod
     def _gfql_left_join_exact_int_dtypes(right_payload: DataFrameT, joined: DataFrameT, join_cols: Sequence[str]) -> Dict[str, str]:
-        """Nullable dtypes for the integer payload columns a left join rounded.
-
-        pandas holds the unmatched rows as NaN, so an int64/uint64 payload comes
-        back float64, which is exact only up to 2**53. Columns that fit keep
-        float64. pandas only: cuDF integers stay exact in the shared merge helper.
-        """
-        exact_dtypes: Dict[str, str] = {}
-        for col in right_payload.columns:
-            dtype = right_payload[col].dtype
-            if (
-                col in join_cols
-                or not pd.api.types.is_integer_dtype(dtype)
-                or dtype.itemsize < 8
-                or not pd.api.types.is_float_dtype(joined[col].dtype)
-            ):
-                continue
-            values = right_payload[col]
-            if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
-                exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
-        return exact_dtypes
+        """Nullable dtypes for the integer payload columns a left join rounded."""
+        return pandas_left_join_exact_int_dtypes(right_payload, joined, join_cols)
 
     def join_apply(
         self,

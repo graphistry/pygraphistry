@@ -347,8 +347,8 @@ _HONEST_NIE_CYPHER = [
      "pandas astype(float) RAISES on non-numeric strings; strict=False nulls would fabricate data"),
     ("size_numeric", "MATCH (n) RETURN n.id AS id, size(n.num) AS sz", "raises",
      "size(non-string/non-list) has no defined answer: polars declines, pandas/cuDF raise"),
-    ("substring_negative_start", "MATCH (n) RETURN n.id AS id, substring(n.name, -2) AS sub", "ok",
-     "negative start diverges: pandas Python-slice vs polars offset/length — silent wrong slice"),
+    ("substring_negative_start", "MATCH (n) RETURN n.id AS id, substring(n.name, -2) AS sub", "raises",
+     "negative start is a Cypher error: pandas raises, polars declines"),
     ("tostring_float", "MATCH (n) RETURN n.id AS id, toString(n.f) AS s", "ok",
      "float repr diverges across engines"),
 ]

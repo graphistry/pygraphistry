@@ -222,8 +222,8 @@ def test_unsupported_syntax(expr, route, monkeypatch):
     pytest.param(route, marks=pytest.mark.xfail(
         reason="#3331: a negative start or length is read as a Python slice",
         raises=pytest.fail.Exception,  # only "did not raise", not some other crash
-        strict=route != "cudf",  # not yet run on cuDF
-    )) if route in PANDAS_ROUTES else route
+        strict=False,  # not yet run on cuDF
+    )) if route == "cudf" else route
     for route in ROUTES
 ])
 @pytest.mark.parametrize("expr", ["substring(n.s, -1)", "substring(n.s, 0, -1)"])
