@@ -93,6 +93,142 @@ For larger datasets, Parquet files offer better performance:
 
     g = graphistry.edges(edges_gdf, 'src', 'dst').nodes(nodes_gdf, 'id')
 
+Parquet with Polars and cuDF
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Read Parquet with Polars or cuDF and query it with the matching GFQL engine. The frames
+stay in Polars or cuDF, so GFQL does not convert them to pandas first.
+
+**Scan lazily with Polars.** ``pl.scan_parquet`` builds a lazy plan. Polars then reads only
+the columns in ``select`` and skips row groups that ``filter`` rules out. This example writes
+two small files first so that it runs as is:
+
+.. code-block:: python
+
+    import os
+    import tempfile
+
+    import polars as pl
+    import graphistry
+    from graphistry import n, e_forward, gt
+
+    data_dir = tempfile.mkdtemp()
+    edges_path = os.path.join(data_dir, 'edges.parquet')
+    nodes_path = os.path.join(data_dir, 'nodes.parquet')
+    pl.DataFrame({
+        'src': [0, 0, 1, 2, 3],
+        'dst': [1, 2, 2, 3, 0],
+        'amount': [10.0, 250.0, 40.0, 900.0, 5.0],
+        'memo': ['rent', 'loan', 'gift', 'loan', 'fee'],
+    }).write_parquet(edges_path)
+    pl.DataFrame({
+        'id': [0, 1, 2, 3],
+        'name': ['Alice', 'Bob', 'Carol', 'Dave'],
+        'risk': [0.1, 0.7, 0.4, 0.9],
+    }).write_parquet(nodes_path)
+
+    edges = (
+        pl.scan_parquet(edges_path)
+        .select('src', 'dst', 'amount')
+        .filter(pl.col('amount') >= 20)
+    )
+    nodes = pl.scan_parquet(nodes_path)
+
+    g = graphistry.edges(edges, 'src', 'dst').nodes(nodes, 'id')
+    risky = g.gfql([n({'risk': gt(0.5)}), e_forward(), n()], engine='polars')
+    print(risky._edges.to_dicts())
+    # [{'src': 1, 'dst': 2, 'amount': 40.0}]
+
+The graph must still fit in memory, because GFQL collects lazy frames before it runs the
+query. For results larger than memory, see :ref:`gfql-larger-than-memory`.
+
+**Read eagerly with Polars.** ``pl.read_parquet`` loads the whole file at once. Pass
+``columns`` to read only what the query needs. Cypher queries run on the same engine:
+
+.. code-block:: python
+
+    edges = pl.read_parquet(edges_path, columns=['src', 'dst', 'amount'])
+    nodes = pl.read_parquet(nodes_path, columns=['id', 'name'])
+
+    g = graphistry.edges(edges, 'src', 'dst').nodes(nodes, 'id')
+    large = g.gfql(
+        'MATCH (a)-[e]->(b) WHERE e.amount > 100 '
+        'RETURN a.name AS payer, b.name AS payee, e.amount AS amount '
+        'ORDER BY amount DESC',
+        engine='polars',
+    )
+    print(large._nodes.to_dicts())
+    # [{'payer': 'Carol', 'payee': 'Dave', 'amount': 900.0},
+    #  {'payer': 'Alice', 'payee': 'Carol', 'amount': 250.0}]
+
+**Read with cuDF on a GPU.** ``cudf.read_parquet`` reads the file into GPU memory. Its
+``columns`` and ``filters`` arguments limit what it reads. Query the graph with
+``engine='cudf'``:
+
+.. code-block:: python
+
+    import cudf
+
+    edges = cudf.read_parquet(
+        edges_path,
+        columns=['src', 'dst', 'amount'],
+        filters=[('amount', '>=', 20)],
+    )
+    nodes = cudf.read_parquet(nodes_path)
+
+    g = graphistry.edges(edges, 'src', 'dst').nodes(nodes, 'id')
+    risky = g.gfql([n({'risk': gt(0.5)}), e_forward(), n()], engine='cudf')
+    print(risky._edges.to_pandas().to_dict('records'))
+
+**Keep every step on Polars.** Some GFQL ``call()`` analytics have no Polars
+implementation. By default they run on pandas and warn once, which copies the graph to
+pandas. Set the call mode to ``'strict'`` to raise an error instead:
+
+.. code-block:: python
+
+    from graphistry import call
+    from graphistry.compute.gfql.lazy import set_call_mode
+
+    set_call_mode('strict')
+    try:
+        g.gfql([call('prune_self_edges')], engine='polars')
+    except NotImplementedError as err:
+        print(type(err).__name__)
+        # NotImplementedError
+    finally:
+        set_call_mode(None)
+
+``set_call_mode(None)`` restores the default. See :ref:`gfql-offengine-calls` for the
+``GFQL_POLARS_CALL_MODE`` environment variable and for which calls this affects.
+
+**Choose integer IDs on large graphs.** Integer keys use less memory than strings and
+make the joins in each hop cheaper. If your data uses string keys, map them to integers
+once when you load it and keep the names as a node column. Use the same integer type for
+node IDs and edge endpoints:
+
+.. code-block:: python
+
+    raw = pl.DataFrame({
+        'src': ['alice', 'alice', 'bob'],
+        'dst': ['bob', 'carol', 'carol'],
+    })
+    ids = (
+        pl.concat([raw['src'], raw['dst']]).unique().sort()
+        .to_frame('name')
+        .with_row_index('id')
+        .with_columns(pl.col('id').cast(pl.Int64))
+    )
+    edges = (
+        raw.join(ids.rename({'name': 'src', 'id': 'src_id'}), on='src')
+        .join(ids.rename({'name': 'dst', 'id': 'dst_id'}), on='dst')
+        .select('src_id', 'dst_id')
+    )
+
+    g = graphistry.edges(edges, 'src_id', 'dst_id').nodes(ids, 'id')
+    out = g.gfql([n({'name': 'alice'}), e_forward(), n()], engine='polars')
+    print(out._nodes.sort('id').to_dicts())
+    # [{'id': 0, 'name': 'alice'}, {'id': 1, 'name': 'bob'}, {'id': 2, 'name': 'carol'}]
+
 JSON Files
 ~~~~~~~~~~
 
