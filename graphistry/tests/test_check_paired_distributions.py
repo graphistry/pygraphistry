@@ -761,6 +761,14 @@ class PairedDistributionValidatorTests(unittest.TestCase):
         deep_nested = "(" * 350 + 'extra == "ghost"' + ' or extra == "b")' * 350
         self.assertEqual(VALIDATOR._marker_positive_extras(deep_nested), frozenset())
 
+        class _RecursiveMarker:
+            def __str__(self) -> str:
+                raise RecursionError("simulated marker format recursion")
+
+        fake_req = VALIDATOR.Requirement("decoy")
+        fake_req.marker = _RecursiveMarker()
+        self.assertIsNone(VALIDATOR._marker_text(fake_req))
+
         bypass_cases = (
             ("neq_sentinel", 'decoy; extra != "__none__"'),
             ("or_unconditional", 'decoy; extra == "ghost" or python_version >= "3.0"'),
