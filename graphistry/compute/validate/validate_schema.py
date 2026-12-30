@@ -230,8 +230,15 @@ def _validate_filter_dict(
     errors = []
 
     for col, val in filter_dict.items():
-        if col == "type" and type_flag_columns(columns, val):
-            continue
+        if col == "type":
+            try:
+                if type_flag_columns(columns, val, context=f"{context} dataframe"):
+                    continue
+            except GFQLSchemaError as flag_error:
+                if collect_all:
+                    errors.append(flag_error)
+                    continue
+                raise
         try:
             try:
                 resolved_col, resolved_val = resolve_filter_column(df, col, val)

@@ -13,7 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
 ### Fixed
-- Cypher `MATCH (a)-[:R|S]->(b) RETURN b.id` and GFQL `type` membership filters now match either label on tables with `label__R` and `label__S` flags. An edge with both labels matches once. A `type` column still takes precedence.
+- Cypher `MATCH (a)-[:R|S]->(b) RETURN b.id`, node type membership filters (`MATCH (a) WHERE a.type IN ['P', 'Q']`, `n({"type": is_in(['P', 'Q'])})`), and direct helpers (`filter_nodes_by_dict`, `filter_edges_by_dict`, eager `hop(edge_match=...)`) now match label-flag unions on tables with `label__*` columns across pandas, Polars (eager/lazy), and cuDF (boolean and 0/1 integer flags). A row with multiple matching labels matches once, a `type` column still takes precedence, strict mode and bound-schema checks name the missing label, and plain-list `{"type": [...]}` / `{"labels": is_in(...)}` / `RETURN type(r)` behavior is unchanged.
 
 - **GraphBLAS `square_clustering` and `bethe_hessian_matrix` count each node pair once**: repeated or two-way edges were summed into a weight of 2 or more, and self-loops gave `square_clustering` values such as `-1.0` or `4.0`. Both now match the same simple graph.
 
