@@ -8,11 +8,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
+
 ### Fixed
+
+- **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
 
 - **GFQL Cypher on pandas keeps booleans distinct from integers** (#3247): `DISTINCT`, grouping and `count(DISTINCT)` no longer merge `true` with `1` in a mixed object column.
 
 - **GFQL on pandas with repeated edge DataFrame index labels** (#3338): when no explicit edge ID column is bound, `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= 2 }", engine="pandas")` and `g.hop(...)` now assign unique positional internal edge IDs instead of reusing `edges.index`, preventing unrelated or duplicate edges from being pulled into the result while keeping caller indexes unchanged.
+
+- `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
 ### Changed
 
