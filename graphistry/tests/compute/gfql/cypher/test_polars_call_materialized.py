@@ -1,6 +1,8 @@
 """Polars CALL materialization stays native: no Polars -> pandas -> Polars round-trip."""
 
+import datetime
 import importlib
+from decimal import Decimal
 from importlib import metadata
 
 import pandas as pd
@@ -258,12 +260,12 @@ def test_native_backend_calls_stay_native(monkeypatch, backend, query):
         (
             lambda: pl.DataFrame(
                 {
-                    "s": pl.Series([__import__("decimal").Decimal("99999999.5")], dtype=pl.Decimal(10, 1)),
-                    "d": pl.Series([__import__("decimal").Decimal("0.00001")], dtype=pl.Decimal(10, 5)),
+                    "s": pl.Series([Decimal("99999999.5")], dtype=pl.Decimal(10, 1)),
+                    "d": pl.Series([Decimal("0.00001")], dtype=pl.Decimal(10, 5)),
                 }
             ),
             pl.Decimal(14, 5),
-            [__import__("decimal").Decimal("99999999.50000"), __import__("decimal").Decimal("0.00001")],
+            [Decimal("99999999.50000"), Decimal("0.00001")],
         ),
     ],
     ids=[
@@ -311,10 +313,10 @@ def test_materialize_nodes_polars_empty_mixed_endpoint_dtype(src_dt, dst_dt, exp
             {"s": pl.Series([1_000], dtype=pl.Datetime("ms")), "d": pl.Series([1_000], dtype=pl.Int64)}
         ),
         lambda: pl.DataFrame(
-            {"s": pl.Series([__import__("datetime").date(2020, 1, 1)], dtype=pl.Date), "d": pl.Series([1], dtype=pl.Int64)}
+            {"s": pl.Series([datetime.date(2020, 1, 1)], dtype=pl.Date), "d": pl.Series([1], dtype=pl.Int64)}
         ),
         lambda: pl.DataFrame(
-            {"s": pl.Series([__import__("datetime").time(1, 0)], dtype=pl.Time), "d": pl.Series([1], dtype=pl.Int64)}
+            {"s": pl.Series([datetime.time(1, 0)], dtype=pl.Time), "d": pl.Series([1], dtype=pl.Int64)}
         ),
         lambda: pl.DataFrame(
             {"s": pl.Series([1_000], dtype=pl.Duration("ms")), "d": pl.Series([1_000], dtype=pl.Int64)}
@@ -330,20 +332,20 @@ def test_materialize_nodes_polars_empty_mixed_endpoint_dtype(src_dt, dst_dt, exp
         ),
         lambda: pl.DataFrame(
             {
-                "s": pl.Series([__import__("datetime").date(2020, 1, 1)], dtype=pl.Date),
+                "s": pl.Series([datetime.date(2020, 1, 1)], dtype=pl.Date),
                 "d": pl.Series([1_000], dtype=pl.Datetime("us", "UTC")),
             }
         ),
         lambda: pl.DataFrame(
             {
                 "s": pl.Series([1_000], dtype=pl.Duration("ms")),
-                "d": pl.Series([__import__("datetime").date(2020, 1, 1)], dtype=pl.Date),
+                "d": pl.Series([datetime.date(2020, 1, 1)], dtype=pl.Date),
             }
         ),
         lambda: pl.DataFrame(
             {
-                "s": pl.Series([__import__("decimal").Decimal("1.5")], dtype=pl.Decimal(38, 1)),
-                "d": pl.Series([__import__("decimal").Decimal("0.00001")], dtype=pl.Decimal(38, 5)),
+                "s": pl.Series([Decimal("1.5")], dtype=pl.Decimal(38, 1)),
+                "d": pl.Series([Decimal("0.00001")], dtype=pl.Decimal(38, 5)),
             }
         ),
     ],

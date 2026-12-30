@@ -142,3 +142,46 @@ def endpoint_ids(frame: "PolarsT", src: str, dst: str, out_col: str,
         return (e.cast(dtype) if dtype is not None else e).alias(out_col)
     return pl.concat([frame.select(_side(src)), frame.select(_side(dst))],
                      how="vertical_relaxed")
+
+
+def endpoint_supertype(src_dt: "pl.DataType", dst_dt: "pl.DataType") -> "Optional[pl.DataType]":
+    """The dtype both endpoint columns of an edges-only graph are cast to before their ids are
+    stacked into nodes, or None for families that have no common id type (for example a
+    timezone mismatch, a date against a datetime, binary against string). Symmetric in its
+    arguments."""
+    import polars as pl
+
+    if src_dt == dst_dt:
+        return src_dt
+    if src_dt == pl.Null:
+        return dst_dt
+    if dst_dt == pl.Null:
+        return src_dt
+    src_is_str = src_dt == pl.String or isinstance(src_dt, (pl.Categorical, pl.Enum))
+    dst_is_str = dst_dt == pl.String or isinstance(dst_dt, (pl.Categorical, pl.Enum))
+    if src_is_str and dst_is_str:
+        return pl.String()
+    unit_rank = {"ms": 0, "us": 1, "ns": 2}
+    if isinstance(src_dt, pl.Datetime) and isinstance(dst_dt, pl.Datetime):
+        if src_dt.time_zone != dst_dt.time_zone:
+            return None
+        finer = src_dt.time_unit if unit_rank[src_dt.time_unit] >= unit_rank[dst_dt.time_unit] else dst_dt.time_unit
+        return pl.Datetime(finer, src_dt.time_zone)
+    if isinstance(src_dt, pl.Duration) and isinstance(dst_dt, pl.Duration):
+        finer = src_dt.time_unit if unit_rank[src_dt.time_unit] >= unit_rank[dst_dt.time_unit] else dst_dt.time_unit
+        return pl.Duration(finer)
+    if isinstance(src_dt, pl.Decimal) and isinstance(dst_dt, pl.Decimal):
+        p1 = src_dt.precision if src_dt.precision is not None else 38
+        p2 = dst_dt.precision if dst_dt.precision is not None else 38
+        scale = max(src_dt.scale, dst_dt.scale)
+        precision = max(p1 - src_dt.scale, p2 - dst_dt.scale) + scale
+        return pl.Decimal(precision=precision, scale=scale) if precision <= 38 else None
+    if (src_dt.is_integer() or src_dt.is_float()) and (dst_dt.is_integer() or dst_dt.is_float()):
+        return pl.concat(
+            [
+                pl.DataFrame({"_": pl.Series([], dtype=src_dt)}),
+                pl.DataFrame({"_": pl.Series([], dtype=dst_dt)}),
+            ],
+            how="vertical_relaxed",
+        ).dtypes[0]
+    return None
