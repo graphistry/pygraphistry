@@ -26,6 +26,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GraphBLAS `square_clustering` and `bethe_hessian_matrix` count each node pair once**: repeated or two-way edges were summed into a weight of 2 or more, and self-loops gave `square_clustering` values such as `-1.0` or `4.0`. Both now match the same simple graph.
 
+- **Notebook plots** (#248): HTTPS notebooks now warn when a browser may block an HTTP Graphistry iframe as mixed content. Localhost and loopback addresses are exempt.
+
 - **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
 
 - **GFQL Cypher on pandas keeps booleans distinct from integers** (#3247): `DISTINCT`, grouping and `count(DISTINCT)` no longer merge `true` with `1` in a mixed object column.

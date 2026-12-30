@@ -11,6 +11,8 @@ import sys
 import uuid
 import warnings
 from functools import lru_cache
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 from graphistry.models.ModelDict import ModelDict
 from .constants import VERBOSE, CACHE_COERCION_SIZE, TRACE
@@ -193,6 +195,17 @@ def hash_memoize(v: Any) -> str:
 
 
 
+def _is_remote_http(url: str) -> bool:
+    parsed = urlsplit(url)
+    if parsed.scheme != "http" or not parsed.hostname:
+        return False
+    host = parsed.hostname.rstrip(".")
+    try:
+        return not ip_address(host).is_loopback
+    except ValueError:
+        return host != "localhost" and not host.endswith(".localhost")
+
+
 def make_iframe(url, height, extra_html="", override_html_style=None):
     id = uuid.uuid4()
 
@@ -236,6 +249,21 @@ def make_iframe(url, height, extra_html="", override_html_style=None):
         style,
         extra_html,
     )
+
+    if _is_remote_http(url):
+        iframe = f"""
+            <div class="graphistry-warning-{id}" role="alert" hidden>
+                This HTTPS notebook may block the HTTP plot as mixed content.
+                Use an HTTPS URL for your Graphistry server.
+            </div>
+            <script>
+                if (window.location.protocol === 'https:') {{
+                    for (const warning of document.getElementsByClassName('graphistry-warning-{id}')) {{
+                        warning.hidden = false;
+                    }}
+                }}
+            </script>
+        """ + iframe
 
     return iframe + scrollbug_workaround
 
