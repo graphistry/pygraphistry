@@ -154,20 +154,14 @@ def from_igraph(self: Plottable,
 
     original_nodes = self._nodes
     original_edges = self._edges
-    # the merges below index and iterate the frames, which a Polars LazyFrame does not support.
-    # Collect rows only when they are read; frames that are replaced or kept get a zero-row
-    # probe, which still gives column dtypes.
+    # collect only rows the merges read; a zero-row frame still carries the dtypes
     need_nodes = load_edges or (load_nodes and merge_if_existing)
     need_edges = load_edges and merge_if_existing
-
-    def _eager_or_probe(frame: Any, full: bool) -> Any:
-        if not is_lazy(frame):
-            return frame
-        return ensure_eager(frame if full else frame.head(0))
-
     eager = self.bind()
-    eager._nodes = _eager_or_probe(original_nodes, need_nodes)
-    eager._edges = _eager_or_probe(original_edges, need_edges)
+    if is_lazy(original_nodes):
+        eager._nodes = ensure_eager(original_nodes if need_nodes else original_nodes.head(0))
+    if is_lazy(original_edges):
+        eager._edges = ensure_eager(original_edges if need_edges else original_edges.head(0))
     g = eager
 
     #Compute nodes: need indexing for edges
