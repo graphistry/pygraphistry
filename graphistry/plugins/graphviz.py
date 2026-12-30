@@ -114,7 +114,9 @@ def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
         x, y = float(pos[0]), float(pos[1])
         node_positions.append({g._node: str(node), 'x': x, 'y': y})
     positions_df = pd.DataFrame(node_positions)
-    g_nodes_pdf = ensure_pandas(g._nodes)
+    # Drop earlier positions, else the merge suffixes both sets into x_x/x_y and y_x/y_y
+    earlier_positions = [c for c in ('x', 'y') if c != g._node]
+    g_nodes_pdf = ensure_pandas(g._nodes).drop(columns=earlier_positions, errors='ignore')
     positions_df[g._node] = positions_df[g._node].astype(g_nodes_pdf[g._node].dtype)
     nodes_df = positions_df.merge(g_nodes_pdf, on=g._node, how='left')
 
