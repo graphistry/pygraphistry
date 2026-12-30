@@ -349,10 +349,24 @@ def _marker_positive_extras(expr: str) -> FrozenSet[str]:
         return frozenset()
 
 
-def _raw_marker_has_canonical_extra(raw_text: str, extra_name: str) -> bool:
-    if ";" not in raw_text:
+def _raw_marker(text: str, req: Requirement) -> Optional[str]:
+    if req.marker is None:
+        return None
+    start = 0
+    if req.url:
+        idx = text.find(req.url)
+        if idx != -1:
+            start = idx + len(req.url)
+    semi = text.find(";", start)
+    if semi == -1:
+        return None
+    return text[semi + 1 :]
+
+
+def _raw_marker_has_canonical_extra(raw_text: str, req: Requirement, extra_name: str) -> bool:
+    marker_text = _raw_marker(raw_text, req)
+    if marker_text is None:
         return False
-    marker_text = raw_text.split(";", 1)[1]
     matches = _EXTRA_LITERAL_RE.findall(marker_text)
     return matches == [extra_name]
 
@@ -379,7 +393,7 @@ def _parse_gfql_requirements(meta: ParsedMetadata, label: str) -> ParsedGfqlReqs
                 (
                     name
                     for name in GFQL_LOCAL_ONLY_EXTRAS
-                    if marker_text == _extra_marker(name) and _raw_marker_has_canonical_extra(text, name)
+                    if marker_text == _extra_marker(name) and _raw_marker_has_canonical_extra(text, req, name)
                 ),
                 None,
             )
@@ -436,7 +450,7 @@ def _validate_extra_pin(
             errors.append(_err(error["code"], f"{label}: {error['detail']}"))
         elif version != expected:
             errors.append(_err(f"wrong_{prefix}_pin_version", f"{label}: {raw_text} != {expected}"))
-        if _marker_text(req) != expected_marker or not _raw_marker_has_canonical_extra(raw_text, extra_name):
+        if _marker_text(req) != expected_marker or not _raw_marker_has_canonical_extra(raw_text, req, extra_name):
             errors.append(_err(f"{prefix}_marker_mismatch", f"{label}: {extra_name} pin must use {expected_marker}"))
     if extra_name not in provides:
         code = "missing_polars_provides_extra" if required else "missing_forwarded_provides_extra"
@@ -488,9 +502,9 @@ def _graphistry_populated_extras(meta: ParsedMetadata) -> FrozenSet[str]:
         req = _parse_requirement(text)
         if req is None:
             continue
-        marker_text = _marker_text(req)
-        if marker_text is not None:
-            populated.update(_marker_positive_extras(marker_text))
+        raw_marker = _raw_marker(text, req)
+        if raw_marker is not None:
+            populated.update(_marker_positive_extras(raw_marker))
     return frozenset(populated)
 
 
