@@ -22,6 +22,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
+- **GFQL Cypher named variable-length relationships** (#3140): queries such as `MATCH (x {id:0})-[r*1..2 {w:1}]->(y) RETURN y.id AS y ORDER BY y` (and with non-shadowing output aliases) now preserve one row per qualifying trail across parallel edges and cycles on pandas, Polars eager, and Polars `LazyFrame` instead of collapsing paths or raising an unsupported variable-length alias error.
+
 ## [0.63.3] - 2026-12-30
 
 ### Added
@@ -84,10 +86,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Docs
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
-
-### Fixed
-
-- **GFQL Cypher named variable-length relationships** (#3140): queries such as `MATCH (x {id:0})-[r*1..2 {w:1}]->(y) RETURN y.id AS y ORDER BY y` (and with non-shadowing output aliases) now preserve one row per qualifying trail across parallel edges and cycles on pandas, Polars eager, and Polars `LazyFrame` instead of collapsing paths or raising an unsupported variable-length alias error.
 
 ## [0.63.0] - 2026-12-28
 
