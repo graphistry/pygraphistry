@@ -35,6 +35,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
+- **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
+
 ### Changed
 
 - **Optional ML `TYPE_CHECKING` imports in `feature_utils` and `Plottable`** (#574): removed redundant `try/except` fallback reassignments inside `if TYPE_CHECKING:` (which caused `mypy` `[misc]` and `[assignment]` errors when `sklearn`, `sentence_transformers`, `skrub`, `umap`, or `cugraph` are installed), dropped unused `TYPE_CHECKING` imports (`GapEncoder`, `SimilarityEncoder`, `BaseEstimator`, `TransformerMixin`), added `from __future__ import annotations` in `graphistry/feature_utils.py`, and widened `process_nodes_dataframes`'s encoder return slots to `Union[TableVectorizer, FunctionTransformer, Embedding]` and `Union[TableVectorizer, FunctionTransformer]`.
