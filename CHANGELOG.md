@@ -22,6 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **Local TigerGraph harness (`test/db/tigergraph/`)** (#3379): a Dockerfile pinned to `tigergraph/community:4.3.1` and a README with build, run, seed and teardown commands, and `g.gsql_endpoint(...)` examples with their verified output.
 - **Local Kusto emulator harness (`test/db/kusto/`)** (#3381): a Dockerfile pinned to Microsoft's `kustainer-linux` emulator and a README with build, run and teardown commands, a sample table, and `g.kql(...)` and `g.kusto_graph(...)` examples with their verified output.
 
 - **Local Gremlin Server harness (`test/db/gremlin/`)** (#3380): a Dockerfile pinned to `tinkerpop/gremlin-server:3.8.3` and a README with build, run and teardown commands, a seed graph, and `g.gremlin(...)` examples with their verified output.
