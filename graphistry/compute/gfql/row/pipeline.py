@@ -7414,10 +7414,7 @@ class RowPipelineMixin:
                     table_df = table_df.assign(**{tmp_col: expr_values})
                     expr_col = tmp_col
                 if "category" in str(table_df[expr_col].dtype).lower():
-                    # Host kernels disagree on categoricals per aggregate: pandas raises on
-                    # grouped min/max/sum/mean over unordered categoricals, and cuDF answers
-                    # count(DISTINCT) with a category label. Decategorize once up front while
-                    # keeping numeric categories numeric.
+                    # Decategorize up front so pandas/cuDF aggregates agree while keeping numeric categories numeric.
                     table_df = table_df.assign(**{expr_col: pandas_decategorize_for_agg(table_df[expr_col])})
                 grouped = _make_grouped(table_df, [expr_col])
                 if func in {"collect", "collect_distinct"}:
