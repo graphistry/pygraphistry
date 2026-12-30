@@ -133,7 +133,7 @@
       "graphistry/pygraphistry.py": 5,
       "graphistry/text_utils.py": 3,
       "graphistry/umap_utils.py": 9,
-      "graphistry/util.py": 2,
+      "graphistry/util.py": 1,
       "graphistry/utils/json.py": 1,
       "graphistry/utils/lazy_import.py": 1,
       "graphistry/validate/validate_collections.py": 2,

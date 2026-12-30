@@ -182,6 +182,10 @@ def row_table(ctx: RowPipelineCtx, table_df: Any) -> "Plottable":
     handoff = read_handoff(ctx)
     out = ctx.bind()
     clear_handoff(out)  # internal plumbing must never escape on a user-visible result
+    out._dataset_id = None
+    out._url = None
+    out._nodes_file_id = None
+    out._edges_file_id = None
     # polars has no row index, so reset_index is both unnecessary and absent.
     if not _is_polars(table_df):
         table_df = table_df.reset_index(drop=True)
