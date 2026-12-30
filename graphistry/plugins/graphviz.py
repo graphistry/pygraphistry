@@ -115,7 +115,11 @@ def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
         node_positions.append({g._node: str(node), 'x': x, 'y': y})
     positions_df = pd.DataFrame(node_positions)
     g_nodes_pdf = ensure_pandas(g._nodes)
-    positions_df[g._node] = positions_df[g._node].astype(g_nodes_pdf[g._node].dtype)
+    # Graphviz names nodes by str(id), which a dtype cast cannot undo for object, category and bool ids
+    ids = {str(node_id): node_id for node_id in g_nodes_pdf[g._node].tolist()}
+    positions_df[g._node] = pd.Series(
+        [ids.get(name, name) for name in positions_df[g._node]], dtype=object
+    ).astype(g_nodes_pdf[g._node].dtype)
     nodes_df = positions_df.merge(g_nodes_pdf, on=g._node, how='left')
 
     return g.nodes(nodes_df)

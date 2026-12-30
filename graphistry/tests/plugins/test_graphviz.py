@@ -9,6 +9,7 @@ import graphistry
 from graphistry import Plottable
 from graphistry.plugins.graphviz import (
     g_to_pgv,
+    g_with_pgv_layout,
     layout_graphviz,
     render_graphviz
 )
@@ -232,3 +233,29 @@ def test_g_to_pgv_keeps_int_ids_next_to_float_columns_without_pygraphviz(numeric
     ag = g_to_pgv(numeric_g)
     assert ag.node_names == ['1', '2', '3']
     assert ag.edge_names == [('1', '2'), ('2', '3')]
+
+
+class _LaidOutNode(str):
+    attr = {'pos': '1.0,2.0'}
+
+
+@pytest.mark.parametrize('ids', [
+    pd.Series(['a', 'b']),
+    pd.Series([1, 2]),
+    pd.Series([1, 2], dtype=object),
+    pd.Series([1, 'b'], dtype=object),
+    pd.Series([2**60 + 1, 1.5], dtype=object),
+    pd.Series([1, 2], dtype='category'),
+    pd.Series([True, False]),
+], ids=['str', 'int', 'object-int', 'object-mixed', 'object-large-int', 'category-int', 'bool'])
+def test_g_with_pgv_layout_keeps_ids_and_attributes(ids: pd.Series) -> None:
+    nodes = pd.DataFrame({'id': ids, 'v': [10, 20]})
+    edges = pd.DataFrame({'s': ids[:1].tolist(), 'd': ids[1:].tolist()})
+    g = graphistry.nodes(nodes, 'id').edges(edges, 's', 'd')
+    graph = types.SimpleNamespace(nodes=lambda: [_LaidOutNode(i) for i in ids.tolist()])
+
+    out = g_with_pgv_layout(g, graph)._nodes
+
+    pd.testing.assert_frame_equal(out[['id', 'v']], nodes)
+    assert out['x'].tolist() == [1.0, 1.0]
+    assert out['y'].tolist() == [2.0, 2.0]
