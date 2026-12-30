@@ -1500,3 +1500,67 @@ def test_igraph_edge_attribute_is_not_an_implicit_join_key(bind_id):
     actual = g.from_igraph(native)._edges
     assert actual["w"].tolist() == ([7, 5, 6] if bind_id else [5, 6, 7])
     assert actual["__edge_index__"].tolist() == [2, 0, 1]
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_skips_vertex_names_when_unused_and_populates_when_needed():
+    from graphistry.plugins.igraph import _igraph_graph_for_algorithm
+
+    nodes = pd.DataFrame({"n": ["c", "a", "b"]})
+    edges = pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]})
+    g = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+
+    ig_plain, _, _, _, _ = _igraph_graph_for_algorithm(g, directed=True, use_vids=False, params={})
+    assert ig_plain is not None
+    assert "name" not in ig_plain.vs.attributes()
+
+    ig_named, _, _, _, _ = _igraph_graph_for_algorithm(
+        g, directed=True, use_vids=False, params={"vertices": ["a", "b"]}
+    )
+    assert ig_named is not None
+    assert ig_named.vs["name"] == ["c", "a", "b"]
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_compute_igraph_vectorized_writeback_use_vids_false_and_true(engine):
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+
+    def to_frame(df: pd.DataFrame):
+        return df if engine == "pandas" else pl.from_pandas(df)
+
+    def to_pd(df):
+        return df if engine == "pandas" else df.to_pandas()
+
+    # Shuffled string node IDs (use_vids=False, identity row_vids path)
+    nodes_str = pd.DataFrame({"n": ["sink", "hub", "leaf1", "leaf2"]})
+    edges_str = pd.DataFrame({
+        "s": ["leaf1", "leaf2", "hub"],
+        "d": ["hub", "hub", "sink"],
+    })
+    g_str = graphistry.edges(to_frame(edges_str), "s", "d").nodes(to_frame(nodes_str), "n")
+    out_str = g_str.compute_igraph("pagerank", directed=True, use_vids=False)
+    out_str_pd = to_pd(out_str._nodes)
+    expected_ig = graphistry.edges(edges_str, "s", "d").nodes(nodes_str, "n").to_igraph(directed=True, use_vids=False)
+    expected_pr = dict(zip(expected_ig.vs["name"], expected_ig.pagerank()))
+    actual_pr = dict(zip(out_str_pd["n"], out_str_pd["pagerank"]))
+    for node_id, score in expected_pr.items():
+        assert actual_pr[node_id] == pytest.approx(score)
+
+    # Shuffled explicit dense integer VIDs (use_vids=True, NumPy gather path)
+    nodes_vid = pd.DataFrame({"n": [2, 0, 3, 1]})
+    edges_vid = pd.DataFrame({"s": [1, 3, 0], "d": [0, 0, 2]})
+    g_vid = graphistry.edges(to_frame(edges_vid), "s", "d").nodes(to_frame(nodes_vid), "n")
+    out_vid = g_vid.compute_igraph("pagerank", directed=True, use_vids=True)
+    out_vid_pd = to_pd(out_vid._nodes)
+    expected_vid_ig = graphistry.edges(edges_vid, "s", "d").nodes(nodes_vid, "n").to_igraph(directed=True, use_vids=True)
+    expected_vid_scores = expected_vid_ig.pagerank()
+    for vid, score in zip(out_vid_pd["n"], out_vid_pd["pagerank"]):
+        assert score == pytest.approx(expected_vid_scores[int(vid)])
+
+    # VertexClustering path (community_label_propagation) with shuffled VIDs
+    cc_out = g_vid.compute_igraph("community_label_propagation", directed=False, use_vids=True)
+    cc_pd = to_pd(cc_out._nodes)
+    assert len(cc_pd["community_label_propagation"]) == 4
+    assert all(isinstance(int(x), int) for x in cc_pd["community_label_propagation"])

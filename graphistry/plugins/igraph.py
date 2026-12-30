@@ -470,6 +470,13 @@ def _igraph_graph_for_algorithm(
         attr_name for attr_name in requested_attrs
         if attr_name in nodes.columns or attr_name in edge_attrs.columns
     }
+    needs_vertex_names = (
+        "name" in requested_attrs
+        or any(
+            k in _VERTEX_SELECTOR_PARAMS and v is not None
+            for k, v in params.items()
+        )
+    )
     ig = None
     used_fallback = False
     if build_graph:
@@ -479,19 +486,14 @@ def _igraph_graph_for_algorithm(
         else:
             import igraph
             ig = igraph.Graph(n=len(nodes), edges=pairs, directed=directed)
-            node_ids = series_to_numpy(nodes[working._node])
-            names: List[Optional[object]] = [None] * len(nodes)
-            for row, vid in enumerate(row_vids):
-                names[int(vid)] = node_ids[row]
-            ig.vs["name"] = names
+            if needs_vertex_names:
+                node_ids = series_to_numpy(nodes[working._node])
+                ig.vs["name"] = _scatter_to_vid_order(node_ids, row_vids)
     if ig is not None and not used_fallback:
         for attr_name in matched_attrs:
             if attr_name in nodes.columns:
                 values = series_to_numpy(nodes[attr_name])
-                by_vid: List[Optional[object]] = [None] * len(nodes)
-                for row, vid in enumerate(row_vids):
-                    by_vid[int(vid)] = values[row]
-                ig.vs[attr_name] = by_vid
+                ig.vs[attr_name] = _scatter_to_vid_order(values, row_vids)
             if attr_name in edge_attrs.columns:
                 values = (
                     weight_values
@@ -502,7 +504,58 @@ def _igraph_graph_for_algorithm(
     return ig, working, row_vids, pairs, weight_values
 
 
-def _attach_igraph_node_values(g: Plottable, values: Sequence[object], out_col: str) -> Plottable:
+_VERTEX_SELECTOR_PARAMS = frozenset({
+    "v", "vs", "vids", "vertices",
+    "source", "sources", "target", "targets",
+    "from", "to", "root", "roots", "seed", "seeds", "start", "end",
+})
+
+
+def _is_identity_vids(
+    row_vids: Union[Sequence[int], "NDArray[np.integer]"], length: int
+) -> bool:
+    import numpy as np
+    arr = np.asarray(row_vids, dtype=np.intp)
+    return len(arr) == length and bool(np.array_equal(arr, np.arange(length, dtype=np.intp)))
+
+
+def _scatter_to_vid_order(
+    values: "NDArray[object]", row_vids: Union[Sequence[int], "NDArray[np.integer]"]
+) -> List[object]:
+    import numpy as np
+    n = len(values)
+    if n == 0:
+        return []
+    if _is_identity_vids(row_vids, n):
+        return values.tolist() if isinstance(values, np.ndarray) else list(values)
+    row_vids_arr = np.asarray(row_vids, dtype=np.intp)
+    order = np.empty(n, dtype=np.intp)
+    order[row_vids_arr] = np.arange(n, dtype=np.intp)
+    return np.asarray(values)[order].tolist()
+
+
+def _gather_igraph_node_values(
+    result_values: Sequence[object], row_vids: Union[Sequence[int], "NDArray[np.integer]"]
+) -> Union[Sequence[object], "NDArray[object]"]:
+    import numpy as np
+    row_vids_arr = np.asarray(row_vids, dtype=np.intp)
+    n = len(row_vids_arr)
+    if n == 0:
+        return []
+    if len(result_values) == n and bool(np.array_equal(row_vids_arr, np.arange(n, dtype=np.intp))):
+        return result_values
+    try:
+        arr = np.asarray(result_values)
+    except ValueError:
+        return [result_values[int(vid)] for vid in row_vids_arr]
+    if arr.ndim == 1 and len(arr) == len(result_values):
+        return arr[row_vids_arr]
+    return [result_values[int(vid)] for vid in row_vids_arr]
+
+
+def _attach_igraph_node_values(
+    g: Plottable, values: Union[Sequence[object], "NDArray[object]"], out_col: str
+) -> Plottable:
     nodes = ensure_eager_df(g._nodes)
     return g.nodes(assign_columns(nodes, {out_col: values}), g._node)
 
@@ -709,7 +762,7 @@ def compute_igraph(
         raise RuntimeError(f'Unexpected output type "{type(out)}"{xtra}; should be VertexClustering, VertexDendrogram, Graph, or list_<|V|>')
 
     # Map explicit dense VIDs or default row-order VIDs back to node rows.
-    result_in_row_order = [result_values[int(vid)] for vid in row_vids]
+    result_in_row_order = _gather_igraph_node_values(result_values, row_vids)
     enriched = _attach_igraph_node_values(working, result_in_row_order, out_col)
     return restore_engine(enriched, original_nodes, original_edges)
 
