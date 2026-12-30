@@ -150,12 +150,24 @@ def from_igraph(self: Plottable,
 
     """
 
-    from graphistry.compute.lazy_frames import with_eager_frames
+    from graphistry.compute.lazy_frames import ensure_eager, is_lazy
 
     original_nodes = self._nodes
     original_edges = self._edges
-    # the merges below index and iterate the frames, which a Polars LazyFrame does not support
-    eager = with_eager_frames(self.bind())
+    # the merges below index and iterate the frames, which a Polars LazyFrame does not support.
+    # Collect rows only when they are read; frames that are replaced or kept get a zero-row
+    # probe, which still gives column dtypes.
+    need_nodes = load_edges or (load_nodes and merge_if_existing)
+    need_edges = load_edges and merge_if_existing
+
+    def _eager_or_probe(frame: Any, full: bool) -> Any:
+        if not is_lazy(frame):
+            return frame
+        return ensure_eager(frame if full else frame.head(0))
+
+    eager = self.bind()
+    eager._nodes = _eager_or_probe(original_nodes, need_nodes)
+    eager._edges = _eager_or_probe(original_edges, need_edges)
     g = eager
 
     #Compute nodes: need indexing for edges
@@ -368,6 +380,12 @@ def from_igraph(self: Plottable,
                     )
 
         g = g.edges(edges_df, src_col, dst_col)
+
+    # frames that were not loaded keep their original (possibly lazy) data, not the probe
+    if not load_nodes:
+        g._nodes = original_nodes
+    if not load_edges:
+        g._edges = original_edges
 
     original_frame = original_nodes if original_nodes is not None else original_edges
     if original_frame is not None:
