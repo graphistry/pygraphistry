@@ -32,7 +32,12 @@ _MARKER_TOKEN_RE = re.compile(
     r"""\s*(?:(\()|(\))|("[^"]*"|'[^']*')|(not\s+in\b|===|==|!=|<=|>=|~=|<|>|\bin\b|\band\b|\bor\b)|([A-Za-z0-9_.-]+))"""
 )
 _EXTRA_LITERAL_RE = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
+_MAX_MARKER_DEPTH = 64
 _T = TypeVar("_T")
+
+
+class _MarkerDepthError(Exception):
+    pass
 
 
 class ErrorEntry(TypedDict):
@@ -192,11 +197,11 @@ def _unquote_marker_value(token: str) -> Optional[str]:
     return None
 
 
-def _parse_marker_or(tokens: Sequence[str], pos: int) -> Tuple[Optional[FrozenSet[str]], int]:
-    branch, pos = _parse_marker_and(tokens, pos)
+def _parse_marker_or(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[Optional[FrozenSet[str]], int]:
+    branch, pos = _parse_marker_and(tokens, pos, depth)
     branches: List[Optional[FrozenSet[str]]] = [branch]
     while pos < len(tokens) and tokens[pos] == "or":
-        next_branch, pos = _parse_marker_and(tokens, pos + 1)
+        next_branch, pos = _parse_marker_and(tokens, pos + 1, depth)
         branches.append(next_branch)
     if any(item is None for item in branches):
         return None, pos
@@ -207,11 +212,11 @@ def _parse_marker_or(tokens: Sequence[str], pos: int) -> Tuple[Optional[FrozenSe
     return frozenset(combined), pos
 
 
-def _parse_marker_and(tokens: Sequence[str], pos: int) -> Tuple[Optional[FrozenSet[str]], int]:
-    term, pos = _parse_marker_atom(tokens, pos)
+def _parse_marker_and(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[Optional[FrozenSet[str]], int]:
+    term, pos = _parse_marker_atom(tokens, pos, depth)
     terms: List[Optional[FrozenSet[str]]] = [term]
     while pos < len(tokens) and tokens[pos] == "and":
-        next_term, pos = _parse_marker_atom(tokens, pos + 1)
+        next_term, pos = _parse_marker_atom(tokens, pos + 1, depth)
         terms.append(next_term)
     scoped = [item for item in terms if item is not None]
     if not scoped:
@@ -224,9 +229,11 @@ def _parse_marker_and(tokens: Sequence[str], pos: int) -> Tuple[Optional[FrozenS
     return frozenset(intersection), pos
 
 
-def _parse_marker_atom(tokens: Sequence[str], pos: int) -> Tuple[Optional[FrozenSet[str]], int]:
+def _parse_marker_atom(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[Optional[FrozenSet[str]], int]:
     if pos < len(tokens) and tokens[pos] == "(":
-        inner, pos = _parse_marker_or(tokens, pos + 1)
+        if depth >= _MAX_MARKER_DEPTH:
+            raise _MarkerDepthError
+        inner, pos = _parse_marker_or(tokens, pos + 1, depth + 1)
         if pos < len(tokens) and tokens[pos] == ")":
             pos += 1
         return inner, pos
@@ -248,8 +255,8 @@ def _marker_positive_extras(expr: str) -> FrozenSet[str]:
     if not tokens:
         return frozenset()
     try:
-        scoped, end = _parse_marker_or(tokens, 0)
-    except RecursionError:
+        scoped, end = _parse_marker_or(tokens, 0, 0)
+    except (_MarkerDepthError, RecursionError):
         return frozenset()
     if end != len(tokens) or scoped is None:
         return frozenset()
