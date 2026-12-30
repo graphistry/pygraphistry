@@ -26,7 +26,50 @@ Follow the [GPU evidence gate](../review/SKILL.md#gpu-evidence-at-intake) before
 3. **Reproduce claims before reporting.** Do not report unverified worker/subagent claims
    as passing gates.
 
+## Recover the previous decision before drafting
+
+1. Start at the active private plan's resume section. Follow its report index
+   to the latest version for this PR and the exact version the owner answered,
+   including decisions made in chat. Search the handoff, decision log, holds
+   and review records by PR number and full head SHA. Check both
+   `reviews/<number>/` and `reviews/pr-<number>/` for earlier findings, test
+   evidence and review budgets. Missing records leave authority and remaining
+   budget unknown.
+2. Save a new private report with a UTC timestamp, predecessor, full head and
+   base SHAs and evidence links. Compare versions even on an unchanged head.
+   Check comment and review IDs **and edits**, linked issues, CI, mergeability,
+   release holds, test coverage and performance results. Carry unresolved
+   concerns across rebases until evidence on the relevant revision clears them.
+3. Apply later instructions in order. Reconcile each grant with verified
+   receipts for replies, retargets, branch edits, overrides, merges and issue
+   closures separately. Record any narrower scope, conditions and consumed
+   permissions. Stop the affected action if records conflict.
+
+For new decisions, lead with a prioritized table of **Type this**, **Recommend**
+and **Why**. Give each independent action a distinct reply. Follow with the
+complete per-PR sections in chat, including what changed, remaining authority
+and exact proposed public text. Record the answer against the version it
+addressed before acting. Keep prior versions intact and advance the private
+index only after checking the report against its evidence.
+
 ## Which decisions belong in the report
+
+The assigned maintainer owns technical review, verification, arranging any
+required GitHub approvals and following through to a decision. Never ask
+contributors to find, request or chase a reviewer. If someone disputes a
+finding, investigate it and arrange escalation yourself. In a reply name
+the next maintainer action. Skip a standalone status message when a decision
+or a tested maintainer patch can close the loop.
+
+Separate **permission to act** from **GitHub review needed now**. For the
+latter, verify current protection, affected paths, author, eligible reviewers,
+pending requests, existing approvals and exact head. Identify who must act,
+the narrow review target and any prior engineering gate. A requested reviewer
+alone does not prove exclusive responsibility. Do not send the owner unfinished
+checks, automatic follow-ups, optional thanks or a separate redundant reply
+as decisions. Where edits and integration form one bounded outcome, offer
+one explicitly scoped conditional choice and explain the independent limits.
+Revalidate older drafts against current instructions before reusing them.
 
 Apply this filter at every queue size, including a single PR. Check current owner
 instructions, standing grants, holds, and the latest head before drafting.
@@ -70,6 +113,19 @@ merge commit and issue state.
 
 For any public response, follow the [maintainer reply attribution](../external-pr-disposition/SKILL.md#maintainer-reply-attribution) rules. Identify the human decision and the agent’s role separately, including for self-merges. Keep the attribution in the proposed text.
 
+## Before requesting another revision
+
+Explain which combination the submitted tests missed and why the new
+case matters. Ask for a bounded check of the related cases in the same
+reply. For a hot path, include the performance request in the proposed
+message itself. Cover a triggering input and two nearby controls. Check
+exact rows before timing, record versions and input sizes, repeat both
+revisions and compare peak memory when allocations change. If an output
+is wrong, report the mismatch and time a correct control instead. Explain
+which wider benchmarks, route checks and devices maintainers will cover.
+Revisit pending recommendations affected by the same gap. Respect prior
+messages, permissions and review limits.
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables or
@@ -95,6 +151,7 @@ For any public response, follow the [maintainer reply attribution](../external-p
 https://github.com/graphistry/pygraphistry/pull/<number>
 
 - **ACTION:** `<MERGE | PREAUTHORIZE MERGE | SELF-MERGE (preauthorized) | HOLD / PERF-GATED | FINISH WAVE <N> | CLOSE>` — <1-line decision>
+- **GitHub review** — <required reviewer, requested or approved, next maintainer step and timing>
 - **Owner decision now** — <exact grant, existing authority or specific obstacle to preauthorization>
 - **Merge when** — <owners, observable pass criteria and stop conditions>
 - **Owner / Head / Base / State:** `<lane/@login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
