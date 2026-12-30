@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import ModuleType
 from typing import Dict, Optional, Sequence, Set, Tuple
 import unittest
 import warnings
@@ -22,7 +23,7 @@ GRAPHISTRY_REF = "2f1ec38303c5b42434ee87acc734236644d2fdce"
 GFQL_REF = "c60d1d65e4b91f92705eefa3d01176ba774f7ac5"
 
 
-def _load_validator_module():
+def _load_validator_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("check_paired_distributions", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -232,7 +233,8 @@ class PairedDistributionValidatorTests(unittest.TestCase):
         after = {**_snapshot(self.graphistry_dir), **_snapshot(self.gfql_dir)}
         self.assertEqual(before, expected)
         self.assertEqual(after, expected)
-        return record
+        self.assertIsInstance(record, dict)
+        return dict(record)
 
     def test_positive_pair_and_no_test_or_provenance_claim(self) -> None:
         record = self._validate(self._base_fixtures())
