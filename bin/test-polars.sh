@@ -134,6 +134,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_grouped_count_named_edge.py
     graphistry/tests/compute/gfql/test_grouped_count_named_edge_adversarial.py
     graphistry/tests/compute/gfql/test_grouped_count_null_ids.py
+    graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_late_join_polars.py
     graphistry/tests/compute/gfql/test_two_hop_count_null_ids.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND

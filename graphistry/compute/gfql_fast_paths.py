@@ -2015,6 +2015,237 @@ def _low_cardinality_pure_count_plan(
         polars_conform_agg_dtype(pl.col(out_alias), "count", None, out_alias))
 
 
+def _has_unique_non_null_ids(frame: "pl.DataFrame", col: str) -> bool:
+    """True when ``frame[col]`` has no duplicate non-null values and no float NaN."""
+    series = frame.get_column(col)
+    if series.dtype.is_nested():
+        return False
+    if series.dtype.is_float() and series.is_nan().any():
+        return False
+    if series.null_count() == 0:
+        return series.n_unique() == frame.height
+    non_null = series.drop_nulls()
+    return non_null.n_unique() == non_null.len()
+
+
+def _alias_id_group_keys(
+    alias: str,
+    edge_col: str,
+    node_col: str,
+    group_keys: Sequence[str],
+    needed_by_alias: Mapping[str, Sequence[Tuple[str, str]]],
+    edge_keys: Mapping[str, str],
+) -> Tuple[Set[str], Set[str]]:
+    """Return ``(id_keys, all_alias_keys)`` among ``group_keys`` supplied by ``alias``."""
+    group_set = set(group_keys)
+    id_keys: Set[str] = set()
+    all_keys: Set[str] = set()
+    for out_col, prop in needed_by_alias.get(alias, ()):
+        if out_col in group_set:
+            all_keys.add(out_col)
+            if prop == node_col:
+                id_keys.add(out_col)
+    for out_col, col in edge_keys.items():
+        if out_col in group_set and col == edge_col:
+            all_keys.add(out_col)
+            id_keys.add(out_col)
+    return id_keys, all_keys
+
+
+def _aggregate_before_endpoint_join_plan(
+    *,
+    start_nodes: "pl.DataFrame",
+    end_nodes: "pl.DataFrame",
+    edges: "pl.DataFrame",
+    node_col: str,
+    src_col: str,
+    dst_col: str,
+    start_alias: str,
+    end_alias: str,
+    needed_by_alias: Mapping[str, Sequence[Tuple[str, str]]],
+    edge_keys: Mapping[str, str],
+    group_keys: Sequence[str],
+    agg_specs: Sequence[Tuple[str, str, Optional[str]]],
+    agg_exprs: Sequence["pl.Expr"],
+    order_keys: Sequence[Tuple[str, bool]],
+    limit_value: Optional[int],
+    unique_ids_by_alias: Optional[Dict[str, bool]] = None,
+) -> Optional["pl.LazyFrame"]:
+    """CPU-Polars plan that aggregates edges by endpoint ID before joining the node frame of that endpoint.
+
+    When all group keys belong to one endpoint whose node ID is unique and included among the
+    group keys, each distinct endpoint ID maps 1-to-1 to an output group. Grouping edges on
+    that endpoint ID first avoids replicating wide payload columns (such as ``p.name``) across
+    every edge row, and when ``LIMIT`` orders only on ID and aggregate outputs, pushes
+    ``sort`` and ``head(limit)`` ahead of the payload join. Declines on GPU and on tiny
+    low-cardinality single-key pure ``count(*)`` shapes reserved for
+    :func:`_low_cardinality_pure_count_plan`.
+    """
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    if active_target() == ExecutionTarget.GPU:
+        return None
+    group_set = set(group_keys)
+    agg_output_names = {out_alias for out_alias, _, _ in agg_specs}
+    if len(group_set) != len(group_keys) or (group_set & agg_output_names):
+        return None
+
+    uniq_cache = unique_ids_by_alias if unique_ids_by_alias is not None else {}
+
+    def _is_unique(alias: str, frame: "pl.DataFrame") -> bool:
+        cached = uniq_cache.get(alias)
+        if cached is None:
+            cached = _has_unique_non_null_ids(frame, node_col)
+            uniq_cache[alias] = cached
+        return cached
+
+    candidates = (
+        (end_alias, end_nodes, dst_col, start_alias, start_nodes, src_col),
+        (start_alias, start_nodes, src_col, end_alias, end_nodes, dst_col),
+    )
+    for agg_alias, agg_nodes, agg_edge_col, other_alias, other_nodes, other_edge_col in candidates:
+        id_keys, agg_group_keys = _alias_id_group_keys(
+            agg_alias, agg_edge_col, node_col, group_keys, needed_by_alias, edge_keys
+        )
+        if not id_keys or agg_group_keys != group_set:
+            continue
+        if (
+            node_col not in agg_nodes.columns
+            or node_col not in other_nodes.columns
+            or edges.schema[agg_edge_col] != agg_nodes.schema[node_col]
+            or edges.schema[other_edge_col] != other_nodes.schema[node_col]
+        ):
+            continue
+        agg_prop_outs = {
+            out_col for out_col, _ in needed_by_alias.get(agg_alias, ())
+        } | {k for k, col in edge_keys.items() if col == agg_edge_col}
+        if any(expr_col is not None and expr_col in agg_prop_outs for _, _, expr_col in agg_specs):
+            continue
+        if (
+            not edge_keys
+            and not needed_by_alias.get(other_alias, ())
+            and _low_cardinality_pure_count_key(group_keys, agg_specs) is not None
+            and agg_nodes.height <= _LOWCARD_COUNT_MAX_GROUPS
+            and edges.height <= _LOWCARD_COUNT_MAX_INPUT_ROWS
+        ):
+            return None
+        if not _is_unique(agg_alias, agg_nodes):
+            continue
+
+        non_id_props = [
+            (out_col, prop)
+            for out_col, prop in needed_by_alias.get(agg_alias, ())
+            if prop != node_col and out_col in group_set
+        ]
+        if len({out_col for out_col, _ in non_id_props}) != len(non_id_props):
+            continue
+
+        used_names: Set[str] = (
+            {node_col, src_col, dst_col}
+            | group_set
+            | agg_output_names
+            | {out_col for props in needed_by_alias.values() for out_col, _ in props}
+            | set(edge_keys)
+        )
+        group_id_key = "__gfql_t3_agg_id__"
+        suffix_idx = 0
+        while group_id_key in used_names:
+            suffix_idx += 1
+            group_id_key = f"__gfql_t3_agg_id_{suffix_idx}__"
+
+        work_lf: pl.LazyFrame = edges.lazy().select([src_col, dst_col])
+        other_props = needed_by_alias.get(other_alias, ())
+        if other_props:
+            other_lookup_key = _GROUPED_AGG_LOOKUP_KEY_FMT.format(alias=other_alias)
+            other_lookup = other_nodes.lazy().select(
+                [pl.col(node_col).alias(other_lookup_key)]
+                + [pl.col(prop).alias(out_col) for out_col, prop in other_props]
+            )
+            work_lf = work_lf.join(
+                other_lookup, left_on=other_edge_col, right_on=other_lookup_key, how="inner"
+            )
+            other_needed_cols = list(dict.fromkeys(
+                expr_col for _, _, expr_col in agg_specs if expr_col is not None
+            ))
+        else:
+            work_lf = work_lf.join(
+                other_nodes.lazy().select(node_col),
+                left_on=other_edge_col,
+                right_on=node_col,
+                how="semi",
+            )
+            other_needed_cols = []
+
+        grouped_lf = (
+            work_lf
+            .select([pl.col(agg_edge_col).alias(group_id_key)] + [pl.col(c) for c in other_needed_cols])
+            .group_by(group_id_key, maintain_order=False)
+            .agg(list(agg_exprs))
+        )
+
+        final_select = [
+            pl.col(group_id_key).alias(key) if key in id_keys else pl.col(key)
+            for key in group_keys
+        ] + [pl.col(out_alias) for out_alias, _, _ in agg_specs]
+        sort_cols = [key for key, _ in order_keys]
+        sort_desc = [desc for _, desc in order_keys]
+        sort_nulls_last = [not desc for _, desc in order_keys]
+
+        if not non_id_props:
+            out_lf = (
+                grouped_lf
+                .join(
+                    agg_nodes.lazy().select(pl.col(node_col).alias(group_id_key)),
+                    on=group_id_key,
+                    how="semi",
+                )
+                .select(final_select)
+                .sort(sort_cols, descending=sort_desc, nulls_last=sort_nulls_last)
+            )
+            if limit_value is not None:
+                out_lf = out_lf.head(limit_value)
+            return out_lf
+
+        payload_lf = agg_nodes.lazy().select(
+            [pl.col(node_col).alias(group_id_key)]
+            + [pl.col(prop).alias(out_col) for out_col, prop in non_id_props]
+        )
+        pre_sort_cols = [group_id_key if key in id_keys else key for key, _ in order_keys]
+        if (
+            limit_value is not None
+            and all(key in id_keys or key in agg_output_names for key, _ in order_keys)
+            and len(set(pre_sort_cols)) == len(pre_sort_cols)
+        ):
+            top_lf = (
+                grouped_lf
+                .join(
+                    agg_nodes.lazy().select(pl.col(node_col).alias(group_id_key)),
+                    on=group_id_key,
+                    how="semi",
+                )
+                .sort(pre_sort_cols, descending=sort_desc, nulls_last=sort_nulls_last)
+                .head(limit_value)
+            )
+            return (
+                top_lf
+                .join(payload_lf, on=group_id_key, how="inner")
+                .select(final_select)
+                .sort(sort_cols, descending=sort_desc, nulls_last=sort_nulls_last)
+            )
+
+        out_lf = (
+            grouped_lf
+            .join(payload_lf, on=group_id_key, how="inner")
+            .select(final_select)
+            .sort(sort_cols, descending=sort_desc, nulls_last=sort_nulls_last)
+        )
+        if limit_value is not None:
+            out_lf = out_lf.head(limit_value)
+        return out_lf
+    return None
+
+
 def _single_hop_grouped_aggregate_fused_polars(
     start_nodes: DataFrameT,
     end_nodes: DataFrameT,
@@ -2092,6 +2323,7 @@ def _single_hop_grouped_aggregate_fused_polars(
     """
     import polars as pl
 
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_stringlike
 
     if not isinstance(start_nodes, pl.DataFrame) or not isinstance(end_nodes, pl.DataFrame):
@@ -2101,8 +2333,37 @@ def _single_hop_grouped_aggregate_fused_polars(
     if src_col == dst_col:
         return None
     ordered_keys = {key for key, _ in order_keys}
-    if not ordered_keys or not set(group_keys).issubset(ordered_keys):
+    if not ordered_keys:
         return None
+
+    unique_ids_by_alias: Dict[str, bool] = {}
+
+    def _is_unique_alias(alias: str, frame: "pl.DataFrame") -> bool:
+        cached = unique_ids_by_alias.get(alias)
+        if cached is None:
+            cached = _has_unique_non_null_ids(frame, node_col)
+            unique_ids_by_alias[alias] = cached
+        return cached
+
+    if not set(group_keys).issubset(ordered_keys):
+        if active_target() == ExecutionTarget.GPU:
+            return None
+        determined: Set[str] = set(ordered_keys)
+        for alias, node_frame, edge_col in (
+            (start_alias, start_nodes, src_col),
+            (end_alias, end_nodes, dst_col),
+        ):
+            id_keys, alias_keys = _alias_id_group_keys(
+                alias, edge_col, node_col, group_keys, needed_by_alias, edge_keys
+            )
+            if not (id_keys & ordered_keys):
+                continue
+            if node_col not in node_frame.columns or edges.schema[edge_col] != node_frame.schema[node_col]:
+                continue
+            if _is_unique_alias(alias, node_frame):
+                determined |= alias_keys
+        if not set(group_keys).issubset(determined):
+            return None
 
     lookup_keys = {
         start_alias: _GROUPED_AGG_LOOKUP_KEY_FMT.format(alias=start_alias),
@@ -2163,6 +2424,27 @@ def _single_hop_grouped_aggregate_fused_polars(
         else:
             return None
 
+    late_lf = _aggregate_before_endpoint_join_plan(
+        start_nodes=start_nodes,
+        end_nodes=end_nodes,
+        edges=edges,
+        node_col=node_col,
+        src_col=src_col,
+        dst_col=dst_col,
+        start_alias=start_alias,
+        end_alias=end_alias,
+        needed_by_alias=needed_by_alias,
+        edge_keys=edge_keys,
+        group_keys=group_keys,
+        agg_specs=agg_specs,
+        agg_exprs=agg_exprs,
+        order_keys=order_keys,
+        limit_value=limit_value,
+        unique_ids_by_alias=unique_ids_by_alias,
+    )
+    if late_lf is not None:
+        return _lazy_collect(late_lf)
+
     # An endpoint's domain semi-join is SUBSUMED by that endpoint's property inner-join
     # below whenever the alias carries properties: both joins hit the SAME filtered node
     # frame on the SAME key, an inner join keeps exactly the member rows a semi-join
@@ -2205,7 +2487,7 @@ def _single_hop_grouped_aggregate_fused_polars(
     # are both statically bounded low takes the value_counts formulation, which skips
     # polars' partitioned group-by coordination. Every other shape -- and every shape whose
     # bounds are not provably low -- keeps the group_by below, unchanged.
-    out_lf = _low_cardinality_pure_count_plan(
+    lowcard_lf = _low_cardinality_pure_count_plan(
         work_lf,
         node_col=node_col,
         group_keys=group_keys,
@@ -2214,8 +2496,11 @@ def _single_hop_grouped_aggregate_fused_polars(
         frames_by_alias={start_alias: start_nodes, end_alias: end_nodes},
         edge_rows=edges.height,
     )
-    if out_lf is None:
-        out_lf = work_lf.group_by(list(group_keys), maintain_order=True).agg(agg_exprs)
+    out_lf = (
+        lowcard_lf
+        if lowcard_lf is not None
+        else work_lf.group_by(list(group_keys), maintain_order=True).agg(agg_exprs)
+    )
     # openCypher orders NULL as the largest value (ASC -> nulls last, DESC -> nulls
     # first); polars defaults nulls-first, so pin nulls_last per key exactly as the twin
     # does. The gate above guarantees this sort is TOTAL over the output rows.
