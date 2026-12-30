@@ -512,9 +512,10 @@ def test_bound_edge_multifilter_and_non_range_index(engine: str, monkeypatch: py
     e1_collide = ASTEdge(direction="undirected", name="eid")
     assert _call_helper(bound, eng, e1=e1_collide) is None
 
-    reindexed_nodes = g._nodes.set_index(df_lib.Index([10, 20, 30]))
-    assert _call_helper(g.nodes(reindexed_nodes), eng) is None
-    _assert_route_off_parity(g.nodes(reindexed_nodes), engine, monkeypatch, expect_engaged=False)
+    for bad_idx in (df_lib.RangeIndex(10, 40, 10), df_lib.Index([10, 20, 30]), df_lib.Index([10, 25, 30])):
+        reindexed_nodes = g._nodes.set_index(bad_idx)
+        assert _call_helper(g.nodes(reindexed_nodes), eng) is None
+        _assert_route_off_parity(g.nodes(reindexed_nodes), engine, monkeypatch, expect_engaged=False)
 
 
 @pytest.mark.parametrize("engine", ENGINE_NAMES)

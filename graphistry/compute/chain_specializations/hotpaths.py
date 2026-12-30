@@ -277,7 +277,14 @@ def _filtered_undirected_hop_pandas_cudf(
     dst_dtype = edges_df[dst].dtype
     if engine_concrete == Engine.CUDF:
         import cudf
-        if not isinstance(nodes_df.index, cudf.RangeIndex) or not isinstance(edges_df.index, cudf.RangeIndex):
+        if not (
+            isinstance(nodes_df.index, cudf.RangeIndex)
+            and nodes_df.index.start == 0
+            and nodes_df.index.step == 1
+            and isinstance(edges_df.index, cudf.RangeIndex)
+            and edges_df.index.start == 0
+            and edges_df.index.step == 1
+        ):
             return None
         unsupported_cudf = (cudf.ListDtype, cudf.StructDtype, cudf.CategoricalDtype)
         if (
@@ -287,7 +294,14 @@ def _filtered_undirected_hop_pandas_cudf(
         ):
             return None
     else:
-        if not isinstance(nodes_df.index, pd.RangeIndex) or not isinstance(edges_df.index, pd.RangeIndex):
+        if not (
+            isinstance(nodes_df.index, pd.RangeIndex)
+            and nodes_df.index.start == 0
+            and nodes_df.index.step == 1
+            and isinstance(edges_df.index, pd.RangeIndex)
+            and edges_df.index.start == 0
+            and edges_df.index.step == 1
+        ):
             return None
         unsupported_pd = (pd.CategoricalDtype, pd.ArrowDtype)
         if (
