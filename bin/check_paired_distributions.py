@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tarfile
-from typing import Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Dict, List, Optional, Sequence, Set, Tuple, TypeVar
 from typing_extensions import TypedDict
 import zipfile
 
@@ -149,6 +149,7 @@ def _validate_gfql_pins(meta: ParsedMetadata, expected: str, label: str) -> List
     errors: List[ErrorEntry] = []
     base: List[Requirement] = []
     polars: List[Requirement] = []
+    forwarded: Dict[str, List[Requirement]] = {}
     for text in meta.requires_dist:
         try:
             req = Requirement(text)
@@ -157,9 +158,13 @@ def _validate_gfql_pins(meta: ParsedMetadata, expected: str, label: str) -> List
             continue
         if canonicalize_name(req.name) != "graphistry":
             continue
-        if req.extras == {"polars"}:
+        canonical_extras = {canonicalize_name(item) for item in req.extras}
+        if canonical_extras == {"polars"}:
             polars.append(req)
-        elif req.extras:
+        elif len(canonical_extras) == 1:
+            extra_name = next(iter(canonical_extras))
+            forwarded.setdefault(extra_name, []).append(req)
+        elif canonical_extras:
             errors.append(_err("unexpected_graphistry_extra", f"{label}: unsupported graphistry extras: {req}"))
         elif req.marker is not None:
             errors.append(_err("conditional_base_pin", f"{label}: conditional base pin: {req}"))
@@ -195,7 +200,67 @@ def _validate_gfql_pins(meta: ParsedMetadata, expected: str, label: str) -> List
     provides = {canonicalize_name(item) for item in meta.provides_extra}
     if "polars" not in provides:
         errors.append(_err("missing_polars_provides_extra", f"{label}: missing Provides-Extra: polars"))
+
+    for extra_name, reqs in sorted(forwarded.items()):
+        if len(reqs) != 1:
+            errors.append(
+                _err(
+                    "duplicate_forwarded_extra_pin",
+                    f"{label}: expected 1 graphistry[{extra_name}] pin, got {len(reqs)}",
+                )
+            )
+        expected_marker = f'extra == "{extra_name}"'
+        for req in reqs:
+            version, error = _exact_pin(req)
+            if error:
+                errors.append(_err(error["code"], f"{label}: {error['detail']}"))
+            elif version != expected:
+                errors.append(_err("wrong_forwarded_extra_pin_version", f"{label}: {req} != {expected}"))
+            if req.marker is None or str(req.marker) != expected_marker:
+                errors.append(
+                    _err(
+                        "forwarded_extra_marker_mismatch",
+                        f"{label}: {extra_name} pin must use {expected_marker}",
+                    )
+                )
+            elif not req.marker.evaluate({"extra": extra_name}) or req.marker.evaluate({"extra": "__other__"}):
+                errors.append(
+                    _err("forwarded_extra_marker_scope", f"{label}: marker must select only {extra_name}")
+                )
+        if extra_name not in provides:
+            errors.append(
+                _err("missing_forwarded_provides_extra", f"{label}: missing Provides-Extra: {extra_name}")
+            )
     return errors
+
+
+def _gfql_forwarded_extras(meta: ParsedMetadata) -> Set[str]:
+    extras: Set[str] = set()
+    for text in meta.requires_dist:
+        try:
+            req = Requirement(text)
+        except InvalidRequirement:
+            continue
+        if canonicalize_name(req.name) != "graphistry":
+            continue
+        canonical = {canonicalize_name(item) for item in req.extras}
+        if len(canonical) == 1:
+            extras.update(canonical)
+    return extras
+
+
+def _validate_forwarded_extras_against_graphistry(
+    graphistry_meta: ParsedMetadata, gfql_meta: ParsedMetadata, label: str
+) -> List[ErrorEntry]:
+    graphistry_provides = {canonicalize_name(item) for item in graphistry_meta.provides_extra}
+    missing = sorted(_gfql_forwarded_extras(gfql_meta) - graphistry_provides)
+    return [
+        _err(
+            "missing_graphistry_forwarded_extra",
+            f"{label}: gfql forwards extra {extra_name!r} absent from graphistry Provides-Extra",
+        )
+        for extra_name in missing
+    ]
 
 
 def _validate_graphistry_polars(meta: ParsedMetadata, label: str) -> List[ErrorEntry]:
@@ -517,6 +582,14 @@ def validate(manifest_path: Path, graphistry_dist: Path, gfql_dist: Path) -> Val
         sdist = by_project[project].get("sdist")
         if wheel is not None and sdist is not None and wheel.metadata is not None and sdist.metadata is not None:
             errors.extend(_compare_wheel_and_sdist(project, wheel.metadata, sdist.metadata))
+
+    for kind in ("wheel", "sdist"):
+        g_item = by_project["graphistry"].get(kind)
+        q_item = by_project["gfql"].get(kind)
+        if g_item is not None and q_item is not None and g_item.metadata is not None and q_item.metadata is not None:
+            errors.extend(
+                _validate_forwarded_extras_against_graphistry(g_item.metadata, q_item.metadata, q_item.filename)
+            )
 
     summaries: List[ArtifactSummary] = [
         {

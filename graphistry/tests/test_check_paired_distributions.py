@@ -61,6 +61,9 @@ def _metadata(
             "Provides-Extra: polars",
             'Requires-Dist: polars>=1.29; extra == "polars"',
         ]
+        if provides is not None:
+            lines = [line for line in lines if not line.startswith("Provides-Extra:")]
+            lines.extend(f"Provides-Extra: {extra}" for extra in provides)
     else:
         lines = [
             "Metadata-Version: 2.4",
@@ -471,6 +474,59 @@ class PairedDistributionValidatorTests(unittest.TestCase):
             "gfql", VERSION, license_entry=f"gfql-{VERSION}/src/gfql/LICENSE"
         )
         self.assertIn("missing_declared_license_file", _codes(self._validate(files)))
+
+    def test_forwarded_plugin_extras_validated_against_graphistry(self) -> None:
+        extras = ("polars", "graphblas", "igraph", "networkx", "networkit")
+        g_meta = _metadata(
+            "graphistry",
+            VERSION,
+            requires=['polars>=1.29; extra == "polars"'],
+            provides=extras,
+        )
+        q_meta = _metadata(
+            "gfql",
+            VERSION,
+            requires=[
+                f"graphistry=={VERSION}",
+                *(f'graphistry[{name}]=={VERSION}; extra == "{name}"' for name in extras),
+            ],
+            provides=(*extras, "test"),
+        )
+        files = {
+            f"graphistry-{VERSION}-py3-none-any.whl": _wheel_bytes("graphistry", VERSION, metadata_text=g_meta),
+            f"graphistry-{VERSION}.tar.gz": _sdist_bytes("graphistry", VERSION, metadata_text=g_meta),
+            f"gfql-{VERSION}-py3-none-any.whl": _wheel_bytes("gfql", VERSION, metadata_text=q_meta),
+            f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=q_meta),
+        }
+        record = self._validate(files)
+        self.assertTrue(record["valid"], record["errors"])
+
+        # Missing forwarded extra on graphistry fails cleanly.
+        g_missing = _metadata(
+            "graphistry",
+            VERSION,
+            requires=['polars>=1.29; extra == "polars"'],
+            provides=("polars", "igraph"),
+        )
+        files[f"graphistry-{VERSION}-py3-none-any.whl"] = _wheel_bytes("graphistry", VERSION, metadata_text=g_missing)
+        files[f"graphistry-{VERSION}.tar.gz"] = _sdist_bytes("graphistry", VERSION, metadata_text=g_missing)
+        self.assertIn("missing_graphistry_forwarded_extra", _codes(self._validate(files)))
+
+        # Multi-extra requirement on gfql is still rejected.
+        q_multi = _metadata(
+            "gfql",
+            VERSION,
+            requires=[
+                f"graphistry=={VERSION}",
+                f'graphistry[polars]=={VERSION}; extra == "polars"',
+                f'graphistry[igraph,networkx]=={VERSION}; extra == "igraph"',
+            ],
+            provides=("polars", "igraph", "test"),
+        )
+        files = self._base_fixtures()
+        files[f"gfql-{VERSION}-py3-none-any.whl"] = _wheel_bytes("gfql", VERSION, metadata_text=q_multi)
+        files[f"gfql-{VERSION}.tar.gz"] = _sdist_bytes("gfql", VERSION, metadata_text=q_multi)
+        self.assertIn("unexpected_graphistry_extra", _codes(self._validate(files)))
 
 
 if __name__ == "__main__":
