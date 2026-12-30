@@ -24,7 +24,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Kusto `kql()` unwrapping of dynamic/nested columns**: `_unwrap_nested()` previously called `df.fillna(value=None)`, which always raised `ValueError` in pandas and caused `kql(..., unwrap_nested=True)` to fail or default `kql()` calls to fall back to unflattened columns. Missing values are now normalized with `df.where(pd.notna(df), None)`.
+- **Kusto `kql()` unwrapping of dynamic/nested columns**: with pandas 2, `_unwrap_nested()` called `df.fillna(value=None)`, which raises `ValueError`, so `kql(..., unwrap_nested=True)` failed and default `kql()` calls fell back to unflattened columns. Missing values are now normalized with `df.where(pd.notna(df), None)`. With any pandas version, a query that returns no rows now keeps its dynamic columns instead of dropping them.
 
 - **GFQL two-star grouped count alias collisions** (#3147): projecting a grouped node property under an alias matching an edge attribute, edge endpoint, or internal temporary column (such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS type ORDER BY type ASC`) no longer reads edge values or raises column-collision errors on pandas, Polars eager, or Polars `LazyFrame`.
 

@@ -373,7 +373,7 @@ class TestKustoMocked:
         assert df.loc[df["user"] == "dave", "actions.type"].iloc[0] is None
 
     def test_unwrap_nested_empty_dataframe(self):
-        """_unwrap_nested handles an empty result without error."""
+        """_unwrap_nested keeps every column of an empty result."""
         from graphistry.plugins.kusto import KustoQueryResult, _unwrap_nested
 
         result = KustoQueryResult(
@@ -386,6 +386,7 @@ class TestKustoMocked:
 
         assert isinstance(df, pd.DataFrame)
         assert len(df) == 0
+        assert list(df.columns) == ["user", "metadata"]
 
     def test_kql_unwrap_nested_true_and_default(self, monkeypatch):
         """kql() unwraps dynamic columns with unwrap_nested=True and unwrap_nested=None."""

@@ -452,7 +452,7 @@ def _unwrap_nested(result: "KustoQueryResult") -> pd.DataFrame:
             df = df.join(flat, how='left')
             df[col] = df[col].mask(dict_rows, pd.NA)
 
-        if df[col].isna().all():
+        if len(df) > 0 and df[col].isna().all():
             df = df.drop(columns=[col])
 
     df = df.astype(object)
