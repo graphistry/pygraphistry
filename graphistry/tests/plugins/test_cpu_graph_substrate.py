@@ -464,7 +464,7 @@ def test_normalize_arrow_id_array_falls_back_when_view_cast_unsupported(
     real_cast = pc.cast
 
     def _reject_view_cast(arr, target_type, *args, **kwargs):
-        if str(arr.type) in ("string_view", "binary_view"):
+        if str(arr.type) in ("string_view", "binary_view") and arr.type != target_type:
             raise pa.ArrowNotImplementedError(
                 f"Unsupported cast from {arr.type} to {target_type} using function cast"
             )
@@ -473,11 +473,12 @@ def test_normalize_arrow_id_array_falls_back_when_view_cast_unsupported(
     def _forbid_pandas_fallback(_series):
         raise AssertionError("unexpected pandas fallback")
 
+    sv_nodes = pd.Series(pa.array(["n0", "n1", "n2"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+    sv_src = pd.Series(pa.array(["n2", "n0"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
+
     monkeypatch.setattr(substrate.pc, "cast", _reject_view_cast)
     monkeypatch.setattr(substrate, "series_to_numpy", _forbid_pandas_fallback)
 
-    sv_nodes = pd.Series(pa.array(["n0", "n1", "n2"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
-    sv_src = pd.Series(pa.array(["n2", "n0"], type=pa.string_view()), dtype=pd.ArrowDtype(pa.string_view()))
     assert substrate.dense_endpoint_ids(sv_nodes, sv_src, plugin_name="test").tolist() == [2, 0]
 
     dict_sv = pa.array(["n0", "n1", "n2"], type=pa.string_view()).dictionary_encode()
