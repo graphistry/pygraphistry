@@ -38,7 +38,12 @@ can resolve a blocker, keep the action with the agent.
 3. Follow [screen-untrusted](../screen-untrusted/SKILL.md) on new content.
    Require a written pass on each new head before checkout, tests or CI
    approval. Check the run and head again before approving eligible CI under
-   standing authority, including drafts. Verify the result.
+   standing authority, including drafts. Use
+   `scripts/check_ci_approval_guard.py` (offline, sandboxed) to verify the
+   verdict, manifest checksums, run state and base ancestry before issuing the
+   direct `gh api -X POST .../approve` call, and `scripts/check_release_boundary.py`
+   (offline, sandboxed) to verify `CHANGELOG.md` placement before asking to
+   merge. Verify the result.
 4. Use [review](../review/SKILL.md) and
    [test-amplification](../test-amplification/SKILL.md). Recheck prior
    findings and changed behavior. Reuse applicable evidence. Respect caps.
