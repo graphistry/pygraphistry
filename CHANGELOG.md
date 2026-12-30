@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.
+
 - **`layout_graphviz()` on nodes that already have `x`/`y`** (#3330): positions from an earlier layout are now replaced. Before, for example, `g.layout_igraph('fr').layout_graphviz('dot')` returned `x_x`, `y_x`, `x_y`, `y_y` and no `x`/`y`, so bound positions pointed at missing columns.
 
 - **GraphBLAS `square_clustering` and `bethe_hessian_matrix` count each node pair once**: repeated or two-way edges were summed into a weight of 2 or more, and self-loops gave `square_clustering` values such as `-1.0` or `4.0`. Both now match the same simple graph.
