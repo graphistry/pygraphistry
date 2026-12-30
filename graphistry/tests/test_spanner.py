@@ -319,3 +319,35 @@ class TestSpannerDataFrames:
         assert edges_df["type_"].tolist() == ["existing_edge"]
         assert edges_df["type__"].tolist() == ["wire"]
 
+    def test_unhashable_dedup_returns_copy_and_handles_tuple_set_mixed_dict_keys(self):
+        import warnings
+
+        node = {
+            "label": "Account",
+            "identifier": "n1",
+            "properties": {
+                "type": "checking",
+                "tags": ["a", "b"],
+                "pair": (1, ["x"]),
+                "groups": {"g1", "g2"},
+                "mixed": {1: "int_key", "a": "str_key"},
+            },
+        }
+        json_data = [{"nodes": [node, node], "edges": []}]
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            nodes_df = SpannerMixin.get_nodes_df(json_data)
+
+        setting_warnings = [
+            w for w in caught if w.category.__name__ == "SettingWithCopyWarning"
+        ]
+        assert setting_warnings == []
+        assert len(nodes_df) == 1
+        assert nodes_df["type"].tolist() == ["Account"]
+        assert nodes_df["type_"].tolist() == ["checking"]
+        assert nodes_df["tags"].tolist() == [["a", "b"]]
+        assert nodes_df["pair"].tolist() == [(1, ["x"])]
+        assert nodes_df["groups"].tolist() == [{"g1", "g2"}]
+        assert nodes_df["mixed"].tolist() == [{1: "int_key", "a": "str_key"}]
+

@@ -1,6 +1,6 @@
 # graphistry/plugins/spannergraph.py
 import json, time
-from typing import Any, Dict, Hashable, List, Optional, TYPE_CHECKING, Union
+from typing import Any, Dict, Hashable, List, Optional, Set, Tuple, TYPE_CHECKING, Union
 
 import pandas as pd
 from graphistry.bolt_util import _keep_clashing_properties
@@ -20,12 +20,22 @@ else:
 logger = setup_logger(__name__)
 
 
-def _freeze_unhashable(value: Union[Hashable, List[object], Dict[str, object]]) -> Hashable:
+def _freeze_unhashable(
+    value: Union[Hashable, List[object], Tuple[object, ...], Set[object], Dict[object, object]],
+) -> Hashable:
     if isinstance(value, list):
         return (list, tuple(_freeze_unhashable(v) for v in value))
+    if isinstance(value, tuple):
+        return (tuple, tuple(_freeze_unhashable(v) for v in value))
+    if isinstance(value, set):
+        frozen_items = [_freeze_unhashable(v) for v in value]
+        return (set, tuple(sorted(frozen_items, key=lambda x: (type(x).__qualname__, repr(x)))))
     if isinstance(value, dict):
-        return (dict, tuple(sorted((k, _freeze_unhashable(v)) for k, v in value.items())))
-    return value
+        frozen_pairs = [(_freeze_unhashable(k), _freeze_unhashable(v)) for k, v in value.items()]
+        return (dict, tuple(sorted(frozen_pairs, key=lambda kv: (type(kv[0]).__qualname__, repr(kv[0])))))
+    if isinstance(value, Hashable):
+        return value
+    return repr(value)
 
 
 def _drop_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
@@ -36,7 +46,7 @@ def _drop_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
         for col in key_df.columns:
             if key_df[col].dtype == object:
                 key_df[col] = key_df[col].map(_freeze_unhashable)
-        return df.loc[~key_df.duplicated()]
+        return df.loc[~key_df.duplicated()].copy()
 
 
 def _build_elements_df(
