@@ -166,7 +166,10 @@ def test_published_degree_filtered_graphblas_query_stays_native(monkeypatch):
     ],
 )
 def test_native_backend_calls_stay_native(monkeypatch, backend, query):
-    _require_dist(backend)
+    if backend == "igraph":
+        pytest.importorskip("igraph")
+    else:
+        _require_dist(backend)
     set_call_mode("strict")
     oracle = _pandas_graph("pre_materialized").gfql(query, engine="pandas")
     _forbid_pandas_roundtrip(monkeypatch)
@@ -175,39 +178,248 @@ def test_native_backend_calls_stay_native(monkeypatch, backend, query):
 
 
 @pytest.mark.parametrize(
+    ("edges_factory", "expected_dtype", "expected_values"),
+    [
+        (
+            lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.Int32), "d": pl.Series([2, 3], dtype=pl.Int64)}),
+            pl.Int64,
+            [1, 2, 3],
+        ),
+        (
+            lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.UInt32), "d": pl.Series([2, 3], dtype=pl.Int32)}),
+            pl.Int64,
+            [1, 2, 3],
+        ),
+        (
+            lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.Int64), "d": pl.Series([2.0, 3.0], dtype=pl.Float64)}),
+            pl.Float64,
+            [1.0, 2.0, 3.0],
+        ),
+        (
+            lambda: pl.DataFrame(
+                {"s": pl.Series(["a", "b"], dtype=pl.Categorical), "d": pl.Series(["b", "c"], dtype=pl.String)}
+            ),
+            pl.String,
+            ["a", "b", "c"],
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series(["a", "b"], dtype=pl.Enum(["a", "b"])),
+                    "d": pl.Series(["b", "c"], dtype=pl.Enum(["b", "c"])),
+                }
+            ),
+            pl.String,
+            ["a", "b", "c"],
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series([None, None], dtype=pl.Null),
+                    "d": pl.Series(["a", "b"], dtype=pl.Enum(["a", "b"])),
+                }
+            ),
+            pl.Enum(["a", "b"]),
+            [None, "a", "b"],
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series([1_000, 2_000], dtype=pl.Datetime("ms")),
+                    "d": pl.Series([1_000_001, 2_000_001], dtype=pl.Datetime("us")),
+                }
+            ),
+            pl.Datetime("us"),
+            pl.Series([1_000_000, 2_000_000, 1_000_001, 2_000_001], dtype=pl.Datetime("us")).to_list(),
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series([1_000, 2_000], dtype=pl.Datetime("ms", "UTC")),
+                    "d": pl.Series([1_000_000_001, 2_000_000_001], dtype=pl.Datetime("ns", "UTC")),
+                }
+            ),
+            pl.Datetime("ns", "UTC"),
+            pl.Series(
+                [1_000_000_000, 2_000_000_000, 1_000_000_001, 2_000_000_001],
+                dtype=pl.Datetime("ns", "UTC"),
+            ).to_list(),
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series([1_000, 2_000], dtype=pl.Duration("ms")),
+                    "d": pl.Series([1_000_001, 2_000_001], dtype=pl.Duration("us")),
+                }
+            ),
+            pl.Duration("us"),
+            pl.Series([1_000_000, 2_000_000, 1_000_001, 2_000_001], dtype=pl.Duration("us")).to_list(),
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series([__import__("decimal").Decimal("99999999.5")], dtype=pl.Decimal(10, 1)),
+                    "d": pl.Series([__import__("decimal").Decimal("0.00001")], dtype=pl.Decimal(10, 5)),
+                }
+            ),
+            pl.Decimal(14, 5),
+            [__import__("decimal").Decimal("99999999.50000"), __import__("decimal").Decimal("0.00001")],
+        ),
+    ],
+    ids=[
+        "int32_int64",
+        "uint32_int32",
+        "int64_float64",
+        "cat_str",
+        "distinct_enum",
+        "null_enum",
+        "datetime_ms_us_subms",
+        "datetime_ms_ns_utc",
+        "duration_ms_us_subms",
+        "decimal_widened",
+    ],
+)
+def test_materialize_nodes_polars_mixed_endpoint_supertypes(edges_factory, expected_dtype, expected_values):
+    edges = edges_factory()
+    out = graphistry.edges(edges, "s", "d").materialize_nodes(engine="polars")
+    assert isinstance(out._nodes, pl.DataFrame)
+    assert out._nodes["id"].dtype == expected_dtype
+    assert out._nodes["id"].to_list() == expected_values
+
+
+@pytest.mark.parametrize(
+    ("src_dt", "dst_dt", "expected_dt"),
+    [
+        (pl.Null, pl.Int64, pl.Int64),
+        (pl.Int32, pl.Int64, pl.Int64),
+        (pl.Datetime("ms"), pl.Datetime("us"), pl.Datetime("us")),
+    ],
+    ids=["empty_null_int64", "empty_int32_int64", "empty_datetime_ms_us"],
+)
+def test_materialize_nodes_polars_empty_mixed_endpoint_dtype(src_dt, dst_dt, expected_dt):
+    edges = pl.DataFrame({"s": pl.Series([], dtype=src_dt), "d": pl.Series([], dtype=dst_dt)})
+    out = graphistry.edges(edges, "s", "d").materialize_nodes(engine="polars")
+    assert isinstance(out._nodes, pl.DataFrame)
+    assert out._nodes.height == 0
+    assert out._nodes["id"].dtype == expected_dt
+
+
+@pytest.mark.parametrize(
     "edges_factory",
     [
-        lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.Int32), "d": pl.Series([2, 3], dtype=pl.Int64)}),
-        lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.UInt32), "d": pl.Series([2, 3], dtype=pl.Int32)}),
-        lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.Int64), "d": pl.Series([2.0, 3.0], dtype=pl.Float64)}),
         lambda: pl.DataFrame(
-            {"s": pl.Series(["a", "b"], dtype=pl.Categorical), "d": pl.Series(["b", "c"], dtype=pl.String)}
+            {"s": pl.Series([1_000], dtype=pl.Datetime("ms")), "d": pl.Series([1_000], dtype=pl.Int64)}
         ),
         lambda: pl.DataFrame(
+            {"s": pl.Series([__import__("datetime").date(2020, 1, 1)], dtype=pl.Date), "d": pl.Series([1], dtype=pl.Int64)}
+        ),
+        lambda: pl.DataFrame(
+            {"s": pl.Series([__import__("datetime").time(1, 0)], dtype=pl.Time), "d": pl.Series([1], dtype=pl.Int64)}
+        ),
+        lambda: pl.DataFrame(
+            {"s": pl.Series([1_000], dtype=pl.Duration("ms")), "d": pl.Series([1_000], dtype=pl.Int64)}
+        ),
+        lambda: pl.DataFrame({"s": pl.Series([True], dtype=pl.Boolean), "d": pl.Series([1], dtype=pl.Int64)}),
+        lambda: pl.DataFrame({"s": pl.Series([{"a": 1}]), "d": pl.Series([1], dtype=pl.Int64)}),
+        lambda: pl.DataFrame({"s": pl.Series(["a"], dtype=pl.String), "d": pl.Series([1], dtype=pl.Int64)}),
+        lambda: pl.DataFrame(
             {
-                "s": pl.Series(["a", "b"], dtype=pl.Enum(["a", "b"])),
-                "d": pl.Series(["b", "c"], dtype=pl.Enum(["b", "c"])),
+                "s": pl.Series([1_000], dtype=pl.Datetime("ms")),
+                "d": pl.Series([1_000], dtype=pl.Datetime("ms", "UTC")),
             }
         ),
         lambda: pl.DataFrame(
             {
-                "s": pl.Series([1_000, 2_000], dtype=pl.Datetime("ms")),
-                "d": pl.Series([2_000_000, 3_000_000], dtype=pl.Datetime("us")),
+                "s": pl.Series([__import__("datetime").date(2020, 1, 1)], dtype=pl.Date),
+                "d": pl.Series([1_000], dtype=pl.Datetime("us", "UTC")),
+            }
+        ),
+        lambda: pl.DataFrame(
+            {
+                "s": pl.Series([1_000], dtype=pl.Duration("ms")),
+                "d": pl.Series([__import__("datetime").date(2020, 1, 1)], dtype=pl.Date),
+            }
+        ),
+        lambda: pl.DataFrame(
+            {
+                "s": pl.Series([__import__("decimal").Decimal("1.5")], dtype=pl.Decimal(38, 1)),
+                "d": pl.Series([__import__("decimal").Decimal("0.00001")], dtype=pl.Decimal(38, 5)),
             }
         ),
     ],
-    ids=["int32_int64", "uint32_int32", "int64_float64", "cat_str", "distinct_enum", "datetime_ms_us"],
+    ids=[
+        "datetime_int64",
+        "date_int64",
+        "time_int64",
+        "duration_int64",
+        "bool_int64",
+        "struct_int64",
+        "str_int64",
+        "datetime_tz_mismatch",
+        "date_datetime_utc",
+        "duration_date",
+        "decimal_overflow_38",
+    ],
 )
-def test_edges_only_mixed_endpoint_dtypes_stay_native(monkeypatch, edges_factory):
+def test_materialize_nodes_polars_rejects_incompatible_endpoint_families(edges_factory):
+    edges = edges_factory()
+    with pytest.raises(pl.exceptions.SchemaError):
+        graphistry.edges(edges, "s", "d").materialize_nodes(engine="polars")
+
+
+@pytest.mark.parametrize(
+    ("edges_factory", "expected_nodes"),
+    [
+        (
+            lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.Int32), "d": pl.Series([2, 3], dtype=pl.Int64)}),
+            3,
+        ),
+        (
+            lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.UInt32), "d": pl.Series([2, 3], dtype=pl.Int32)}),
+            3,
+        ),
+        (
+            lambda: pl.DataFrame({"s": pl.Series([1, 2], dtype=pl.Int64), "d": pl.Series([2.0, 3.0], dtype=pl.Float64)}),
+            3,
+        ),
+        (
+            lambda: pl.DataFrame(
+                {"s": pl.Series(["a", "b"], dtype=pl.Categorical), "d": pl.Series(["b", "c"], dtype=pl.String)}
+            ),
+            3,
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series(["a", "b"], dtype=pl.Enum(["a", "b"])),
+                    "d": pl.Series(["b", "c"], dtype=pl.Enum(["b", "c"])),
+                }
+            ),
+            3,
+        ),
+        (
+            lambda: pl.DataFrame(
+                {
+                    "s": pl.Series([1_000, 2_000], dtype=pl.Datetime("ms")),
+                    "d": pl.Series([1_000_001, 2_000_001], dtype=pl.Datetime("us")),
+                }
+            ),
+            4,
+        ),
+    ],
+    ids=["int32_int64", "uint32_int32", "int64_float64", "cat_str", "distinct_enum", "datetime_ms_us_subms"],
+)
+def test_edges_only_mixed_endpoint_dtypes_stay_native(monkeypatch, edges_factory, expected_nodes):
     pytest.importorskip("igraph")
     set_call_mode("strict")
     query = "GRAPH { CALL graphistry.igraph.pagerank.write({directed: false}) }"
     edges = edges_factory()
+    oracle = graphistry.edges(edges.to_pandas(), "s", "d").gfql(query, engine="pandas")
     _forbid_pandas_roundtrip(monkeypatch)
     out = graphistry.edges(edges, "s", "d").gfql(query, engine="polars")
     assert isinstance(out._nodes, pl.DataFrame)
-    assert out._nodes.height == 3
-    assert "pagerank" in out._nodes.columns
+    assert out._nodes.height == expected_nodes
+    _assert_pagerank_parity(out, oracle)
 
 
 def test_pandas_edges_only_mixed_int_dtypes_with_engine_polars():

@@ -39,6 +39,7 @@ from .filter_by_dict import (
 )
 
 if TYPE_CHECKING:
+    import polars as pl
     from graphistry.compute.gfql.index.types import IndexKind
     from graphistry.compute.gfql.index.registry import PartitionValue
     from graphistry.compute.gfql.index.explain import GfqlExplainReport
@@ -47,6 +48,45 @@ if TYPE_CHECKING:
 
 
 logger = setup_logger(__name__)
+
+
+def _polars_endpoint_supertype(src_dt: "pl.DataType", dst_dt: "pl.DataType") -> Optional["pl.DataType"]:
+    import polars as pl
+
+    if src_dt == dst_dt:
+        return src_dt
+    if src_dt == pl.Null:
+        return dst_dt
+    if dst_dt == pl.Null:
+        return src_dt
+    src_is_str = src_dt == pl.String or isinstance(src_dt, (pl.Categorical, pl.Enum))
+    dst_is_str = dst_dt == pl.String or isinstance(dst_dt, (pl.Categorical, pl.Enum))
+    if src_is_str and dst_is_str:
+        return pl.String()
+    unit_rank = {"ms": 0, "us": 1, "ns": 2}
+    if isinstance(src_dt, pl.Datetime) and isinstance(dst_dt, pl.Datetime):
+        if src_dt.time_zone != dst_dt.time_zone:
+            return None
+        finer = src_dt.time_unit if unit_rank[src_dt.time_unit] >= unit_rank[dst_dt.time_unit] else dst_dt.time_unit
+        return pl.Datetime(finer, src_dt.time_zone)
+    if isinstance(src_dt, pl.Duration) and isinstance(dst_dt, pl.Duration):
+        finer = src_dt.time_unit if unit_rank[src_dt.time_unit] >= unit_rank[dst_dt.time_unit] else dst_dt.time_unit
+        return pl.Duration(finer)
+    if isinstance(src_dt, pl.Decimal) and isinstance(dst_dt, pl.Decimal):
+        p1 = src_dt.precision if src_dt.precision is not None else 38
+        p2 = dst_dt.precision if dst_dt.precision is not None else 38
+        scale = max(src_dt.scale, dst_dt.scale)
+        precision = max(p1 - src_dt.scale, p2 - dst_dt.scale) + scale
+        return pl.Decimal(precision=precision, scale=scale) if precision <= 38 else None
+    if (src_dt.is_integer() or src_dt.is_float()) and (dst_dt.is_integer() or dst_dt.is_float()):
+        return pl.concat(
+            [
+                pl.DataFrame({"_": pl.Series([], dtype=src_dt)}),
+                pl.DataFrame({"_": pl.Series([], dtype=dst_dt)}),
+            ],
+            how="vertical_relaxed",
+        ).dtypes[0]
+    return None
 
 
 def _safe_len(df: Any) -> int:
@@ -269,7 +309,13 @@ class ComputeMixin(Plottable):
             edges = collect_columns(edges, [g._source, g._destination])
         if _safe_len(edges) == 0:
             if engine_concrete in POLARS_ENGINES:
+                import polars as pl
+
                 empty_nodes_df = edges.select(g._source).rename({g._source: node_id})
+                if isinstance(edges, pl.DataFrame):
+                    target_dt = _polars_endpoint_supertype(edges.schema[g._source], edges.schema[g._destination])
+                    if target_dt is not None and target_dt != edges.schema[g._source]:
+                        empty_nodes_df = empty_nodes_df.cast({node_id: target_dt})
             else:
                 empty_nodes_df = (
                     edges[[g._source]]
@@ -288,23 +334,17 @@ class ComputeMixin(Plottable):
 
             if isinstance(edges, pl.DataFrame):
                 src_series, dst_series = edges[g._source], edges[g._destination]
-                if src_series.dtype == dst_series.dtype:
-                    nodes_df = pl.concat([src_series, dst_series]).rename(node_id).unique(maintain_order=True).to_frame()
-                else:
-                    src_dt, dst_dt = src_series.dtype, dst_series.dtype
-                    src_is_str = src_dt in (pl.String, pl.Categorical) or isinstance(src_dt, pl.Enum)
-                    dst_is_str = dst_dt in (pl.String, pl.Categorical) or isinstance(dst_dt, pl.Enum)
-                    if src_is_str == dst_is_str or src_dt == pl.Null or dst_dt == pl.Null:
-                        if isinstance(src_dt, pl.Enum):
-                            src_series = src_series.cast(pl.String)
-                        if isinstance(dst_dt, pl.Enum):
-                            dst_series = dst_series.cast(pl.String)
-                        nodes_df = pl.concat(
-                            [src_series.rename(node_id).to_frame(), dst_series.rename(node_id).to_frame()],
-                            how="vertical_relaxed",
-                        ).unique(maintain_order=True)
-                    else:
-                        nodes_df = pl.concat([src_series, dst_series]).rename(node_id).unique(maintain_order=True).to_frame()
+                if src_series.dtype != dst_series.dtype:
+                    target_dt = _polars_endpoint_supertype(src_series.dtype, dst_series.dtype)
+                    if target_dt is None:
+                        raise pl.exceptions.SchemaError(
+                            f"Cannot materialize Polars nodes from incompatible endpoint dtypes: {src_series.dtype} and {dst_series.dtype}"
+                        )
+                    if src_series.dtype != target_dt:
+                        src_series = src_series.cast(target_dt, strict=True)
+                    if dst_series.dtype != target_dt:
+                        dst_series = dst_series.cast(target_dt, strict=True)
+                nodes_df = pl.concat([src_series, dst_series]).rename(node_id).unique(maintain_order=True).to_frame()
             else:
                 concat_df = concat_fn([edges[g._source], edges[g._destination]])
                 nodes_df = concat_df.rename(node_id).unique(maintain_order=True).to_frame()
