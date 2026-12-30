@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
+
 ### Added
 
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
@@ -15,6 +19,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - `spanner_gql()` now preserves node and edge properties named `label`, `identifier`, `source`, or `destination` as `<name>_property` instead of overwriting the graph structure columns, avoids duplicate columns when both `type` and `type_` properties exist, and deduplicates rows containing list or dict properties without raising `TypeError`.
+
+- **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.
 
 - **`layout_graphviz()` on nodes that already have `x`/`y`** (#3330): positions from an earlier layout are now replaced. Before, for example, `g.layout_igraph('fr').layout_graphviz('dot')` returned `x_x`, `y_x`, `x_y`, `y_y` and no `x`/`y`, so bound positions pointed at missing columns.
 
