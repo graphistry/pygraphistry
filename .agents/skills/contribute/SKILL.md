@@ -54,6 +54,12 @@ Maintainers start CI on a draft after their security screen. You do not need to 
 
 For GPU work, record a reusable setup tip in the PR or issue, including what worked, what failed and the relevant versions. Remove sensitive details. Share reusable findings in [#3165](https://github.com/graphistry/pygraphistry/issues/3165).
 
+## Database and connector evidence
+
+Before opening even a draft PR that changes a database or connector plugin (`graphistry/gremlin.py`, `graphistry/tigeristry.py`, `graphistry/bolt_util.py`, `graphistry/plugins/kusto.py`, `graphistry/plugins/spanner.py`, etc.), run the changed path end-to-end against a real database server or an official local Docker emulator. Mocked unit tests alone are not sufficient. Paste the server/image version, setup command, query, and before/after output in the PR description.
+
+For new local DB harnesses under `test/db/<db>/`, keep external contributions strictly to `Dockerfile` and `README.md` (covering how to run common and custom data/queries). Do not add bash scripts or `.github/workflows/**` automations—maintainers own CI and shell automation.
+
 ## Common first-review pitfalls (check before pushing)
 
 - **Base branch:** always target `develop` (targeting `master` fails lint/mypy on older errors already fixed on `develop`).
@@ -61,7 +67,11 @@ For GPU work, record a reusable setup tip in the PR or issue, including what wor
 - **New GFQL fast routes:** register the helper in `graphistry/tests/compute/gfql/routes/switch.py`, add a `ROUTES` entry with its admission predicate in `routes/test_route_harness.py`, and register the shape table your tests use through `routes/registry.py`, so the shared corpus and the routes-off replay both reach it.
 - **Python 3.9/3.10 & Polars <1.29 compatibility:** avoid Python 3.11+ `re` syntax (possessive quantifiers `a*+`, atomic groups `(?>...)`) without a `sys.version_info >= (3, 11)` guard, and keep Polars calls compatible with Polars 1.21+ (no unconditional `engine='streaming'` or `round(mode=...)`).
 - **Minimal-python & coverage baselines:** tests in core/layout suites must not require optional packages (`igraph`, `scipy`, `sklearn`) without `pytest.importorskip(...)` or a pure-Python fallback; cover every new branch so `changed-line-coverage` (>= 80%) passes, and keep `bin/ci/ci_cypher_surface_guard.py` and `bin/ci/ci_type_hygiene_guard.py` green.
-- **Polars `LazyFrame`, null/`NaN`, and cache safety:** treat `pl.LazyFrame` as a first-class input datatype (do not call `len()` or eagerly `.collect()` full scans where lazy plans work); test null IDs and float `NaN` predicates/group keys across engines; use `endpoint_isin(...)` instead of raw `.isin(...)` on node/edge IDs; and never `setattr` ad-hoc caches onto `Plottable` across calls (use `get_registry(g)`).
+- **Polars `LazyFrame`, null/`NaN`, and cache safety:** treat `pl.LazyFrame` as a first-class input datatype (do not call `len()` or eagerly `.collect()` full scans where lazy plans work); test null IDs and float `NaN` predicates/group keys across engines; use `endpoint_isin(...)` instead of raw `.isin(...)` on node/edge IDs; and follow the 4-tier GFQL caching contract:
+  - `ContextVar` is strictly for single-query / lowering scope (always token-reset), never cross-query graph stats.
+  - Per-query `cache_store` (or query-scoped `ContextVar`) deduplicates repeated scans within one `gfql()` call.
+  - `Plottable._gfql_index_registry` (`get_registry(g)`) is the canonical home for cross-query data-dependent graph/column stats (`ColStatsFact`, `NodeIdIndex`, `DegreeFact`, etc.); never `setattr` ad-hoc caches onto `Plottable`.
+  - Process-global memos (registered in `cache_registry.py`) must not cache cross-query data-value properties of mutable frames (pandas/cuDF) keyed only by `id(df)` + `(height, dtype)` because in-place edits silently break `g.drop_index()` and `graphistry.nodes(df)` recovery (`test_documented_recovery_from_in_place_mutation`). Add stateful positive/negative mutation and reset tests for any caching or index-fact change.
 
 For new public parameters, show a minimal call and a short example result.
 State which local and remote forms support it, what happens when omitted,
