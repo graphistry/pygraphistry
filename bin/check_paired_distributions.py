@@ -11,12 +11,12 @@ from pathlib import Path
 import re
 import sys
 import tarfile
-from typing import AbstractSet, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TypeVar
+from typing import AbstractSet, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TypeVar, Union
 from typing_extensions import TypedDict
 import zipfile
 
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import NormalizedName, canonicalize_name
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 SCHEMA = "pygraphistry-paired-distributions-verification-v1"
@@ -32,12 +32,38 @@ _MARKER_TOKEN_RE = re.compile(
     r"""\s*(?:(\()|(\))|("[^"]*"|'[^']*')|(not\s+in\b|===|==|!=|<=|>=|~=|<|>|\bin\b|\band\b|\bor\b)|([A-Za-z0-9_.-]+))"""
 )
 _EXTRA_LITERAL_RE = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
+_MARKER_OPS = frozenset({"==", "!=", "<=", ">=", "<", ">", "~=", "===", "in", "not in"})
 _MAX_MARKER_DEPTH = 64
 _T = TypeVar("_T")
 
 
-class _MarkerDepthError(Exception):
+class _MarkerParseError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class _MarkerOr:
+    branches: Tuple["_MarkerNode", ...]
+
+
+@dataclass(frozen=True)
+class _MarkerAnd:
+    terms: Tuple["_MarkerNode", ...]
+
+
+@dataclass(frozen=True)
+class _MarkerExtraAtom:
+    op: str
+    value: Optional[str]
+    extra_on_left: bool
+
+
+@dataclass(frozen=True)
+class _MarkerUnknown:
+    pass
+
+
+_MarkerNode = Union[_MarkerOr, _MarkerAnd, _MarkerExtraAtom, _MarkerUnknown]
 
 
 class ErrorEntry(TypedDict):
@@ -197,57 +223,105 @@ def _unquote_marker_value(token: str) -> Optional[str]:
     return None
 
 
-def _parse_marker_or(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[Optional[FrozenSet[str]], int]:
-    branch, pos = _parse_marker_and(tokens, pos, depth)
-    branches: List[Optional[FrozenSet[str]]] = [branch]
+def _parse_marker_or(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[_MarkerNode, int]:
+    first, pos = _parse_marker_and(tokens, pos, depth)
+    branches: List[_MarkerNode] = [first]
     while pos < len(tokens) and tokens[pos] == "or":
-        next_branch, pos = _parse_marker_and(tokens, pos + 1, depth)
-        branches.append(next_branch)
-    if any(item is None for item in branches):
-        return None, pos
-    combined: Set[str] = set()
-    for item in branches:
-        if item is not None:
-            combined.update(item)
-    return frozenset(combined), pos
+        nxt, pos = _parse_marker_and(tokens, pos + 1, depth)
+        branches.append(nxt)
+    return (branches[0] if len(branches) == 1 else _MarkerOr(tuple(branches))), pos
 
 
-def _parse_marker_and(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[Optional[FrozenSet[str]], int]:
-    term, pos = _parse_marker_atom(tokens, pos, depth)
-    terms: List[Optional[FrozenSet[str]]] = [term]
+def _parse_marker_and(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[_MarkerNode, int]:
+    first, pos = _parse_marker_atom(tokens, pos, depth)
+    terms: List[_MarkerNode] = [first]
     while pos < len(tokens) and tokens[pos] == "and":
-        next_term, pos = _parse_marker_atom(tokens, pos + 1, depth)
-        terms.append(next_term)
-    scoped = [item for item in terms if item is not None]
-    if not scoped:
-        return None, pos
-    if any(len(item) == 0 for item in scoped):
-        return frozenset(), pos
-    intersection: Set[str] = set(scoped[0])
-    for item in scoped[1:]:
-        intersection &= item
-    return frozenset(intersection), pos
+        nxt, pos = _parse_marker_atom(tokens, pos + 1, depth)
+        terms.append(nxt)
+    return (terms[0] if len(terms) == 1 else _MarkerAnd(tuple(terms))), pos
 
 
-def _parse_marker_atom(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[Optional[FrozenSet[str]], int]:
+def _parse_marker_atom(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[_MarkerNode, int]:
     if pos < len(tokens) and tokens[pos] == "(":
         if depth >= _MAX_MARKER_DEPTH:
-            raise _MarkerDepthError
+            raise _MarkerParseError
         inner, pos = _parse_marker_or(tokens, pos + 1, depth + 1)
-        if pos < len(tokens) and tokens[pos] == ")":
-            pos += 1
-        return inner, pos
+        if pos >= len(tokens) or tokens[pos] != ")":
+            raise _MarkerParseError
+        return inner, pos + 1
     if pos + 2 >= len(tokens):
-        return None, len(tokens)
+        raise _MarkerParseError
     lhs, op, rhs = tokens[pos], tokens[pos + 1], tokens[pos + 2]
+    if op not in _MARKER_OPS or lhs in ("(", ")", "and", "or") or rhs in ("(", ")", "and", "or"):
+        raise _MarkerParseError
     pos += 3
+    if lhs == "extra" and rhs == "extra":
+        return _MarkerExtraAtom(op=op, value=None, extra_on_left=True), pos
     if lhs == "extra" or rhs == "extra":
-        if op == "==":
-            val = _unquote_marker_value(rhs if lhs == "extra" else lhs)
-            if val is not None:
-                return frozenset({canonicalize_name(val)}), pos
-        return frozenset(), pos
-    return None, pos
+        raw_val = _unquote_marker_value(rhs if lhs == "extra" else lhs)
+        return _MarkerExtraAtom(op=op, value=raw_val, extra_on_left=(lhs == "extra")), pos
+    return _MarkerUnknown(), pos
+
+
+def _collect_extra_literals(node: _MarkerNode, out: Set[str]) -> None:
+    if isinstance(node, _MarkerOr):
+        for branch in node.branches:
+            _collect_extra_literals(branch, out)
+    elif isinstance(node, _MarkerAnd):
+        for term in node.terms:
+            _collect_extra_literals(term, out)
+    elif isinstance(node, _MarkerExtraAtom) and node.value is not None and node.op in ("==", "!="):
+        out.add(canonicalize_name(node.value))
+
+
+def _eval_extra_atom(atom: _MarkerExtraAtom, extra_val: str, *, is_sentinel: bool) -> Optional[bool]:
+    if atom.value is None:
+        return None if (is_sentinel or extra_val == "") else False
+    if atom.op == "==":
+        return extra_val == canonicalize_name(atom.value)
+    if atom.op == "!=":
+        return extra_val != canonicalize_name(atom.value)
+    if is_sentinel:
+        return None
+    left = extra_val if atom.extra_on_left else atom.value
+    right = atom.value if atom.extra_on_left else extra_val
+    if atom.op == "<":
+        return left < right
+    if atom.op == "<=":
+        return left <= right
+    if atom.op == ">":
+        return left > right
+    if atom.op == ">=":
+        return left >= right
+    if atom.op == "in":
+        return left in right
+    if atom.op == "not in":
+        return left not in right
+    return None if extra_val == "" else False
+
+
+def _eval_marker(node: _MarkerNode, extra_val: str, *, is_sentinel: bool) -> Optional[bool]:
+    if isinstance(node, _MarkerUnknown):
+        return None
+    if isinstance(node, _MarkerExtraAtom):
+        return _eval_extra_atom(node, extra_val, is_sentinel=is_sentinel)
+    if isinstance(node, _MarkerAnd):
+        has_unknown = False
+        for term in node.terms:
+            val = _eval_marker(term, extra_val, is_sentinel=is_sentinel)
+            if val is False:
+                return False
+            if val is None:
+                has_unknown = True
+        return None if has_unknown else True
+    has_unknown = False
+    for branch in node.branches:
+        val = _eval_marker(branch, extra_val, is_sentinel=is_sentinel)
+        if val is True:
+            return True
+        if val is None:
+            has_unknown = True
+    return None if has_unknown else False
 
 
 def _marker_positive_extras(expr: str) -> FrozenSet[str]:
@@ -255,12 +329,24 @@ def _marker_positive_extras(expr: str) -> FrozenSet[str]:
     if not tokens:
         return frozenset()
     try:
-        scoped, end = _parse_marker_or(tokens, 0, 0)
-    except (_MarkerDepthError, RecursionError):
+        ast, end = _parse_marker_or(tokens, 0, 0)
+        if end != len(tokens):
+            return frozenset()
+        mentioned: Set[str] = set()
+        _collect_extra_literals(ast, mentioned)
+        mentioned.discard("")
+        if not mentioned:
+            return frozenset()
+        sentinel = "other-sentinel"
+        while sentinel in mentioned:
+            sentinel += "-x"
+        if _eval_marker(ast, "", is_sentinel=False) is not False:
+            return frozenset()
+        if _eval_marker(ast, sentinel, is_sentinel=True) is not False:
+            return frozenset()
+        return frozenset(name for name in mentioned if _eval_marker(ast, name, is_sentinel=False) is not False)
+    except (_MarkerParseError, RecursionError):
         return frozenset()
-    if end != len(tokens) or scoped is None:
-        return frozenset()
-    return scoped
 
 
 def _raw_marker_has_canonical_extra(raw_text: str, extra_name: str) -> bool:
@@ -377,7 +463,7 @@ def _validate_gfql_pins(meta: ParsedMetadata, expected: str, label: str) -> List
         if canonicalize_name(raw_extra) != raw_extra:
             errors.append(_err("noncanonical_provides_extra", f"{label}: non-canonical Provides-Extra: {raw_extra!r}"))
 
-    provides: AbstractSet[NormalizedName] = {canonicalize_name(item) for item in meta.provides_extra}
+    provides: AbstractSet[str] = {canonicalize_name(item) for item in meta.provides_extra}
     errors.extend(
         _validate_extra_pin("polars", parsed.forwarded.get("polars", ()), expected, provides, label, required=True)
     )
@@ -413,7 +499,7 @@ def _validate_forwarded_extras_against_graphistry(
 ) -> List[ErrorEntry]:
     errors: List[ErrorEntry] = []
     parsed = _parse_gfql_requirements(gfql_meta, label)
-    graphistry_provides: AbstractSet[NormalizedName] = {
+    graphistry_provides: AbstractSet[str] = {
         canonicalize_name(item) for item in graphistry_meta.provides_extra
     }
     graphistry_populated = _graphistry_populated_extras(graphistry_meta)

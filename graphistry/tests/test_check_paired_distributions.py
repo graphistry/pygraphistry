@@ -703,6 +703,25 @@ class PairedDistributionValidatorTests(unittest.TestCase):
                 "unexpected_gfql_dependency",
             ),
             (
+                "unicode_escape_polars_marker",
+                [
+                    f"graphistry=={VERSION}",
+                    rf'graphistry[polars]=={VERSION}; extra == "p\u006flars"',
+                ],
+                ("polars", "test"),
+                "polars_marker_mismatch",
+            ),
+            (
+                "unicode_escape_test_dep",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    r'evil-pkg>=0; extra == "t\u0065st"',
+                ],
+                ("polars", "test"),
+                "unexpected_gfql_dependency",
+            ),
+            (
                 "invalid_gfql_requirement",
                 [
                     f"graphistry=={VERSION}",
@@ -727,7 +746,7 @@ class PairedDistributionValidatorTests(unittest.TestCase):
                 self.assertIn(expected_code, _codes(self._validate(case_files)))
 
     def test_graphistry_marker_ast_is_host_independent_and_rejects_bypasses(self) -> None:
-        host_env_extras = ("polars", "wincolor", "cfg", "grp", "alt")
+        host_env_extras = ("polars", "wincolor", "cfg", "grp", "alt", "narrow", "mem")
         g_meta = _metadata(
             "graphistry",
             VERSION,
@@ -737,6 +756,8 @@ class PairedDistributionValidatorTests(unittest.TestCase):
                 'tomli>=2; python_version < "3.11" and extra == "cfg"',
                 'pkg; "dev" in dependency_groups and extra == "grp"',
                 'pkg2; ("linux" not in sys_platform and "alt" == extra) or extra == "alt"',
+                'pkg3; extra == "narrow" and extra != "polars"',
+                'pkg4; extra == "mem" and extra in "mem polars"',
             ),
             provides=host_env_extras,
         )
@@ -758,6 +779,30 @@ class PairedDistributionValidatorTests(unittest.TestCase):
         record = self._validate(files)
         self.assertTrue(record["valid"], record["errors"])
 
+        depth_ok = "(" * 64 + 'extra == "ghost"' + ' or extra == "b")' * 64
+        depth_over = "(" * 65 + 'extra == "ghost"' + ' or extra == "b")' * 65
+        self.assertEqual(VALIDATOR._marker_positive_extras(depth_ok), frozenset({"ghost", "b"}))
+        self.assertEqual(VALIDATOR._marker_positive_extras(depth_over), frozenset())
+
+        for expr, expected_extras in (
+            ('extra == "other-sentinel"', frozenset({"other-sentinel"})),
+            ('extra == "ghost" and extra <= "ghost" and extra >= "ghost"', frozenset({"ghost"})),
+            ('extra == "ghost" and extra > "aaa"', frozenset({"ghost"})),
+            ('extra == "ghost" and extra < "aaa"', frozenset()),
+        ):
+            with self.subTest(expr=expr):
+                self.assertEqual(VALIDATOR._marker_positive_extras(expr), expected_extras)
+
+        for malformed in (
+            '(extra == "ghost"',
+            '((extra == "ghost"',
+            'extra == "ghost" and ()',
+            'extra == "ghost" and extra',
+            'extra == "ghost" extra == "b"',
+        ):
+            with self.subTest(malformed=malformed):
+                self.assertEqual(VALIDATOR._marker_positive_extras(malformed), frozenset())
+
         deep_nested = "(" * 350 + 'extra == "ghost"' + ' or extra == "b")' * 350
         self.assertEqual(VALIDATOR._marker_positive_extras(deep_nested), frozenset())
 
@@ -772,10 +817,23 @@ class PairedDistributionValidatorTests(unittest.TestCase):
         bypass_cases = (
             ("neq_sentinel", 'decoy; extra != "__none__"'),
             ("or_unconditional", 'decoy; extra == "ghost" or python_version >= "3.0"'),
+            ("or_neq_sentinel", 'decoy; extra == "ghost" or extra != "__none__"'),
+            ("or_tautology", 'decoy; extra == "ghost" or extra != "ghost"'),
+            ("or_lt_broad", 'decoy; extra == "ghost" or extra < "zzzz"'),
+            ("or_gt_broad", 'decoy; extra == "ghost" or extra > "zzzz"'),
+            ("or_not_in", 'decoy; extra == "ghost" or "___" not in extra'),
+            ("or_in_list", 'decoy; extra == "ghost" or extra in "ghost polars"'),
+            ("or_neq_with_and_env", 'decoy; (extra == "ghost" or extra != "polars") and python_version >= "3.0"'),
+            ("or_arbitrary_eq", 'decoy; extra == "ghost" or extra === "polars"'),
+            ("or_empty_extra", 'decoy; extra == "ghost" or extra == ""'),
+            ("and_contradictory_neq_bare", 'decoy; extra == "ghost" or (extra != "ghost" and extra != "")'),
             ("contradictory_and", 'decoy; extra == "ghost" and extra == "polars"'),
             ("self_contradictory_neq", 'decoy; extra == "ghost" and extra != "ghost"'),
             ("dead_or_branch", 'decoy; (extra == "ghost" and extra != "ghost") or extra == "polars"'),
             ("mixed_ordering_op", 'decoy; extra == "ghost" and extra < "ghost"'),
+            ("mixed_in_contradiction", 'decoy; extra == "ghost" and "g" not in extra'),
+            ("mixed_arbitrary_eq", 'decoy; extra == "ghost" and extra === "ghost"'),
+            ("self_extra_op", 'decoy; extra == "ghost" or extra == extra'),
         )
         q_ghost = _metadata(
             "gfql",
