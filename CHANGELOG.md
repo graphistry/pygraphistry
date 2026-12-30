@@ -11,12 +11,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Performance
 
 - GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
+- **GFQL Cypher `CALL` on Polars**: native-Polars CPU graph backends (`graphblas`, `igraph`, `scipy`, `networkit`, and `compute_pagerank`) preserve Polars frames during node materialization instead of round-tripping through pandas.
+- **CPU graph conversion for GraphBLAS**: `prepare_dense_graph_input` and `to_graphblas` batch Arrow endpoint lookups in a single pass with chunked-Arrow support, avoid redundant `2E` COO concatenation for undirected unweighted and lightest-parallel-edge builds, and keep `DenseGraphInput.pairs` and `node_ids` lazy with zero-copy `uint64` views across pandas and Polars inputs.
 
 ### Added
 
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
 ### Fixed
+
+- **GFQL Polars GPU nanosecond timestamp traversals** (#3160): equality and range filters on `Datetime("ns")` columns in `polars-gpu` traversals—such as `g.gfql([n(), e_forward({"time": "2026-01-01T12:30:01.123"}), n()], engine="polars-gpu")` or `g.gfql("MATCH (a)-[r {time: '2026-01-01T12:30:01.123'}]->(b) RETURN r.eid", engine="polars-gpu")`—no longer drop matching rows.
 
 - **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
 
@@ -34,6 +38,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
+- **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
 - **GFQL datetime bounds keep their nanoseconds** (#3249): a `pd.Timestamp` or ISO datetime with more than six fractional digits was cut to microseconds before comparison, so `g.gfql([n({"ts": eq(pd.Timestamp("2020-01-01T00:00:00.123456001"))})])` matched the row one nanosecond earlier and `gt(...)` included the bound itself, on pandas and Polars, with or without a node property index. The bound now keeps all nine digits on both sides of the epoch, and a value finer than a nanosecond, or one with sub-microsecond digits outside the nanosecond range, raises `GFQLTypeError` instead of being rounded.
 
 ### Changed

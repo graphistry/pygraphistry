@@ -53,6 +53,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/plugins/graphblas/test_graphblas_pagerank_native.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
+    graphistry/tests/plugins/graphblas/test_conversion_polars_fast_path.py
     graphistry/tests/plugins/test_igraph.py
     # The cross-engine signed-zero regression includes Polars and Polars-GPU cases.
     graphistry/tests/compute/gfql/index/test_float64_round_signed_zero.py
@@ -70,6 +71,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
     graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
+    graphistry/tests/compute/gfql/cypher/test_polars_call_materialized.py
     graphistry/tests/compute/gfql/cypher/test_reentry_cross_row_tail_2904.py
     graphistry/tests/compute/gfql/cypher/test_reentry_refusals_2904.py
     # #2805 CALL output names are engine-parametrized; Polars params only run in this lane
