@@ -78,10 +78,23 @@ instructions, standing grants, holds, and the latest head before drafting.
   the options, your recommendation, and exact reply or clearance text. Rank by
   current owner priorities, then impact and urgency, including time-sensitive
   customer deliverables and contributors waiting for a decision.
-- A standing grant counts as approval within its scope. Push the maintainer's
-  own commits to their own PR branches after verifying ownership, destination,
-  checks and a safe fast-forward. Preserve draft state. This grants no merge,
-  force-push, publication of private material, or changes to a contributor's fork.
+- **Own-repo branch, Draft PR, push, and force-push autonomy.** On our own
+  repositories (`graphistry/*`), creating branches, opening Draft PRs early
+  (`gh pr create --draft`), pushing CI/review fixups, rebasing onto `develop`,
+  and force-pushing (`git push --force-with-lease`) to owned feature/PR
+  branches are pre-authorized autonomous steps — never hold local patches
+  waiting for maintainer permission, never ask for permission to branch/push/
+  force-push/open a Draft PR on our own repos, and never submit `OPEN DRAFT`,
+  `PUSH`, or `REBASE` on an owned branch as an owner decision ask. Open Draft
+  PRs and rebase/push as soon as local smoke/lint passes so GitHub CI (CPU,
+  GPU, coverage, CodeQL, RTD) and private review run in parallel. Preserve
+  draft state until ready.
+- A standing grant counts as approval within its scope. On our own repos,
+  owned branches allow pushes and `--force-with-lease` rebases after verifying
+  ownership, destination, and local checks. This grants no merge into
+  protected branches (`develop`, `master`, `main`), release/tag/publish,
+  public self-review comment, publication of private material, external send,
+  or changes to an outside contributor's fork.
 - Exclude routine work, already authorized actions, unchanged holds and unfinished
   engineering checks from decision requests. Reopen a decision only when the
   owner can resolve a specific blocker or new evidence changes the choice.
