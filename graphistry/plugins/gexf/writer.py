@@ -312,10 +312,14 @@ def to_gexf(
         _write_attvalues(node_elem, gexf_ns, row, node_attr_defs)
 
     edges_elem = ET.SubElement(graph_elem, f"{{{gexf_ns}}}edges")
-    # Unbound edges take their index label as XML id; a repeated label would repeat the id.
-    index_ids = [str(label) for label in edges_df.index]
-    if len(set(index_ids)) != len(index_ids):
-        index_ids = [str(position) for position in range(len(index_ids))]
+    index_ids: Iterable[object] = edges_df.index
+    if edge_id_col is None and not isinstance(edges_df.index, pd.RangeIndex):
+        labels = [str(label) for label in edges_df.index]
+        # Compare labels as they will appear after XML cleanup.
+        if len({_XML_INVALID_CHARS.sub("", label) for label in labels}) != len(labels):
+            index_ids = range(len(labels))
+        else:
+            index_ids = labels
     for index_id, row in zip(index_ids, _iter_rows(edges_df)):
         edge_id = row.get(edge_id_col) if edge_id_col is not None else index_id
         edge_attrib = {"id": str(edge_id), "source": str(row[g._source]), "target": str(row[g._destination])}

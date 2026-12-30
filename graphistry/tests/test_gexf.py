@@ -739,3 +739,21 @@ def test_to_gexf_keeps_node_ids_whose_emitted_text_differs(node_ids, emitted_ids
     assert out._nodes[out._node].tolist() == emitted_ids
     assert out._edges[out._source].tolist() == [emitted_ids[0]]
     assert out._edges[out._destination].tolist() == [emitted_ids[1]]
+
+
+def test_gexf_fallback_ids_unique_after_xml_cleanup():
+    nodes = pd.DataFrame({"id": ["a", "b"]})
+    edges = pd.DataFrame({"s": ["a", "b"], "d": ["b", "a"]}, index=["x", "x\x01"])
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    assert _exported_edges(g) == [("0", "a", "b"), ("1", "b", "a")]
+
+
+def test_gexf_bound_edge_ids_skip_index_conversion():
+    class OpaqueLabel:
+        def __str__(self) -> str:
+            raise AssertionError("the bound edge id supplies the XML id")
+
+    nodes = pd.DataFrame({"id": ["a", "b"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"], "eid": ["e7"]}, index=[OpaqueLabel()])
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    assert _exported_edges(g) == [("e7", "a", "b")]
