@@ -1,6 +1,7 @@
 import requests
 import pandas as pd
 from typing import Dict, Tuple
+from urllib.parse import quote, urlencode
 
 from graphistry.util import setup_logger
 from graphistry.utils.requests import explain_connection_error, log_requests_error
@@ -98,7 +99,7 @@ class Tigeristry(object):
         base_url = self.__base_url('api')
         url = base_url + '/query/' + db + '/' + method_name
         if len(args.items()) > 0:
-            url = url + '?' + '&'.join( [str(k) + '=' + str(v) for k, v in args.items()] )
+            url = url + '?' + urlencode(args, quote_via=quote)
         self.__log(url)
 
         if dry_run:            
