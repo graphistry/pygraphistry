@@ -18,6 +18,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL `sum()` on `Int32` / `UInt32` no longer overflows on Polars** (#3345): widen `Int32` inputs to `Int64` and `UInt32` inputs to `UInt64` via `polars_sum_expr` before calling `.sum()` across the Polars row pipeline and fast paths, matching pandas/Int64 ranking instead of wrapping silently.
+
 - **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
 
 - **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.

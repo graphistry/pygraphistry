@@ -910,3 +910,29 @@ def test_numeric_only_aggregation_set_covers_both_spellings():
     assert set(GFQL_GROUPBY_AGG_METHODS) - GFQL_NUMERIC_ONLY_AGGREGATIONS == {
         "count", "count_distinct", "min", "max"
     }
+
+
+def test_polars_sum_expr_widens_32bit_integers_before_summing():
+    """Polars sums Int32/UInt32 within 32 bits and wraps on overflow; widen before summing."""
+    from graphistry.compute.gfql.agg_types import polars_sum_expr
+
+    df = pl.DataFrame({
+        "region": ["west", "west", "east"],
+        "i32": pl.Series([2_000_000_000, 1_000_000_000, 900], dtype=pl.Int32),
+        "u32": pl.Series([3_000_000_000, 2_000_000_000, 5], dtype=pl.UInt32),
+        "i64": pl.Series([10, 20, 30], dtype=pl.Int64),
+        "f32": pl.Series([1.5, 2.5, 3.0], dtype=pl.Float32),
+    })
+    out = df.group_by("region").agg(
+        polars_sum_expr(pl.col("i32"), pl.Int32).alias("i32_sum"),
+        polars_sum_expr(pl.col("u32"), pl.UInt32).alias("u32_sum"),
+        polars_sum_expr(pl.col("i64"), pl.Int64).alias("i64_sum"),
+        polars_sum_expr(pl.col("f32"), pl.Float32).alias("f32_sum"),
+    ).sort("i32_sum", descending=True)
+    assert out["region"].to_list() == ["west", "east"]
+    assert out.schema["i32_sum"] == pl.Int64
+    assert out["i32_sum"].to_list() == [3_000_000_000, 900]
+    assert out.schema["u32_sum"] == pl.UInt64
+    assert out["u32_sum"].to_list() == [5_000_000_000, 5]
+    assert out.schema["i64_sum"] == pl.Int64
+    assert out.schema["f32_sum"] == pl.Float32
