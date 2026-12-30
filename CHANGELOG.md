@@ -22,8 +22,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
-- **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
-
 ## [0.63.3] - 2026-12-30
 
 ### Added
