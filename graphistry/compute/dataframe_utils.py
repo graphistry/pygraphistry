@@ -9,6 +9,8 @@ except Exception:  # pragma: no cover
 
 from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
 
+_INT64_MAX = 2**63 - 1
+
 
 def dbg_df(df: Optional[Any]) -> str:
     """Safe debug repr for any DataFrame — avoids __repr__/__str__ which triggers numba/CUDA in RAPIDS 25.x.
@@ -65,6 +67,71 @@ def comparable_endpoints(edges: DataFrameT, src: str, dst: str) -> DataFrameT:
         return edges
     # A missing value would turn integers into floats, which can't hold ids past 2^53
     return pd.DataFrame({end.name: end.astype(object if end.hasnans else end.cat.categories.dtype) for end in ends})
+
+
+def exact_endpoint_dtypes(edges: DataFrameT, src: str, dst: str) -> DataFrameT:
+    """Edges whose signed and uint64 endpoint columns share one 64-bit integer type that holds every id.
+
+    pandas and Polars have no exact common type for such a pair: node ids built from it go
+    through float64, which rounds ids past 2^53, so distinct nodes merge and joins miss.
+    The pair becomes int64 when the unsigned ids fit it, else uint64 when no signed id is
+    negative; otherwise, and for other frames, the edges are returned unchanged.
+    """
+    from graphistry.Engine import is_polars_df
+
+    if src == dst:
+        return edges
+    if isinstance(edges, pd.DataFrame):
+        return _pandas_exact_endpoints(edges, src, dst)
+    if is_polars_df(edges):
+        return _polars_exact_endpoints(edges, src, dst)
+    return edges
+
+
+def _exact_target(signed: SeriesT, unsigned: SeriesT) -> Optional[str]:
+    """Empty or all-null columns bound nothing: pandas gives NaN or NA for their min/max, Polars None."""
+    unsigned_max, signed_min = unsigned.max(), signed.min()
+    if pd.isna(unsigned_max) or int(unsigned_max) <= _INT64_MAX:
+        return "int64"
+    if pd.isna(signed_min) or int(signed_min) >= 0:
+        return "uint64"
+    return None
+
+
+def _pandas_exact_endpoints(edges: pd.DataFrame, src: str, dst: str) -> pd.DataFrame:
+    dtypes = {col: edges[col].dtype for col in (src, dst) if col in edges.columns}
+    if len(dtypes) != 2 or any(isinstance(dtype, pd.ArrowDtype) for dtype in dtypes.values()):
+        return edges
+    signed = [col for col, dtype in dtypes.items() if pd.api.types.is_signed_integer_dtype(dtype)]
+    unsigned = [
+        col for col, dtype in dtypes.items()
+        if pd.api.types.is_unsigned_integer_dtype(dtype) and dtype.itemsize == 8
+    ]
+    if len(signed) != 1 or len(unsigned) != 1:
+        return edges
+    target = _exact_target(edges[signed[0]], edges[unsigned[0]])
+    if target is None:
+        return edges
+    if any(isinstance(dtype, pd.api.extensions.ExtensionDtype) for dtype in dtypes.values()):
+        target = {"int64": "Int64", "uint64": "UInt64"}[target]
+    return edges.astype({src: target, dst: target})
+
+
+def _polars_exact_endpoints(edges: DataFrameT, src: str, dst: str) -> DataFrameT:
+    import polars as pl
+
+    if not isinstance(edges, pl.DataFrame) or src not in edges.columns or dst not in edges.columns:
+        return edges
+    dtypes = {src: edges.schema[src], dst: edges.schema[dst]}
+    signed = [col for col, dtype in dtypes.items() if dtype.is_signed_integer()]
+    unsigned = [col for col, dtype in dtypes.items() if dtype == pl.UInt64]
+    if len(signed) != 1 or len(unsigned) != 1:
+        return edges
+    target = _exact_target(edges[signed[0]], edges[unsigned[0]])
+    if target is None:
+        return edges
+    cast_to = pl.Int64 if target == "int64" else pl.UInt64
+    return edges.with_columns(pl.col(src).cast(cast_to), pl.col(dst).cast(cast_to))
 
 
 def series_values(series: SeriesT) -> DomainT:
