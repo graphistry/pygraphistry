@@ -103,19 +103,21 @@ def _open_endpoint_column(
     return from_col if from_frame is node_table else to_col
 
 
-def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional[Plottable]:
+def _plain_single_hop_polars(
+    g: Plottable, ops: Sequence[ASTObject], *, record_unused_index: bool = True
+) -> Optional[Plottable]:
     """Serve a simple one-hop chain with one filtered edge pass and endpoint sets."""
     import polars as pl
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
-    from graphistry.compute.gfql.index import get_index_policy, get_registry
     from graphistry.compute.gfql.index.api import record_fast_path_decision
+    from graphistry.compute.gfql.index.coverage import index_may_serve_hop, record_unused_adjacency
+    from graphistry.Engine import Engine
     n0, e1, n2 = _admitted_single_hop(ops)
     if active_target() == ExecutionTarget.GPU:
         # Decline so the general lazy chain path collects on the requested GPU target.
         return None
-    policy = get_index_policy(g)
-    if policy == "force" or (policy != "off" and not get_registry(g).is_empty()):
+    if index_may_serve_hop(g, e1.direction, Engine.POLARS):
         return None
     gf = ensure_nodes_polars(g)
     ncol, scol, dcol = gf._node, gf._source, gf._destination
@@ -272,6 +274,8 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                 else "too many matched edges" if crowded else "both endpoint sets needed"),
         engine="polars",
     )
+    if record_unused_index:
+        record_unused_adjacency(g, e1.direction, Engine.POLARS)
 
     endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
     raw_nodes = gf._nodes.filter(is_in_ids(pl.col(ncol), endpoints))
