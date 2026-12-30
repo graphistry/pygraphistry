@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Kusto `kql()` unwrapping of dynamic/nested columns**: `_unwrap_nested()` previously called `df.fillna(value=None)`, which always raised `ValueError` in pandas and caused `kql(..., unwrap_nested=True)` to fail or default `kql()` calls to fall back to unflattened columns. Missing values are now normalized with `df.where(pd.notna(df), None)`.
+
 - **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
 
 - **GFQL Cypher on pandas keeps booleans distinct from integers** (#3247): `DISTINCT`, grouping and `count(DISTINCT)` no longer merge `true` with `1` in a mixed object column.

@@ -321,3 +321,113 @@ class TestKustoMocked:
             for r in caplog.records
         )
         assert capsys.readouterr().out == ""
+
+    def test_unwrap_nested_dict_and_nulls(self):
+        """_unwrap_nested flattens dict dynamic columns and normalizes missing values to None."""
+        from graphistry.plugins.kusto import KustoQueryResult, _unwrap_nested
+
+        result = KustoQueryResult(
+            data=[
+                ["alice", {"age": 30, "city": "Delhi"}],
+                ["bob", {"age": 25, "city": "Mumbai"}],
+                ["cara", {}],
+                ["dave", None],
+            ],
+            column_names=["user", "metadata"],
+            column_types=["string", "dynamic"],
+        )
+
+        df = _unwrap_nested(result)
+
+        assert list(df.columns) == ["user", "metadata.age", "metadata.city"]
+        assert len(df) == 4
+        assert df.loc[df["user"] == "alice", "metadata.age"].iloc[0] == 30
+        assert df.loc[df["user"] == "alice", "metadata.city"].iloc[0] == "Delhi"
+        assert df.loc[df["user"] == "bob", "metadata.age"].iloc[0] == 25
+        assert df.loc[df["user"] == "cara", "metadata.age"].iloc[0] is None
+        assert df.loc[df["user"] == "dave", "metadata.age"].iloc[0] is None
+        assert df.loc[df["user"] == "dave", "metadata.city"].iloc[0] is None
+
+    def test_unwrap_nested_list_of_dicts_and_empty(self):
+        """_unwrap_nested explodes list-of-dict dynamic columns and handles empty lists and nulls."""
+        from graphistry.plugins.kusto import KustoQueryResult, _unwrap_nested
+
+        result = KustoQueryResult(
+            data=[
+                ["alice", [{"type": "click", "ts": "2024-01-01"}, {"type": "scroll", "ts": "2024-01-02"}]],
+                ["bob", [{"type": "click", "ts": "2024-01-03"}]],
+                ["cara", []],
+                ["dave", None],
+            ],
+            column_names=["user", "actions"],
+            column_types=["string", "dynamic"],
+        )
+
+        df = _unwrap_nested(result)
+
+        assert list(df.columns) == ["user", "actions.type", "actions.ts"]
+        assert len(df) == 5
+        alice_rows = df[df["user"] == "alice"]
+        assert alice_rows["actions.type"].tolist() == ["click", "scroll"]
+        assert df.loc[df["user"] == "cara", "actions.type"].iloc[0] is None
+        assert df.loc[df["user"] == "dave", "actions.type"].iloc[0] is None
+
+    def test_unwrap_nested_empty_dataframe(self):
+        """_unwrap_nested handles an empty result without error."""
+        from graphistry.plugins.kusto import KustoQueryResult, _unwrap_nested
+
+        result = KustoQueryResult(
+            data=[],
+            column_names=["user", "metadata"],
+            column_types=["string", "dynamic"],
+        )
+
+        df = _unwrap_nested(result)
+
+        assert isinstance(df, pd.DataFrame)
+        assert len(df) == 0
+
+    def test_kql_unwrap_nested_true_and_default(self, monkeypatch):
+        """kql() unwraps dynamic columns with unwrap_nested=True and unwrap_nested=None."""
+        fake_exceptions = types.ModuleType("azure.kusto.data.exceptions")
+        fake_exceptions.KustoServiceError = type("KustoServiceError", (Exception,), {})
+        fake_data = types.ModuleType("azure.kusto.data")
+        fake_data.exceptions = fake_exceptions
+        fake_kusto = types.ModuleType("azure.kusto")
+        fake_kusto.data = fake_data
+        fake_azure = types.ModuleType("azure")
+        fake_azure.kusto = fake_kusto
+
+        for mod_name, mod in (
+            ("azure", fake_azure),
+            ("azure.kusto", fake_kusto),
+            ("azure.kusto.data", fake_data),
+            ("azure.kusto.data.exceptions", fake_exceptions),
+        ):
+            monkeypatch.setitem(sys.modules, mod_name, mod)
+
+        mock_result = Mock()
+        mock_result.rows = [
+            ["alice", {"age": 30}],
+            ["dave", None],
+        ]
+        mock_result.columns = [
+            Mock(column_name="user", column_type="string"),
+            Mock(column_name="metadata", column_type="dynamic"),
+        ]
+        mock_response = Mock()
+        mock_response.primary_results = [mock_result]
+        mock_client = Mock()
+        mock_client.execute.return_value = mock_response
+
+        g = graphistry.client().kusto_from_client(mock_client, "test-database")
+
+        df_explicit = g.kql("print 1", unwrap_nested=True)
+        assert list(df_explicit.columns) == ["user", "metadata.age"]
+        assert df_explicit.loc[df_explicit["user"] == "alice", "metadata.age"].iloc[0] == 30
+        assert df_explicit.loc[df_explicit["user"] == "dave", "metadata.age"].iloc[0] is None
+
+        df_default = g.kql("print 1", unwrap_nested=None)
+        assert list(df_default.columns) == ["user", "metadata.age"]
+        assert df_default.loc[df_default["user"] == "alice", "metadata.age"].iloc[0] == 30
+        assert df_default.loc[df_default["user"] == "dave", "metadata.age"].iloc[0] is None

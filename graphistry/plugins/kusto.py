@@ -456,8 +456,7 @@ def _unwrap_nested(result: "KustoQueryResult") -> pd.DataFrame:
             df = df.drop(columns=[col])
 
     df = df.astype(object)
-    df = df.where(pd.notna(df))
-    df = df.fillna(value=None)
+    df = df.where(pd.notna(df), None)
     return df.reset_index(drop=True)
 
 
