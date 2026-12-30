@@ -94,7 +94,7 @@ from graphistry.compute.filter_by_dict import filter_by_dict
 from graphistry.compute.gfql.ir.compilation import PhysicalPlan, PlanContext
 from graphistry.compute.gfql.ir.logical_plan import LogicalPlan
 from graphistry.compute.gfql.physical_planner import PhysicalPlanner
-from graphistry.compute.gfql.merge import pandas_left_join_exact_int_dtypes
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
 from graphistry.compute.gfql.row.pipeline import (
     _RowPipelineAdapter,
@@ -785,12 +785,9 @@ def _apply_connected_optional_match(
             else:
                 left_base = joined
                 right_payload = opt_rows_df[opt_only_cols]
-                joined = left_base.merge(right_payload, on=join_cols, how="left")
-                if isinstance(joined, pd.DataFrame):
-                    exact_dtypes = pandas_left_join_exact_int_dtypes(right_payload, joined, join_cols)
-                    if exact_dtypes:
-                        del joined
-                        joined = left_base.merge(right_payload.astype(exact_dtypes), on=join_cols, how="left")
+                joined = gfql_merge_preserve_integer_payloads(
+                    left_base, right_payload, on=join_cols, how="left", engine=Engine.PANDAS
+                )
         else:
             joined = _null_extend_full_arm_binding_schema(joined, opt_rows_df, arm.opt_only_aliases)
 

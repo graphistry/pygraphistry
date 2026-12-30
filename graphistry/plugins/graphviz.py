@@ -3,6 +3,7 @@ import os
 import tempfile
 import pandas as pd
 
+from graphistry.Engine import Engine
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
 from graphistry.plugins_types.graphviz_types import (
@@ -106,6 +107,7 @@ def g_to_pgv(
 
 
 def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
+    from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 
     node_positions = []
     for node in graph.nodes():
@@ -118,7 +120,9 @@ def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
     earlier_positions = [c for c in ('x', 'y') if c != g._node]
     g_nodes_pdf = ensure_pandas(g._nodes).drop(columns=earlier_positions, errors='ignore')
     positions_df[g._node] = positions_df[g._node].astype(g_nodes_pdf[g._node].dtype)
-    nodes_df = positions_df.merge(g_nodes_pdf, on=g._node, how='left')
+    nodes_df = gfql_merge_preserve_integer_payloads(
+        positions_df, g_nodes_pdf, on=g._node, how='left', engine=Engine.PANDAS
+    )
 
     return g.nodes(nodes_df)
 

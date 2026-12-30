@@ -104,11 +104,12 @@ def gfql_merge_preserve_integer_payloads(
     """Merge engine-native frames without losing integer precision to null promotion.
 
     cuDF 26.10 may promote integer payloads from the nullable side of left/outer/right
-    joins to float64. Run the native merge first; only promoted payload columns take a
-    second full merge with nullable integer inputs, then restore source dtypes (int64
-    with a null mask when unmatched). Callers may exclude internal marker/order columns
-    that are consumed only for nullness or sorting and do not carry user values.
-    pandas and other engines keep their native merge.
+    joins to float64; pandas promotes NumPy int64/uint64 payloads to float64 when an
+    unmatched row introduces NaN, silently rounding integers beyond +/-2**53.
+    Run the native merge first; only promoted payload columns take a second merge with
+    nullable integer inputs (cuDF restores source dtypes; pandas keeps Int64/UInt64
+    only for 64-bit integer columns whose values exceed float64 exact precision).
+    Callers may exclude internal marker/order columns that do not carry user values.
     """
     if on is not None and (left_on is not None or right_on is not None):
         raise ValueError("Cannot specify both 'on' and 'left_on'/'right_on'")
@@ -126,20 +127,22 @@ def gfql_merge_preserve_integer_payloads(
         # Explicit engine means the internal caller already resolved both frames.
         resolved_engine = Engine(engine.value)
 
-    is_cudf = resolved_engine == Engine.CUDF and how in ("left", "outer", "right")
+    is_nullable_how = how in ("left", "outer", "right")
+    is_cudf = resolved_engine == Engine.CUDF and is_nullable_how
+    is_pandas_nullable = resolved_engine == Engine.PANDAS and is_nullable_how
     left_keys = set([on] if isinstance(on, str) else on or [])
     right_keys = set([on] if isinstance(on, str) else on or [])
     if on is None:
         left_keys = set([left_on] if isinstance(left_on, str) else left_on or [])
         right_keys = set([right_on] if isinstance(right_on, str) else right_on or [])
 
+    left_non_payloads = left_non_payload_columns or set()
+    right_non_payloads = right_non_payload_columns or set()
     left_integer_payloads: Dict[str, _IntegerDtypeSchema] = {}
     right_integer_payloads: Dict[str, _IntegerDtypeSchema] = {}
     if is_cudf:
         from cudf.api.types import is_integer_dtype as is_cudf_integer_dtype
 
-        left_non_payloads = left_non_payload_columns or set()
-        right_non_payloads = right_non_payload_columns or set()
         left_integer_payloads = {
             col: left[col].dtype for col in left.columns
             if col not in left_keys and col not in left_non_payloads and is_cudf_integer_dtype(left[col].dtype)
@@ -156,6 +159,45 @@ def gfql_merge_preserve_integer_payloads(
         merge_args["left_on"] = left_on
         merge_args["right_on"] = right_on
     merged = left.merge(right, **merge_args)
+
+    if is_pandas_nullable:
+        import pandas as pd
+
+        if isinstance(merged, pd.DataFrame):
+            left_columns = set(left.columns)
+            right_columns = set(right.columns)
+            exact_left = (
+                _pandas_promoted_exact_int_dtypes(
+                    left,
+                    merged,
+                    excluded_cols=left_keys | left_non_payloads,
+                    other_columns=right_columns,
+                    suffix=suffixes[0],
+                )
+                if how in ("right", "outer")
+                else {}
+            )
+            exact_right = (
+                _pandas_promoted_exact_int_dtypes(
+                    right,
+                    merged,
+                    excluded_cols=right_keys | right_non_payloads,
+                    other_columns=left_columns,
+                    suffix=suffixes[1],
+                )
+                if how in ("left", "outer")
+                else {}
+            )
+            if exact_left or exact_right:
+                del merged
+                left_recovery = left.copy(deep=False) if exact_left else left
+                right_recovery = right.copy(deep=False) if exact_right else right
+                for col, nullable_dtype in exact_left.items():
+                    left_recovery[col] = left[col].astype(nullable_dtype)
+                for col, nullable_dtype in exact_right.items():
+                    right_recovery[col] = right[col].astype(nullable_dtype)
+                return left_recovery.merge(right_recovery, **merge_args)
+        return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- native pandas merge result.
 
     if not is_cudf:
         return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- native non-cuDF merge result.
@@ -191,6 +233,86 @@ def gfql_merge_preserve_integer_payloads(
     )
 
 
+def _pandas_promoted_exact_int_dtypes(
+    source: DataFrameT,
+    joined: DataFrameT,
+    *,
+    excluded_cols: Set[str],
+    other_columns: Set[str],
+    suffix: str,
+) -> Dict[str, str]:
+    """Return nullable dtypes for 64-bit integer columns promoted to float64 with precision loss."""
+    if len(source) == 0:
+        return {}
+    import numpy as np
+    import pandas as pd
+
+    exact_dtypes: Dict[str, str] = {}
+    for col in source.columns:
+        if col in excluded_cols or col in exact_dtypes:
+            continue
+        values = source[col]
+        if not isinstance(values, pd.Series):
+            continue
+        dtype = values.dtype
+        out_col = _merge_output_name(col, other_columns, suffix)
+        if out_col not in joined.columns:
+            continue
+        out_values = joined[out_col]
+        if not isinstance(out_values, pd.Series):
+            continue
+        if (
+            not isinstance(dtype, np.dtype)
+            or not pd.api.types.is_integer_dtype(dtype)
+            or dtype.itemsize < 8
+            or not pd.api.types.is_float_dtype(out_values.dtype)
+        ):
+            continue
+        if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
+            exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
+    return exact_dtypes
+
+
+def pandas_join_preserve_integer_payloads(
+    left: DataFrameT,
+    right: DataFrameT,
+    *,
+    how: MergeHow = "left",
+) -> DataFrameT:
+    """Index-aligned pandas DataFrame.join that preserves 64-bit integer payloads beyond 2**53."""
+    import pandas as pd
+
+    joined = left.join(right, how=how)
+    if how not in ("left", "outer", "right") or not isinstance(joined, pd.DataFrame):
+        return joined
+    left_columns = set(left.columns)
+    right_columns = set(right.columns)
+    exact_left = (
+        _pandas_promoted_exact_int_dtypes(
+            left, joined, excluded_cols=set(), other_columns=right_columns, suffix=""
+        )
+        if how in ("right", "outer")
+        else {}
+    )
+    exact_right = (
+        _pandas_promoted_exact_int_dtypes(
+            right, joined, excluded_cols=set(), other_columns=left_columns, suffix=""
+        )
+        if how in ("left", "outer")
+        else {}
+    )
+    if not exact_left and not exact_right:
+        return joined
+    del joined
+    left_recovery = left.copy(deep=False) if exact_left else left
+    right_recovery = right.copy(deep=False) if exact_right else right
+    for col, nullable_dtype in exact_left.items():
+        left_recovery[col] = left[col].astype(nullable_dtype)
+    for col, nullable_dtype in exact_right.items():
+        right_recovery[col] = right[col].astype(nullable_dtype)
+    return left_recovery.join(right_recovery, how=how)
+
+
 def pandas_left_join_exact_int_dtypes(
     right_payload: DataFrameT,
     joined: DataFrameT,
@@ -201,23 +323,10 @@ def pandas_left_join_exact_int_dtypes(
     pandas represents unmatched rows as NaN, promoting int64/uint64 payload columns to float64,
     which is exact only up to 2**53. Columns whose values all fit in float64 keep float64.
     """
-    if len(right_payload) == 0:
-        return {}
-    import numpy as np
-    import pandas as pd
-
-    exact_dtypes: Dict[str, str] = {}
-    for col in right_payload.columns:
-        dtype = right_payload[col].dtype
-        if (
-            col in join_cols
-            or not isinstance(dtype, np.dtype)
-            or not pd.api.types.is_integer_dtype(dtype)
-            or dtype.itemsize < 8
-            or not pd.api.types.is_float_dtype(joined[col].dtype)
-        ):
-            continue
-        values = right_payload[col]
-        if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
-            exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
-    return exact_dtypes
+    return _pandas_promoted_exact_int_dtypes(
+        right_payload,
+        joined,
+        excluded_cols=set(join_cols),
+        other_columns=set(),
+        suffix="",
+    )

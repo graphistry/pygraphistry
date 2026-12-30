@@ -2874,7 +2874,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
                     if len(work) > 0 and bool(work[expr_alias].isna().all()):
                         agg_df = out_df[group_keys].copy()
                         agg_df[alias] = numeric_agg_all_null_value(func)
-                        out_df = cast(DataFrameT, out_df.merge(agg_df, on=group_keys, how="left", sort=False))
+                        out_df = cast(DataFrameT, out_df.merge(agg_df, on=group_keys, how="left", sort=False))  # gfql-merge-guard-ok: agg_df copied from out_df[group_keys] (1:1 complete groups)
                         continue
                     dtype_label = pandas_non_numeric_agg_dtype(work[expr_alias])
                     if dtype_label is not None:
@@ -2900,7 +2900,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
                 agg_df = grouped[expr_alias].max().reset_index(name=alias)
             else:
                 return None
-            out_df = cast(DataFrameT, out_df.merge(agg_df, on=group_keys, how="left", sort=False))
+            out_df = cast(DataFrameT, out_df.merge(agg_df, on=group_keys, how="left", sort=False))  # gfql-merge-guard-ok: agg_df derived from same groupby as out_df (1:1 complete groups)
         if order_keys:
             # openCypher orders NULL as the largest value (ASC -> nulls last, DESC -> nulls
             # first), matching the polars branch's per-key nulls_last above. pandas/cuDF

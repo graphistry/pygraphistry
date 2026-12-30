@@ -6944,13 +6944,6 @@ class RowPipelineMixin:
         right_payload = right_df[right_payload_cols]
         if how == "left":
             joined = gfql_merge_preserve_integer_payloads(left_df, right_payload, on=join_cols, how="left", sort=False)
-            if isinstance(joined, pd.DataFrame):
-                exact_dtypes = RowPipelineMixin._gfql_left_join_exact_int_dtypes(right_payload, joined, join_cols)
-                if exact_dtypes:
-                    del joined  # release the rounded frame before the second merge
-                    joined = gfql_merge_preserve_integer_payloads(
-                            left_df, right_payload.astype(exact_dtypes), on=join_cols, how="left", sort=False
-                        )
         else:
             joined = left_df.merge(right_payload, on=join_cols, how="inner", sort=False)
         return self._gfql_row_table(joined)

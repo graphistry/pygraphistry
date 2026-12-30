@@ -96,3 +96,50 @@ def test_literal_kwargs_default_and_safe_modes_pass():
         'pd.merge(left, right, how="cross")\n',
     ):
         assert GUARD.analyze_source(source, "graphistry/compute/gfql/sample.py") == []
+
+
+def test_documented_safe_exemption_requires_nonempty_reason():
+    allowed = (
+        'out = left.merge(right, on="k", how="left")  '
+        "# gfql-merge-guard-ok: complete 1:1 group keys from same groupby\n"
+    )
+    assert GUARD.analyze_source(allowed, "graphistry/compute/gfql_fast_paths.py") == []
+
+    missing_reason = 'out = left.merge(right, on="k", how="left")  # gfql-merge-guard-ok:\n'
+    findings = GUARD.analyze_source(missing_reason, "graphistry/compute/gfql_fast_paths.py")
+    assert [(f.line, f.how) for f in findings] == [(1, "left")]
+
+    bare_tag = 'out = left.merge(right, on="k", how="left")  # gfql-merge-guard-ok\n'
+    findings_bare = GUARD.analyze_source(bare_tag, "graphistry/compute/gfql_fast_paths.py")
+    assert [(f.line, f.how) for f in findings_bare] == [(1, "left")]
+
+
+def test_guard_scans_sibling_gfql_modules_and_plugins(tmp_path):
+    (tmp_path / "graphistry" / "compute" / "gfql").mkdir(parents=True)
+    (tmp_path / "graphistry" / "compute" / "dataframe").mkdir(parents=True)
+    (tmp_path / "graphistry" / "plugins").mkdir(parents=True)
+    (tmp_path / "graphistry" / "compute" / "gfql_unified.py").write_text(
+        'x.merge(y, how="left")\n', encoding="utf-8"
+    )
+    (tmp_path / "graphistry" / "compute" / "gfql_fast_paths.py").write_text(
+        'x.merge(y, how="outer")\n', encoding="utf-8"
+    )
+    (tmp_path / "graphistry" / "plugins" / "igraph.py").write_text(
+        'x.merge(y, how="left")\n', encoding="utf-8"
+    )
+    (tmp_path / "graphistry" / "plugins" / "graphviz.py").write_text(
+        'x.merge(y, how="right")\n', encoding="utf-8"
+    )
+
+    findings = GUARD.scan_repo(tmp_path)
+    assert [(f.path, f.line, f.how) for f in findings] == [
+        ("graphistry/compute/gfql_fast_paths.py", 1, "outer"),
+        ("graphistry/compute/gfql_unified.py", 1, "left"),
+        ("graphistry/plugins/graphviz.py", 1, "right"),
+        ("graphistry/plugins/igraph.py", 1, "left"),
+    ]
+
+
+def test_pandas_precision_oracle_verifies_helper_semantics():
+    assert GUARD.verify_pandas_precision_oracle() == []
+
