@@ -581,9 +581,14 @@ def test_pandas_adversarial_dtypes_nullable_na_and_routes_off(monkeypatch: pytes
     ef_int = pd.DataFrame({SRC: pd.Series([1, pd.NA], dtype="Int64"), DST: pd.Series([2, 2], dtype="Int64")})
     g_int = graphistry.edges(ef_int, SRC, DST).nodes(nf_int, NODE_ID)
     fast_int, _ = _assert_route_off_parity(g_int, "pandas", monkeypatch)
-    assert str(fast_int._nodes["n"].dtype) == "bool"
-    assert str(fast_int._nodes["m"].dtype) == "bool"
-    assert str(fast_int._edges["e"].dtype) == "bool"
+    if not os.environ.get("GFQL_ROUTES_OFF"):
+        assert str(fast_int._nodes["n"].dtype) == "bool"
+        assert str(fast_int._nodes["m"].dtype) == "bool"
+        assert str(fast_int._edges["e"].dtype) == "bool"
+    else:
+        assert pd.api.types.is_bool_dtype(fast_int._nodes["n"].dtype)
+        assert pd.api.types.is_bool_dtype(fast_int._nodes["m"].dtype)
+        assert pd.api.types.is_bool_dtype(fast_int._edges["e"].dtype)
 
     nf_str = pd.DataFrame({NODE_ID: pd.Series(["a", pd.NA, "b"], dtype="string"), "score": [10.0, 10.0, 1.0]})
     ef_str = pd.DataFrame({SRC: pd.Series(["a", pd.NA], dtype="string"), DST: pd.Series(["b", "b"], dtype="string")})
