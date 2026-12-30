@@ -11,7 +11,11 @@ pytest.importorskip("pyarrow")
 
 import graphistry
 from graphistry.compute.gfql.lazy import set_call_mode
-from graphistry.plugins._cpu_graph_substrate import prepare_dense_graph_input
+from graphistry.plugins._cpu_graph_substrate import (
+    _dense_endpoint_ids_pair,
+    dense_endpoint_ids,
+    prepare_dense_graph_input,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +128,15 @@ def test_self_loop_and_parallel_matrix_semantics_polars_matches_pandas():
             validate_nonnegative_finite=True,
             lightest_parallel_edge=lightest,
         )
+        assert _entries(lm) == want
+        assert _entries(lm) == _entries(pm)
+    unweighted_expected = {
+        True: [(0, 1, 2.0), (1, 1, 2.0)],
+        False: [(0, 1, 2.0), (1, 0, 2.0), (1, 1, 4.0)],
+    }
+    for directed, want in unweighted_expected.items():
+        pm, _ = _to_graphblas_with_data(pandas_graph, directed, None)
+        lm, _ = _to_graphblas_with_data(polars_graph, directed, None)
         assert _entries(lm) == want
         assert _entries(lm) == _entries(pm)
 
@@ -482,7 +495,7 @@ def test_scipy_consumes_lazy_pairs():
 
 
 def test_igraph_consumes_lazy_pairs():
-    _require_dist("igraph")
+    pytest.importorskip("igraph")
     nodes, edges = _case_frames("str")
     got_out = _polars_graph(nodes, edges).compute_igraph("pagerank", directed=False)
     want_out = _pandas_graph(nodes, edges).compute_igraph("pagerank", directed=False)
@@ -491,6 +504,50 @@ def test_igraph_consumes_lazy_pairs():
     assert [k for k, _ in got] == [k for k, _ in want]
     for (_, a), (_, b) in zip(got, want):
         assert a == pytest.approx(b, abs=1e-12)
+
+
+@pytest.mark.parametrize("int_dtype", [pl.Int64, pl.UInt64])
+def test_float64_nodes_reject_lossy_int_gt_2p53_endpoints(int_dtype):
+    nodes = pl.Series([float(2**53), 1.5], dtype=pl.Float64)
+    src_miss = pl.Series([2**53 + 1], dtype=int_dtype)
+    dst = pl.Series([1.5], dtype=pl.Float64)
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        _dense_endpoint_ids_pair(nodes, src_miss, dst, plugin_name="GraphBLAS")
+    src_hit = pl.Series([2**53], dtype=int_dtype)
+    src_ids, dst_ids = _dense_endpoint_ids_pair(nodes, src_hit, dst, plugin_name="GraphBLAS")
+    assert src_ids.tolist() == [0]
+    assert dst_ids.tolist() == [1]
+
+
+def test_polars_float_nan_node_and_endpoint_parity_with_pandas():
+    nodes_nan = pl.DataFrame({"id": pl.Series([1.0, float("nan")], dtype=pl.Float64)})
+    edges_nan = pl.DataFrame(
+        {"s": pl.Series([1.0], dtype=pl.Float64), "d": pl.Series([float("nan")], dtype=pl.Float64)}
+    )
+    with pytest.raises(ValueError, match="cannot preserve null node IDs"):
+        prepare_dense_graph_input(
+            graphistry.nodes(nodes_nan, "id").edges(edges_nan, "s", "d"),
+            False,
+            {},
+            plugin_name="GraphBLAS",
+        )
+
+    nodes_ok = pl.Series([1.0, 2.0], dtype=pl.Float64)
+    src_unknown_and_nan = pl.Series([99.0, float("nan")], dtype=pl.Float64)
+    dst_ok = pl.Series([1.0, 2.0], dtype=pl.Float64)
+    with pytest.raises(ValueError, match="cannot preserve null edge endpoint IDs"):
+        _dense_endpoint_ids_pair(nodes_ok, src_unknown_and_nan, dst_ok, plugin_name="GraphBLAS")
+
+
+def test_fallback_checks_null_before_duplicate_node_ids():
+    token = object()
+    nodes_obj = pd.Series([token, token, None], dtype=object)
+    src = pd.Series([token], dtype=object)
+    dst = pd.Series([token], dtype=object)
+    with pytest.raises(ValueError, match="cannot preserve null node IDs"):
+        _dense_endpoint_ids_pair(nodes_obj, src, dst, plugin_name="GraphBLAS")
+    with pytest.raises(ValueError, match="cannot preserve null node IDs"):
+        dense_endpoint_ids(nodes_obj, src, plugin_name="GraphBLAS")
 
 
 def test_networkit_consumes_lazy_pairs():
