@@ -13,12 +13,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
 - **GFQL Cypher `CALL` on Polars**: native-Polars CPU graph backends (`graphblas`, `igraph`, `scipy`, `networkit`, and `compute_pagerank`) preserve Polars frames during node materialization instead of round-tripping through pandas.
 - **CPU graph conversion for GraphBLAS**: `prepare_dense_graph_input` and `to_graphblas` batch Arrow endpoint lookups in a single pass with chunked-Arrow support, avoid redundant `2E` COO concatenation for undirected unweighted and lightest-parallel-edge builds, and keep `DenseGraphInput.pairs` and `node_ids` lazy with zero-copy `uint64` views across pandas and Polars inputs.
+- **GFQL Polars filtered undirected one-hop chains** (#3390): serve alias-collision chains (such as chained stage-3 Cypher filters carrying prior node/edge aliases) on the single-pass Polars responder with shadow-restore parity, guard duplicate/null bound edge IDs via `n_unique`/`null_count`, and fuse crowded undirected endpoint masks into one pass.
 
 ### Added
 
+- **Local Cloud Spanner Emulator Docker harness (`test/db/spanner/`)** (#3383): added a pinned `Dockerfile` (`gcr.io/cloud-spanner-emulator/emulator:1.5.63`) and `README.md` with build/run/teardown steps, sample `FinGraph` seeding, and locally verified `spanner_gql` / `spanner_gql_to_df` examples for e2e testing of `graphistry/plugins/spanner.py`.
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
+### Docs
+
+- **Local Kusto emulator harness (`test/db/kusto/`)** (#3381): a Dockerfile pinned to Microsoft's `kustainer-linux` emulator and a README with build, run and teardown commands, a sample table, and `g.kql(...)` and `g.kusto_graph(...)` examples with their verified output.
+
+- **Local Gremlin Server harness (`test/db/gremlin/`)** (#3380): a Dockerfile pinned to `tinkerpop/gremlin-server:3.8.3` and a README with build, run and teardown commands, a seed graph, and `g.gremlin(...)` examples with their verified output.
+
 ### Fixed
+
+- **GFQL `GfqlIndexRegistry.is_empty()` and `without("node_type_segment")`** (#3382): `is_empty()` now accounts for `degrees`, `categories`, `endpoint_rows`, and `temporal_text` sidecars, and `without("node_type_segment")` clears `node_type_segments` instead of acting as a no-op. Also clarified the bound-frame immutability/recovery contract in `nan_clean.py` and `node_dtypes_memo.py` with stateful in-place mutation and recovery tests.
 
 - **GFQL two-star grouped count alias collisions** (#3147): projecting a grouped node property under an alias matching an edge attribute, edge endpoint, or internal temporary column (such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS type ORDER BY type ASC`) no longer reads edge values or raises column-collision errors on pandas, Polars eager, or Polars `LazyFrame`.
 
