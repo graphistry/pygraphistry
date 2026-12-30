@@ -692,6 +692,26 @@ class PairedDistributionValidatorTests(unittest.TestCase):
                 ("polars", "test"),
                 "unexpected_gfql_dependency",
             ),
+            (
+                "unexpected_uppercase_test_dep",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    'evil-pkg>=0; extra == "TEST"',
+                ],
+                ("polars", "test"),
+                "unexpected_gfql_dependency",
+            ),
+            (
+                "invalid_gfql_requirement",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    "not a valid === requirement !!!",
+                ],
+                ("polars", "test"),
+                "invalid_requirement",
+            ),
         )
         for name, q_reqs, q_provides, expected_code in boundary_cases:
             with self.subTest(case=name):
@@ -716,7 +736,7 @@ class PairedDistributionValidatorTests(unittest.TestCase):
                 'colorama>=0.4; sys_platform == "win32" and extra == "wincolor"',
                 'tomli>=2; python_version < "3.11" and extra == "cfg"',
                 'pkg; "dev" in dependency_groups and extra == "grp"',
-                'pkg2; ("linux" not in sys_platform and extra == "alt") or extra == "alt"',
+                'pkg2; ("linux" not in sys_platform and "alt" == extra) or extra == "alt"',
             ),
             provides=host_env_extras,
         )
@@ -738,10 +758,15 @@ class PairedDistributionValidatorTests(unittest.TestCase):
         record = self._validate(files)
         self.assertTrue(record["valid"], record["errors"])
 
+        deep_nested = "(" * 350 + 'extra == "ghost"' + ' or extra == "b")' * 350
         bypass_cases = (
             ("neq_sentinel", 'decoy; extra != "__none__"'),
             ("or_unconditional", 'decoy; extra == "ghost" or python_version >= "3.0"'),
             ("contradictory_and", 'decoy; extra == "ghost" and extra == "polars"'),
+            ("self_contradictory_neq", 'decoy; extra == "ghost" and extra != "ghost"'),
+            ("dead_or_branch", 'decoy; (extra == "ghost" and extra != "ghost") or extra == "polars"'),
+            ("mixed_ordering_op", 'decoy; extra == "ghost" and extra < "ghost"'),
+            ("deep_nested_recursion_guard", f"decoy; {deep_nested}"),
         )
         q_ghost = _metadata(
             "gfql",

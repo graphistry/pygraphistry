@@ -218,15 +218,12 @@ def _parse_marker_atom(tokens: Sequence[str], pos: int) -> Tuple[Optional[Frozen
         return None, len(tokens)
     lhs, op, rhs = tokens[pos], tokens[pos + 1], tokens[pos + 2]
     pos += 3
-    if op == "==":
-        if lhs == "extra":
-            val = _unquote_marker_value(rhs)
+    if lhs == "extra" or rhs == "extra":
+        if op == "==":
+            val = _unquote_marker_value(rhs if lhs == "extra" else lhs)
             if val is not None:
                 return frozenset({canonicalize_name(val)}), pos
-        elif rhs == "extra":
-            val = _unquote_marker_value(lhs)
-            if val is not None:
-                return frozenset({canonicalize_name(val)}), pos
+        return frozenset(), pos
     return None, pos
 
 
@@ -234,7 +231,10 @@ def _marker_positive_extras(expr: str) -> FrozenSet[str]:
     tokens = _tokenize_marker(expr)
     if not tokens:
         return frozenset()
-    scoped, end = _parse_marker_or(tokens, 0)
+    try:
+        scoped, end = _parse_marker_or(tokens, 0)
+    except RecursionError:
+        return frozenset()
     if end != len(tokens) or scoped is None:
         return frozenset()
     return scoped
@@ -259,7 +259,6 @@ def _parse_gfql_requirements(meta: ParsedMetadata, label: str) -> ParsedGfqlReqs
     errors: List[ErrorEntry] = []
     base: List[Requirement] = []
     forwarded: Dict[str, List[Tuple[Requirement, str]]] = {}
-    allowed_local_markers = {_extra_marker(name) for name in GFQL_LOCAL_ONLY_EXTRAS}
     for text in meta.requires_dist:
         try:
             req = Requirement(text)
@@ -267,7 +266,17 @@ def _parse_gfql_requirements(meta: ParsedMetadata, label: str) -> ParsedGfqlReqs
             errors.append(_err("invalid_requirement", f"{label}: invalid Requires-Dist {text!r}"))
             continue
         if canonicalize_name(req.name) != "graphistry":
-            if req.marker is None or str(req.marker) not in allowed_local_markers:
+            local_match = next(
+                (
+                    name
+                    for name in GFQL_LOCAL_ONLY_EXTRAS
+                    if req.marker is not None
+                    and str(req.marker) == _extra_marker(name)
+                    and _raw_marker_has_canonical_extra(text, name)
+                ),
+                None,
+            )
+            if local_match is None:
                 errors.append(
                     _err(
                         "unexpected_gfql_dependency",
