@@ -12,6 +12,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Support for `GRAPHISTRY_LOG_LEVEL` environment variable**: Added new `GRAPHISTRY_LOG_LEVEL` environment variable for configuring log level in `pygraphistry[ai]`. Precedence order: explicit `verbose` argument > `GRAPHISTRY_LOG_LEVEL` > `LOG_LEVEL` > default. This maintains backward compatibility with `LOG_LEVEL`. See GitHub issue #366.
 
+- **GFQL `OPTIONAL MATCH` keeps 64-bit integer node IDs exact on pandas** (#3335): `g.gfql("MATCH (a) OPTIONAL MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b", engine="pandas")` rounded matched `int64`/`uint64` IDs outside ±2^53 (for example `9007199254740995` to `9007199254740996.0`) when another row had no match. Columns promoted to `float64` with any value outside ±2^53 now re-merge as nullable `Int64`/`UInt64` with `<NA>` for unmatched rows, matching `join_apply(how="left")` (#2661); values that fit `float64` keep `float64`.
+
 ### Fixed
 
 - **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
