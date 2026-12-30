@@ -477,6 +477,40 @@ def test_collapse_preserves_client_and_inputs(driver_on, indexed):
     pd.testing.assert_frame_equal(g._edges, edges)
 
 
+@pytest.mark.parametrize("via_gfql", [False, True])
+@pytest.mark.parametrize("case", ["strings", "integers", "reordered"])
+def test_collapse_reuses_only_matching_adjacency(case, via_gfql):
+    from graphistry.compute.gfql.index import get_registry, index_trace
+
+    ids = list(range(5)) if case == "integers" else list("abcxy")
+    a, b, c, x, y = ids
+    nodes = pd.DataFrame({"id": ids, "k": ["T", "T", "F", "F", "F"]})
+    edges = pd.DataFrame({"s": [a, b, x], "d": [b, c, y]})
+    g = gr.nodes(nodes.copy(), "id").edges(edges.copy(), "s", "d").create_index("edge_out_adj")
+    if case == "reordered":
+        edges = edges.iloc[::-1].reset_index(drop=True)
+        g = g.edges(edges.copy())
+    registry = get_registry(g)
+    assert g.show_indexes()["usable"].tolist() == [case != "reordered"]
+
+    def run(graph):
+        kwargs = {"node": str(a) if via_gfql else a, "attribute": "T", "column": "k"}
+        return graph.gfql([gr.call("collapse", kwargs)]) if via_gfql else graph.collapse(**kwargs)
+
+    expected = run(g.drop_index())
+    with index_trace() as steps:
+        out = run(g)
+
+    hits = [step["index_kind"] for step in steps if step["path"] == "index"]
+    assert hits == (["edge_out_adj"] * 3 if case == "strings" else [])
+    pd.testing.assert_frame_equal(out._nodes, expected._nodes)
+    pd.testing.assert_frame_equal(out._edges, expected._edges)
+    assert out.show_indexes().empty
+    assert get_registry(g) is registry
+    pd.testing.assert_frame_equal(g._nodes, nodes)
+    pd.testing.assert_frame_equal(g._edges, edges)
+
+
 class TestCollapse(NoAuthTestCase):
 
     def _test_graph_collapse(self, g, g2):
