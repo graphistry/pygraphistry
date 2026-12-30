@@ -8,11 +8,33 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
+- **GFQL Cypher `CALL` on Polars**: native-Polars CPU graph backends (`graphblas`, `igraph`, `scipy`, `networkit`, and `compute_pagerank`) preserve Polars frames during node materialization instead of round-tripping through pandas.
+- **CPU graph conversion for GraphBLAS**: `prepare_dense_graph_input` and `to_graphblas` batch Arrow endpoint lookups in a single pass with chunked-Arrow support, avoid redundant `2E` COO concatenation for undirected unweighted and lightest-parallel-edge builds, and keep `DenseGraphInput.pairs` and `node_ids` lazy with zero-copy `uint64` views across pandas and Polars inputs.
+
 ### Added
 
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
+### Docs
+
+- **Local Gremlin Server harness (`test/db/gremlin/`)** (#3380): a Dockerfile pinned to `tinkerpop/gremlin-server:3.8.3` and a README with build, run and teardown commands, a seed graph, and `g.gremlin(...)` examples with their verified output.
+
 ### Fixed
+
+- **GFQL two-star grouped count alias collisions** (#3147): projecting a grouped node property under an alias matching an edge attribute, edge endpoint, or internal temporary column (such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS type ORDER BY type ASC`) no longer reads edge values or raises column-collision errors on pandas, Polars eager, or Polars `LazyFrame`.
+
+- **GFQL Polars GPU nanosecond timestamp traversals** (#3160): equality and range filters on `Datetime("ns")` columns in `polars-gpu` traversals—such as `g.gfql([n(), e_forward({"time": "2026-01-01T12:30:01.123"}), n()], engine="polars-gpu")` or `g.gfql("MATCH (a)-[r {time: '2026-01-01T12:30:01.123'}]->(b) RETURN r.eid", engine="polars-gpu")`—no longer drop matching rows.
+
+- **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
+
+- **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.
+
+- **`layout_graphviz()` on nodes that already have `x`/`y`** (#3330): positions from an earlier layout are now replaced. Before, for example, `g.layout_igraph('fr').layout_graphviz('dot')` returned `x_x`, `y_x`, `x_y`, `y_y` and no `x`/`y`, so bound positions pointed at missing columns.
+
+- **GraphBLAS `square_clustering` and `bethe_hessian_matrix` count each node pair once**: repeated or two-way edges were summed into a weight of 2 or more, and self-loops gave `square_clustering` values such as `-1.0` or `4.0`. Both now match the same simple graph.
 
 - **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
 
@@ -21,6 +43,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL on pandas with repeated edge DataFrame index labels** (#3338): when no explicit edge ID column is bound, `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= 2 }", engine="pandas")` and `g.hop(...)` now assign unique positional internal edge IDs instead of reusing `edges.index`, preventing unrelated or duplicate edges from being pulled into the result while keeping caller indexes unchanged.
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
+
+- **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
+
+### Changed
+
+- **Optional ML `TYPE_CHECKING` imports in `feature_utils` and `Plottable`** (#574): removed redundant `try/except` fallback reassignments inside `if TYPE_CHECKING:` (which caused `mypy` `[misc]` and `[assignment]` errors when `sklearn`, `sentence_transformers`, `skrub`, `umap`, or `cugraph` are installed), dropped unused `TYPE_CHECKING` imports (`GapEncoder`, `SimilarityEncoder`, `BaseEstimator`, `TransformerMixin`), added `from __future__ import annotations` in `graphistry/feature_utils.py`, and widened `process_nodes_dataframes`'s encoder return slots to `Union[TableVectorizer, FunctionTransformer, Embedding]` and `Union[TableVectorizer, FunctionTransformer]`.
 
 ## [0.63.3] - 2026-12-30
 

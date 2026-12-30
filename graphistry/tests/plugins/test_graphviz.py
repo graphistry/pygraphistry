@@ -1,6 +1,7 @@
 import logging
 import sys
 import types
+from typing import List
 
 import pandas as pd
 import pytest
@@ -82,6 +83,26 @@ class Test_graphviz():
         logger.debug('ys: %s', n['y'].tolist())
         for i in range(1, len(n)):
             assert n.iloc[i]['y'] < n.iloc[i - 1]['y']
+
+    @pytest.mark.parametrize('earlier', [['x', 'y'], ['x'], ['y']])
+    def test_layout_graphviz_replaces_existing_positions(self, chain_g: Plottable, earlier: List[str]) -> None:
+        expected = layout_graphviz(chain_g, "dot")._nodes
+        nodes = pd.DataFrame({'id': ['a', 'b', 'c', 'd', 'e'], 'v': [1, 2, 3, 4, 5]}).assign(**{c: 0.0 for c in earlier})
+        g = chain_g.nodes(nodes, 'id')
+
+        g2 = layout_graphviz(g, "dot")
+        assert g2._nodes.columns.tolist() == ['id', 'x', 'y', 'v']
+        pd.testing.assert_frame_equal(g2._nodes[['id', 'x', 'y']], expected)
+        assert g2._nodes['v'].tolist() == [1, 2, 3, 4, 5]
+        assert g._nodes[earlier].eq(0.0).all(axis=None)
+
+    def test_layout_graphviz_twice_with_bound_positions(self, chain_g: Plottable) -> None:
+        g1 = layout_graphviz(chain_g, "dot").bind(point_x='x', point_y='y')
+
+        g2 = layout_graphviz(g1, "circo")
+        assert (g2._point_x, g2._point_y) == ('x', 'y')
+        pd.testing.assert_frame_equal(g2._nodes, layout_graphviz(chain_g, "circo")._nodes)
+        assert 'pos=' in g2.plot_static(engine='graphviz-dot')
 
     def test_layout_graph_attr(self, tree_g: Plottable) -> None:
 
