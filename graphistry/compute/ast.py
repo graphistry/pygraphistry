@@ -271,7 +271,7 @@ class ASTNode(ASTObject):
             .nodes(lambda g_dynamic: g_dynamic._nodes.query(self.query) if self.query is not None else g_dynamic._nodes)
         )
         if g._edges is not None:
-            out_g = out_g.edges(g._edges[:0])
+            out_g = out_g.edges(g._edges.head(0))
         if target_wave_front is not None:
             assert g._node is not None
             reduced_nodes = safe_merge(cast(DataFrameT, out_g._nodes), target_wave_front[[g._node]], on=g._node, how='inner')

@@ -27,8 +27,9 @@ pyg-bench, not asserted here.
 """
 
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
-from graphistry.compute.dataframe_utils import concat_frames, df_cons
+from graphistry.compute.dataframe_utils import comparable_endpoints, concat_frames, df_cons
 from graphistry.compute.typing import DataFrameT
+from graphistry.compute.util.generate_safe_column_name import generate_safe_column_name_from
 
 LABEL = "__seed_label__"
 ROOT = "__seed_root__"
@@ -106,8 +107,10 @@ def _union_roots(seeds: DataFrameT, id_col: str, pairs: DataFrameT) -> DataFrame
 
 def _cycle_node_ids(edges: DataFrameT, src: str, dst: str, id_col: str) -> DataFrameT:
     """Rule B: nodes on a self-loop or in the multigraph 2-core, as a one-column frame."""
-    loops = _ids(edges[edges[src] == edges[dst]], src, id_col)
-    alive = edges[edges[src] != edges[dst]][[src, dst]]
+    ends = comparable_endpoints(edges, src, dst)
+    is_loop = ends[src] == ends[dst]
+    loops = _ids(edges[is_loop], src, id_col)
+    alive = edges[~is_loop][[src, dst]]
     while len(alive) > 0:
         ends = concat_frames([_rename(alive, src, id_col), _rename(alive, dst, id_col)])
         assert ends is not None
@@ -128,12 +131,17 @@ def rediscovered_seed_ids(edges: DataFrameT, src: str, dst: str, seeds: DataFram
                           ) -> DataFrameT:
     """The seeds (one column ``id_col``) an undirected wavefront over ``edges`` re-encounters."""
     seed_ids = _ids(seeds, id_col, id_col)
-    edges = edges[[src, dst]].dropna()
+    edges = edges[[src, dst]].dropna().rename(columns={src: "__src__", dst: "__dst__"})
+    src, dst = "__src__", "__dst__"
     if len(seed_ids) == 0 or len(edges) == 0:
         return seed_ids.iloc[:0]
-    shared = _seeds_sharing_a_component(edges, src, dst, seed_ids, id_col)
-    on_cycle = _cycle_node_ids(edges, src, dst, id_col)
+    # Keep the user binding out of joins with endpoint, index and component columns.
+    reserved = [src, dst, id_col, *(name for name in seed_ids.index.names if isinstance(name, str))]
+    key = generate_safe_column_name_from("seed_id", reserved)
+    seeds_for_join = seed_ids.rename(columns={id_col: key})
+    shared = _seeds_sharing_a_component(edges, src, dst, seeds_for_join, key)
+    on_cycle = _cycle_node_ids(edges, src, dst, key)
     kept = concat_frames([shared, on_cycle])
     if kept is None:
         return seed_ids.iloc[:0]
-    return seed_ids[seed_ids[id_col].isin(kept[id_col])]
+    return seed_ids[seed_ids[id_col].isin(kept[key])]

@@ -171,6 +171,15 @@ Check paths, literals and other sensitive values before exposing diagnostics.
 Distinguish source inspection, mocked requests and actual endpoint tests.
 For new modules check per-file coverage inventories and downstream artifacts.
 
+### Check the boundary of a fix
+
+For each early return or fallback that excludes the fix, try an adjacent
+supported case. Combine two features and verify which rows must survive,
+including empty and repeated bindings. Compare generated identifiers with
+untouched input IDs. When a formatted label becomes a key, test collisions
+both before and after formatting. Record which cases already fail on base.
+Tie performance comparisons to correct results and observed dispatch.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -332,6 +341,10 @@ python -m pytest -q [targeted_test]
   before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
   workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
   the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Time new routes with a resident index too.** A fused or fast-path entry that runs before the
+  index policy is consulted can pre-empt a cheaper index-served path: #3035 was level on plain frames
+  and 3-10x slower once `gfql_index_all()` had been called. Include an indexed arm and compare the
+  served route on both sides.
 - **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
   per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
   choke-point or single-pass structure achieves the same invariant with lower overhead.
@@ -344,6 +357,9 @@ python -m pytest -q [targeted_test]
   assertion in pygraphistry tests is a finding.
   A new route also updates the hosted replay matrix and runs `graphistry/tests/compute/gfql/routes/test_replay.py`;
   focused local replay does not check hosted matrix coverage.
+  A new or widened route also gets a `ROUTES` entry with its admission predicate in
+  `routes/test_route_harness.py` and registers its shape table through `routes/registry.py`.
+  Switch registration and engagement pins alone leave it outside the shared corpus.
 - **Perf claims and perf issues live in pyg-bench.** File perf follow-ups found in review in pyg-bench, not pygraphistry.
   This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
   A number in a PR body or CHANGELOG needs a pyg-bench measurement

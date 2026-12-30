@@ -24,6 +24,7 @@ from .chain_specializations.admission import polars_plain_single_hop_admits, pol
 from .chain_specializations.bindings_select import try_bindings_select_polars
 from .chain_specializations.point_rows import _try_point_rows_polars
 from .chain_specializations.hotpaths import _plain_seeded_index_hop_polars, _plain_single_hop_polars, _single_node_polars, _try_seeded_chain_polars
+from .chain_specializations.khop_ball import try_khop_ball
 
 if TYPE_CHECKING:
     from graphistry.compute.chain import Chain, _ChainHookSegment
@@ -1594,6 +1595,9 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         direct = _plain_single_hop_polars(self, ops)
         if direct is not None:
             return direct
+    ball = try_khop_ball(self, ops, start_nodes)
+    if ball is not None:
+        return ball
 
     if start_nodes is not None:
         from graphistry.Engine import Engine, df_to_engine
