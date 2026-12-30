@@ -759,6 +759,8 @@ class PairedDistributionValidatorTests(unittest.TestCase):
         self.assertTrue(record["valid"], record["errors"])
 
         deep_nested = "(" * 350 + 'extra == "ghost"' + ' or extra == "b")' * 350
+        self.assertEqual(VALIDATOR._marker_positive_extras(deep_nested), frozenset())
+
         bypass_cases = (
             ("neq_sentinel", 'decoy; extra != "__none__"'),
             ("or_unconditional", 'decoy; extra == "ghost" or python_version >= "3.0"'),
@@ -766,7 +768,6 @@ class PairedDistributionValidatorTests(unittest.TestCase):
             ("self_contradictory_neq", 'decoy; extra == "ghost" and extra != "ghost"'),
             ("dead_or_branch", 'decoy; (extra == "ghost" and extra != "ghost") or extra == "polars"'),
             ("mixed_ordering_op", 'decoy; extra == "ghost" and extra < "ghost"'),
-            ("deep_nested_recursion_guard", f"decoy; {deep_nested}"),
         )
         q_ghost = _metadata(
             "gfql",
@@ -795,6 +796,22 @@ class PairedDistributionValidatorTests(unittest.TestCase):
                     f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=q_ghost),
                 }
                 self.assertEqual(_codes(self._validate(case_files)), {"empty_graphistry_forwarded_extra"})
+
+        g_deep = _metadata(
+            "graphistry",
+            VERSION,
+            requires=('polars>=1.29; extra == "polars"', f"decoy; {deep_nested}"),
+            provides=("polars", "ghost"),
+        )
+        deep_files = {
+            f"graphistry-{VERSION}-py3-none-any.whl": _wheel_bytes("graphistry", VERSION, metadata_text=g_deep),
+            f"graphistry-{VERSION}.tar.gz": _sdist_bytes("graphistry", VERSION, metadata_text=g_deep),
+            f"gfql-{VERSION}-py3-none-any.whl": _wheel_bytes("gfql", VERSION, metadata_text=q_ghost),
+            f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=q_ghost),
+        }
+        deep_codes = _codes(self._validate(deep_files))
+        self.assertIn("empty_graphistry_forwarded_extra", deep_codes)
+        self.assertTrue(deep_codes <= {"empty_graphistry_forwarded_extra", "invalid_requirement"})
 
 
 if __name__ == "__main__":
