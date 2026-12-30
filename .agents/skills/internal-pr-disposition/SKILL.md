@@ -78,10 +78,24 @@ instructions, standing grants, holds, and the latest head before drafting.
   the options, your recommendation, and exact reply or clearance text. Rank by
   current owner priorities, then impact and urgency, including time-sensitive
   customer deliverables and contributors waiting for a decision.
-- A standing grant counts as approval within its scope. Push the maintainer's
-  own commits to their own PR branches after verifying ownership, destination,
-  checks and a safe fast-forward. Preserve draft state. This grants no merge,
-  force-push, publication of private material, or changes to a contributor's fork.
+- **Own-repo branch & push autonomy.** On `graphistry/*`, creating branches,
+  opening Draft PRs early (`gh pr create --draft`), pushing fixups, rebasing
+  onto `develop`, and `--force-with-lease` on your own (or principal's/lane's)
+  branches are pre-authorized. Never submit `OPEN DRAFT`, `PUSH`, or `REBASE`
+  on an owned branch as an owner ask; push once local smoke/lint passes so CI
+  and private review run in parallel. Preserve draft state until ready.
+- **Other internal staff's branches/PRs.** Distinct from both owned branches
+  and outside forks: default to non-invasive collaboration (stack on top,
+  comment, clear attribution/provenance). Direct push/force-push may be covered
+  by explicit authorization; in-between cases (stale PRs, conflict fixes, CI
+  unblocks) use graduated autonomy with care on additive push vs
+  `--force-with-lease` and clear provenance. Outside contributor PRs keep the
+  takeover/fork-write gate ([external-pr-disposition](../external-pr-disposition/SKILL.md)).
+- **Standing grants & hard gates.** Owned or explicitly authorized branches on
+  `graphistry/*` allow pushes and `--force-with-lease` rebases after local
+  checks. Still gated: protected merges (`develop`, `master`, `main`),
+  releases/tags/publish, public self-review comments, publishing private
+  material, external sends, and outside contributor forks.
 - Exclude routine work, already authorized actions, unchanged holds and unfinished
   engineering checks from decision requests. Reopen a decision only when the
   owner can resolve a specific blocker or new evidence changes the choice.
