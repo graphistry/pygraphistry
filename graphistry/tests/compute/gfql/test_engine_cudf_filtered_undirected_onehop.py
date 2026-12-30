@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import math
 import os
+import sys
+import types
 from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
 import pandas as pd
 import pytest
 
-from graphistry.Engine import Engine
+from graphistry.Engine import Engine, EngineAbstract
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.chain_specializations import admission, hotpaths
+from graphistry.compute.gfql import identifiers as gfql_identifiers
 from graphistry.compute.gfql.index.api import index_policy_may_serve, with_index_policy
 from graphistry.compute.gfql_unified import gfql as run_gfql
 from graphistry.compute.predicates.numeric import ge
@@ -496,3 +499,136 @@ def test_route_off_parity_string_ids_and_cypher(monkeypatch: pytest.MonkeyPatch)
     })
     g = graphistry.edges(edge_frame, SRC, DST).nodes(node_frame, NODE_ID)
     _assert_route_off_parity(g, monkeypatch)
+
+
+def test_filtered_undirected_hop_cudf_cpu_unit_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    import graphistry
+    from graphistry.compute import filter_by_dict as filter_by_dict_mod
+
+    class _FakeListDtype:
+        pass
+
+    class _FakeStructDtype:
+        pass
+
+    fake_cudf = types.SimpleNamespace(
+        RangeIndex=pd.RangeIndex,
+        ListDtype=_FakeListDtype,
+        StructDtype=_FakeStructDtype,
+        CategoricalDtype=pd.CategoricalDtype,
+        concat=pd.concat,
+    )
+    orig_filter_by_dict = filter_by_dict_mod.filter_by_dict
+    orig_endpoint_isin = hotpaths.endpoint_isin
+
+    def _cpu_filter_by_dict(
+        df: pd.DataFrame,
+        filter_dict: Optional[Dict[str, object]],
+        engine: EngineAbstract = EngineAbstract.AUTO,
+    ) -> pd.DataFrame:
+        return orig_filter_by_dict(df, filter_dict, EngineAbstract.PANDAS)
+
+    def _cpu_endpoint_isin(series: pd.Series, domain: pd.Series, engine: Engine) -> pd.Series:
+        return orig_endpoint_isin(series, domain, Engine.PANDAS)
+
+    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
+    monkeypatch.setattr(filter_by_dict_mod, "filter_by_dict", _cpu_filter_by_dict)
+    monkeypatch.setattr(hotpaths, "endpoint_isin", _cpu_endpoint_isin)
+
+    nodes_df = pd.DataFrame({NODE_ID: [1, 2, 3, 4], "score": [10.0, 10.0, 1.0, 0.5]})
+    edges_df = pd.DataFrame({SRC: [1, 3, 1, 1], DST: [3, 2, 1, 99]})
+    g = graphistry.edges(edges_df, SRC, DST).nodes(nodes_df, NODE_ID)
+    n0 = ASTNode(filter_dict=SEED_FILTER, name="n")
+    e1 = ASTEdge(direction="undirected", name="e")
+    n2 = ASTNode(name="m")
+
+    out = hotpaths._filtered_undirected_hop_cudf(g, n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m")
+    assert out is not None
+    assert list(out._nodes.columns) == [NODE_ID, "n", "m", "score"]
+    assert list(out._edges.columns) == ["e", SRC, DST]
+    assert list(out._nodes[NODE_ID]) == [1, 2, 3]
+    assert dict(zip(out._nodes[NODE_ID], out._nodes["n"])) == {1: True, 2: True, 3: False}
+    assert dict(zip(out._nodes[NODE_ID], out._nodes["m"])) == {1: True, 2: False, 3: True}
+    assert list(zip(out._edges[SRC], out._edges[DST])) == [(1, 3), (3, 2), (1, 1)]
+
+    out_unaliased = hotpaths._filtered_undirected_hop_cudf(
+        g, ASTNode(filter_dict=SEED_FILTER), ASTEdge(direction="undirected"), ASTNode(),
+        SRC, DST, NODE_ID, None, None, None,
+    )
+    assert out_unaliased is not None
+    assert list(out_unaliased._nodes.columns) == [NODE_ID, "score"]
+
+    g_bound = g.bind().edges(edges_df.assign(eid=[10, 20, 30, 40]), SRC, DST, "eid")
+    out_bound = hotpaths._filtered_undirected_hop_cudf(
+        g_bound, n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m"
+    )
+    assert out_bound is not None
+    assert list(out_bound._edges.columns) == ["eid", "e", SRC, DST]
+
+    g_empty = graphistry.edges(edges_df.iloc[0:0], SRC, DST).nodes(nodes_df, NODE_ID)
+    out_empty = hotpaths._filtered_undirected_hop_cudf(
+        g_empty, n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m"
+    )
+    assert out_empty is not None and len(out_empty._nodes) == 0 and len(out_empty._edges) == 0
+    assert list(out_empty._nodes.columns) == [NODE_ID, "n", "m", "score"]
+    assert list(out_empty._edges.columns) == ["e", SRC, DST]
+
+    from graphistry.compute.gfql.index import api as index_api_mod
+
+    with monkeypatch.context() as idx_mp:
+        idx_mp.setattr(index_api_mod, "index_policy_may_serve", lambda _g: True)
+        assert hotpaths._filtered_undirected_hop_cudf(g, n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m") is None
+    assert hotpaths._filtered_undirected_hop_cudf(
+        graphistry.edges(edges_df, SRC, DST), n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m"
+    ) is None
+    assert hotpaths._filtered_undirected_hop_cudf(g, n0, e1, n2, "missing", DST, NODE_ID, "n", "e", "m") is None
+    assert hotpaths._filtered_undirected_hop_cudf(g, n0, e1, n2, SRC, SRC, NODE_ID, "n", "e", "m") is None
+    assert hotpaths._filtered_undirected_hop_cudf(
+        g_bound, n0, ASTEdge(direction="undirected", name="eid"), n2, SRC, DST, NODE_ID, "n", "eid", "m"
+    ) is None
+    g_dup_eid = g.bind().edges(edges_df.assign(eid=[10, 10, 20, 30]), SRC, DST, "eid")
+    assert hotpaths._filtered_undirected_hop_cudf(g_dup_eid, n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m") is None
+    assert hotpaths._filtered_undirected_hop_cudf(
+        g.nodes(nodes_df.set_index(pd.Index([10, 20, 30, 40]))), n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m"
+    ) is None
+    dup_nodes = pd.DataFrame({NODE_ID: [1, 1, 2], "score": [10.0, 9.0, 1.0]})
+    assert hotpaths._filtered_undirected_hop_cudf(
+        graphistry.edges(edges_df, SRC, DST).nodes(dup_nodes, NODE_ID),
+        n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m",
+    ) is None
+    cat_nodes = pd.DataFrame({NODE_ID: pd.Categorical(["a", "b"]), "score": [10.0, 1.0]})
+    cat_edges = pd.DataFrame({SRC: pd.Categorical(["a"]), DST: pd.Categorical(["b"])})
+    assert hotpaths._filtered_undirected_hop_cudf(
+        graphistry.edges(cat_edges, SRC, DST).nodes(cat_nodes, NODE_ID),
+        n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m",
+    ) is None
+    float_edges = pd.DataFrame({SRC: [1.0, 3.0], DST: [3.0, 2.0]})
+    assert hotpaths._filtered_undirected_hop_cudf(
+        graphistry.edges(float_edges, SRC, DST).nodes(nodes_df, NODE_ID),
+        n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m",
+    ) is None
+    bool_nodes = pd.DataFrame({NODE_ID: [True, False], "score": [10.0, 1.0]})
+    bool_edges = pd.DataFrame({SRC: [True], DST: [False]})
+    assert hotpaths._filtered_undirected_hop_cudf(
+        graphistry.edges(bool_edges, SRC, DST).nodes(bool_nodes, NODE_ID),
+        n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "m",
+    ) is None
+    assert hotpaths._filtered_undirected_hop_cudf(g, n0, e1, n2, SRC, DST, NODE_ID, "n", "e", "n") is None
+    assert hotpaths._filtered_undirected_hop_cudf(g, n0, e1, n2, SRC, DST, NODE_ID, NODE_ID, "e", "m") is None
+    assert hotpaths._filtered_undirected_hop_cudf(
+        g, ASTNode(filter_dict={"missing": ge(1.0)}, name="n"), e1, n2, SRC, DST, NODE_ID, "n", "e", "m"
+    ) is None
+    with monkeypatch.context() as shadow_mp:
+        shadow_mp.setattr(gfql_identifiers, "shadow_restore_wanted", lambda: True)
+        assert hotpaths._filtered_undirected_hop_cudf(
+            g, ASTNode(filter_dict=SEED_FILTER, name="score"), e1, n2, SRC, DST, NODE_ID, "score", "e", "m"
+        ) is None
+
+    monkeypatch.setattr(hotpaths, "_filtered_undirected_hop_cudf", lambda *a: out)
+    import importlib
+
+    compute_mixin_mod = importlib.import_module("graphistry.compute.ComputeMixin")
+    monkeypatch.setattr(compute_mixin_mod, "_coerce_input_formats", lambda g_arg, eng: g_arg)
+    monkeypatch.setattr(Plottable, "materialize_nodes", lambda self, engine=EngineAbstract.AUTO: self)
+    dispatched = hotpaths._try_chain_fast_path(g, [n0, e1, n2], Engine.CUDF)
+    assert dispatched is out
