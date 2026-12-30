@@ -26,7 +26,7 @@ from graphistry.compute.predicates.numeric import (
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.predicates.is_in import IsIn
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
-from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
+from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent, type_flag_columns
 from graphistry.compute.gfql.strictness import absent_column_matches
 from .dtypes import is_int as _dtype_integer, is_lazy, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
 from .membership import _integer_bounds, is_in_values
@@ -975,13 +975,35 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
     exprs: "List[pl.Expr]" = []
     _schema_memo: "List[pl.Schema]" = []
 
-    def _dtype_of(name: str) -> "Optional[pl.DataType]":
+    def _filter_schema() -> "pl.Schema":
         if not _schema_memo:
             _schema_memo.append(df.collect_schema() if isinstance(df, pl.LazyFrame) else df.schema)
-        return _schema_memo[0].get(name)
+        return _schema_memo[0]
+
+    def _dtype_of(name: str) -> "Optional[pl.DataType]":
+        return _filter_schema().get(name)
 
     for col, val in filter_dict.items():
-        resolved = resolve_filter_column_or_absent(df, col, val)
+        if col == "type" and isinstance(val, IsIn):
+            schema = _filter_schema()
+            if "type" in schema:
+                resolved: Optional[Tuple[str, Any]] = ("type", val)
+            else:
+                flags = type_flag_columns(schema, val)
+                if flags:
+                    flag_exprs = [
+                        (
+                            pl.col(name).fill_null(False)
+                            if schema.get(name) == pl.Boolean
+                            else pl.col(name).eq(True).fill_null(False)
+                        )
+                        for name in flags
+                    ]
+                    exprs.append(pl.any_horizontal(flag_exprs) if len(flag_exprs) > 1 else flag_exprs[0])
+                    continue
+                resolved = resolve_filter_column_or_absent(df, col, val)
+        else:
+            resolved = resolve_filter_column_or_absent(df, col, val)
         if resolved is None:
             if not absent_column_matches(val):
                 return pl.lit(False)  # absent column is all-null; 3VL never matches (#1916)
