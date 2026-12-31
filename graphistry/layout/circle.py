@@ -249,23 +249,35 @@ def circle_layout(
 
             assert isinstance(bounding_box, cons), f'Invalid bounding box type, expected {cons}, got {type(bounding_box)}'
 
-            bounding_box_keyed = bounding_box.rename(columns={'partition_key': partition_by})
-            missing_bounding_box_columns = [col for col in ['cx', 'cy', 'w', 'h'] if col not in bounding_box_keyed.columns]
-            if partition_by not in bounding_box_keyed.columns:
+            if 'partition_key' in bounding_box.columns:
+                bbox_key_col: Optional[str] = 'partition_key'
+            elif partition_by not in ('cx', 'cy', 'w', 'h') and partition_by in bounding_box.columns:
+                bbox_key_col = partition_by
+            else:
+                bbox_key_col = None
+            missing_bounding_box_columns = [col for col in ['cx', 'cy', 'w', 'h'] if col not in bounding_box.columns]
+            if bbox_key_col is None:
                 missing_bounding_box_columns = ['partition_key'] + missing_bounding_box_columns
             if len(missing_bounding_box_columns) > 0:
                 raise ValueError(f'bounding_box frame is missing columns {missing_bounding_box_columns}; expected partition_key, cx, cy, w, h')
+            assert bbox_key_col is not None
 
-            key_col = bounding_box_keyed[partition_by]
+            key_col = bounding_box[bbox_key_col]
             duplicated_keys = key_col[key_col.duplicated()]
             if len(duplicated_keys) > 0:
                 raise ValueError(f'bounding_box has duplicate partition_key values: {sorted(set(series_to_pylist(duplicated_keys)), key=str)}')
 
-            nodes_with_partitions = g._nodes.merge(
+            bounding_box_keyed = bounding_box[[bbox_key_col, 'cx', 'cy', 'w', 'h']].rename(
+                columns={bbox_key_col: 'partition_key'}
+            ).reset_index(drop=True)
+
+            nodes_with_partitions = g._nodes[[partition_by]].rename(
+                columns={partition_by: 'partition_key'}
+            ).reset_index(drop=True).merge(
                 bounding_box_keyed,
                 how='left',
-                on=partition_columns
-            ).sort_values(by=partition_columns).reset_index(drop=True)
+                on='partition_key'
+            ).sort_values(by='partition_key').reset_index(drop=True)
 
             node_centers_x = nodes_with_partitions['cx']  # (num_nodes,)
             node_centers_y = nodes_with_partitions['cy']  # (num_nodes,)

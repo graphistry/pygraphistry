@@ -29,6 +29,10 @@ Where to start
 - **Contributing**: :doc:`/CONTRIBUTING` covers public contributions,
   licensing, and our testing and research collaboration approach.
 
+If GFQL helps your work, star both `graphistry/gfql <https://github.com/graphistry/gfql>`_
+and `graphistry/pygraphistry <https://github.com/graphistry/pygraphistry>`_, where much of
+the GFQL core engine and active development live today.
+
 .. toctree::
    :maxdepth: 1
    :caption: Start Here

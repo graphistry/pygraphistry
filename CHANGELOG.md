@@ -9,8 +9,104 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
 ### Fixed
+
 - `to_gexf()` raises `ValueError` for a missing bound edge ID, or for two different IDs that would be written as the same text (such as `1` and `"1"`), instead of writing duplicate edge IDs (#3269).
 
+## [0.63.4] - 2026-12-31
+
+### Performance
+
+- **Undirected filtered single-hop GFQL queries on pandas and cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", params={"k": 2})` and equivalent chain calls run faster and use less memory on both `engine="pandas"` and `engine="cudf"`. Both backends now evaluate these filters through a shared column-based path instead of running intermediate joins.
+
+- GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
+- **GFQL Cypher `CALL` on Polars**: native-Polars CPU graph backends (`graphblas`, `igraph`, `scipy`, `networkit`, and `compute_pagerank`) preserve Polars frames during node materialization instead of round-tripping through pandas.
+- **CPU graph conversion for GraphBLAS**: `prepare_dense_graph_input` and `to_graphblas` batch Arrow endpoint lookups in a single pass with chunked-Arrow support, avoid redundant `2E` COO concatenation for undirected unweighted and lightest-parallel-edge builds, and keep `DenseGraphInput.pairs` and `node_ids` lazy with zero-copy `uint64` views across pandas and Polars inputs.
+- **GFQL Polars filtered undirected one-hop chains** (#3390): serve alias-collision chains (such as chained stage-3 Cypher filters carrying prior node/edge aliases) on the single-pass Polars responder with shadow-restore parity, guard duplicate/null bound edge IDs via `n_unique`/`null_count`, and fuse crowded undirected endpoint masks into one pass.
+
+### Added
+
+- **Local Cloud Spanner Emulator Docker harness (`test/db/spanner/`)** (#3383): added a pinned `Dockerfile` (`gcr.io/cloud-spanner-emulator/emulator:1.5.63`) and `README.md` with build/run/teardown steps, sample `FinGraph` seeding, and locally verified `spanner_gql` / `spanner_gql_to_df` examples for e2e testing of `graphistry/plugins/spanner.py`.
+- **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
+
+### Docs
+
+- **Local TigerGraph harness (`test/db/tigergraph/`)** (#3379): a Dockerfile pinned to `tigergraph/community:4.3.1` and a README with build, run, seed and teardown commands, and `g.gsql_endpoint(...)` examples with their verified output.
+- **Local Kusto emulator harness (`test/db/kusto/`)** (#3381): a Dockerfile pinned to Microsoft's `kustainer-linux` emulator and a README with build, run and teardown commands, a sample table, and `g.kql(...)` and `g.kusto_graph(...)` examples with their verified output.
+
+- **Local Gremlin Server harness (`test/db/gremlin/`)** (#3380): a Dockerfile pinned to `tinkerpop/gremlin-server:3.8.3` and a README with build, run and teardown commands, a seed graph, and `g.gremlin(...)` examples with their verified output.
+
+### Fixed
+- **GFQL Polars one-hop queries beside an index that cannot serve them**: with index policy `use`, a one-hop pattern such as `MATCH (a {id: 0})-[e]-(b) RETURN count(DISTINCT b.id)` on a graph holding only a forward adjacency index left the single-pass lane and ran the full chain, 2-4x slower than with no index. The lane now steps aside only when the resident adjacency indexes cover the hop's direction or a property or type-segment index is resident; `auto`, `force` and `off` are unchanged, and results are unchanged (#3224).
+
+- Cypher `MATCH (a)-[:R|S]->(b) RETURN b.id`, node type membership filters (`MATCH (a) WHERE a.type IN ['P', 'Q']`, `n({"type": is_in(['P', 'Q'])})`), and direct helpers (`filter_nodes_by_dict`, `filter_edges_by_dict`, eager `hop(edge_match=...)`) now match label-flag unions on tables with `label__*` columns across pandas, Polars (eager/lazy), and cuDF (boolean and 0/1 integer flags). A row with multiple matching labels matches once, a `type` column still takes precedence, strict mode and bound-schema checks name the missing label, and plain-list `{"type": [...]}` / `{"labels": is_in(...)}` / `RETURN type(r)` behavior is unchanged.
+
+- **Spanner `configure_spanner(project_id=..., instance_id=..., database_id=...)` argument order** (#3408): `init_spanner_client()` now calls `spanner_dbapi.connection.connect(cfg.instance_id, cfg.database_id, project=cfg.project_id)` (and forwards `project=cfg.project_id` when `credentials_file` is also set) instead of passing `(cfg.project_id, cfg.instance_id, cfg.database_id)` positionally, which previously failed with `404 Instance not found`.
+
+- **GFQL `GfqlIndexRegistry.is_empty()` and `without("node_type_segment")`** (#3382): `is_empty()` now accounts for `degrees`, `categories`, `endpoint_rows`, and `temporal_text` sidecars, and `without("node_type_segment")` clears `node_type_segments` instead of acting as a no-op. Also clarified the bound-frame immutability/recovery contract in `nan_clean.py` and `node_dtypes_memo.py` with stateful in-place mutation and recovery tests.
+
+- **GFQL two-star grouped count alias collisions** (#3147): projecting a grouped node property under an alias matching an edge attribute, edge endpoint, or internal temporary column (such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS type ORDER BY type ASC`) no longer reads edge values or raises column-collision errors on pandas, Polars eager, or Polars `LazyFrame`.
+
+- **GFQL Polars GPU nanosecond timestamp traversals** (#3160): equality and range filters on `Datetime("ns")` columns in `polars-gpu` traversals—such as `g.gfql([n(), e_forward({"time": "2026-01-01T12:30:01.123"}), n()], engine="polars-gpu")` or `g.gfql("MATCH (a)-[r {time: '2026-01-01T12:30:01.123'}]->(b) RETURN r.eid", engine="polars-gpu")`—no longer drop matching rows.
+
+- **GEXF edge ids and node-only round trips** (#3248): `to_gexf()` no longer writes the same XML edge id twice when edges are unbound and the pandas index repeats a label, as `pd.concat` leaves it; it falls back to positional ids, and a unique index keeps its labels. Reading a GEXF file with an empty `<edges/>` element, as a node-only export writes it, now returns the source and target columns, so the graph exports again instead of raising `Missing edge endpoint columns`.
+
+- **`circle_layout(partition_by=..., bounding_box=...)` with colliding column names**: avoid `KeyError` when `g._nodes` already has `cx`/`cy`/`w`/`h` columns and `ValueError` when `partition_by` is one of `cx`/`cy`/`w`/`h` or `bounding_box` has an index named `partition_key`.
+
+- **`layout_graphviz()` on nodes that already have `x`/`y`** (#3330): positions from an earlier layout are now replaced. Before, for example, `g.layout_igraph('fr').layout_graphviz('dot')` returned `x_x`, `y_x`, `x_y`, `y_y` and no `x`/`y`, so bound positions pointed at missing columns.
+
+- **GraphBLAS `square_clustering` and `bethe_hessian_matrix` count each node pair once**: repeated or two-way edges were summed into a weight of 2 or more, and self-loops gave `square_clustering` values such as `-1.0` or `4.0`. Both now match the same simple graph.
+
+- **TigerGraph `gsql_endpoint()` encodes its arguments**: a value containing `&`, `#`, `+` or `%` reached the query changed, and `&` or `#` could also drop the arguments after it. Pass raw values; an already percent-encoded value is now sent literally.
+
+- **GFQL Cypher on pandas keeps booleans distinct from integers** (#3247): `DISTINCT`, grouping and `count(DISTINCT)` no longer merge `true` with `1` in a mixed object column.
+
+- **GFQL on pandas with repeated edge DataFrame index labels** (#3338): when no explicit edge ID column is bound, `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= 2 }", engine="pandas")` and `g.hop(...)` now assign unique positional internal edge IDs instead of reusing `edges.index`, preventing unrelated or duplicate edges from being pulled into the result while keeping caller indexes unchanged.
+
+- `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
+
+- **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
+
+### Changed
+
+- **Optional ML `TYPE_CHECKING` imports in `feature_utils` and `Plottable`** (#574): removed redundant `try/except` fallback reassignments inside `if TYPE_CHECKING:` (which caused `mypy` `[misc]` and `[assignment]` errors when `sklearn`, `sentence_transformers`, `skrub`, `umap`, or `cugraph` are installed), dropped unused `TYPE_CHECKING` imports (`GapEncoder`, `SimilarityEncoder`, `BaseEstimator`, `TransformerMixin`), added `from __future__ import annotations` in `graphistry/feature_utils.py`, and widened `process_nodes_dataframes`'s encoder return slots to `Union[TableVectorizer, FunctionTransformer, Embedding]` and `Union[TableVectorizer, FunctionTransformer]`.
+
+## [0.63.3] - 2026-12-30
+
+### Added
+
+- Set `GRAPHISTRY_LOG_LEVEL` to configure PyGraphistry logging independently of other libraries. An explicit `verbose` argument takes precedence, and `LOG_LEVEL` remains the fallback (#3242).
+
+### Fixed
+
+- On pandas, GFQL `OPTIONAL MATCH` preserves 64-bit integer node IDs above 2^53 in magnitude when a result also contains unmatched rows (#3335).
+
+- PyGraphistry respects handlers on parent loggers to prevent duplicate log messages (#3242).
+
+- **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
+
+- **GFQL Cypher quantifier/comprehension variable named like a property** (#3288): `MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id` returned every node, because binding the loop variable overwrote the `score` column that `n.score` reads. The loop variable now binds under a fresh internal column when its name collides with an existing column, so `n.score` keeps reading the property in `any`/`all`/`none`/`single` and list comprehensions.
+
+- **GFQL Cypher `substring()` rejects negative start/length on pandas** (#3331): `MATCH (n) RETURN substring(n.s, -1) AS v` and `substring(n.s, 0, -1)` now raise a clear error instead of reading the negative value as a Python slice; non-negative calls such as `substring(n.s, 1, 2)` are unchanged.
+
+- GFQL `rows()` clears the uploaded dataset ID, URL and invalid file IDs on pandas and Polars. Unchanged node rows can reuse their node file. The original graph keeps its upload information (#3278).
+
+- `plot()` and `upload()` respect the validation mode, column names, dtypes and categorical dictionaries when reusing a cached pandas-to-Arrow conversion (Refs #3206).
+
+- On pandas, undirected multi-hop queries now work when the node ID column is named `index` or shares a name with an edge endpoint (#3076).
+
+### Changed
+
+- **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
+
+### Tests
+
+- **GFQL string expressions on pandas and Polars** (#3303, #3263): check string functions and operators in `RETURN` and `WHERE` on pandas, eager Polars and lazy Polars against hand-written rows or exact errors. One strict expected failure remains. `MATCH (n) WHERE toUpper(n.s) = 'SS' RETURN n.id` misses `'ß'` on pandas 3 (#1802).
+
+- Check the ordering of object keys in the GFQL index against `np.argsort` on the installed NumPy version, including 2.6 (#3296).
+
+## [0.63.2] - 2026-12-29
+
+### Fixed
 - **GEXF export rejects node ids that collide as XML text** (#3289): ids such as `1` and `"1"`, or `b"a"` and `"b'a'"`, passed the raw uniqueness check and were both written with the same node `id`, replacing any existing file at the target path with XML the reader then refused. Export now checks the exact text it writes for each node id, keeps the raw duplicate check (`1` vs `True` still rejected), and raises before touching the destination. Ids whose written text differs, such as `b"a"` and `"a"`, still export and round-trip.
 
 - `hypergraph(engine='polars')` and `hypergraph(engine='polars-gpu')` raise a `ValueError` that says the engine is not supported and names `engine='auto'` and `'pandas'` for Polars frames (#1775). They failed with `AttributeError: 'ValueError' object has no attribute 'copy'`.
@@ -23,7 +119,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
-- Document external PR queue ownership, conditional decisions and handoffs in the review skills.
+- Refresh the Twitter and GPlus PageRank benchmarks with CPU and GPU timings, charts and examples (#3308).
+- Document external PR queue ownership, conditional decisions and handoffs, and how to screen drafts and verify fast paths, in the review skills (#3194, #3323).
 
 ## [0.63.1] - 2026-12-28
 
