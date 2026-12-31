@@ -270,3 +270,105 @@ def test_prepare_dense_graph_input_rejects_unknown_dense_vid_endpoint():
 
     with pytest.raises(ValueError, match="edge endpoint ID is not present in node IDs"):
         prepare_dense_graph_input(graph, use_vids=True, params={})
+
+
+def _polars_frames(ids, src, dst):
+    pl = pytest.importorskip("polars")
+    return pl.DataFrame({"id": ids}), pl.DataFrame({"s": src, "d": dst})
+
+
+def _force_threads(monkeypatch, pl, value):
+    monkeypatch.setattr(pl, "thread_pool_size", lambda: value)
+
+
+@pytest.mark.parametrize(
+    "ids,src,dst",
+    [
+        (["z", "a", "m"], ["a", "z", "a"], ["m", "a", "z"]),
+        ([10, 30, 20], [30, 10, 30], [20, 10, 30]),
+        ([0, 1], [0, 1], [1, 0]),
+    ],
+)
+def test_polars_replace_strict_fast_path_matches_arrow(monkeypatch, ids, src, dst):
+    pl = pytest.importorskip("polars")
+    nodes, edges = _polars_frames(ids, src, dst)
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    _force_threads(monkeypatch, pl, 8)
+    fast = prepare_dense_graph_input(graph, use_vids=False, params={})
+
+    _force_threads(monkeypatch, pl, 1)
+    arrow = prepare_dense_graph_input(graph, use_vids=False, params={})
+
+    assert fast.src_ids.dtype == np.int64 and fast.dst_ids.dtype == np.int64
+    assert fast.src_ids.ndim == 1 and fast.dst_ids.ndim == 1
+    assert fast.src_ids.flags.c_contiguous and fast.dst_ids.flags.c_contiguous
+    assert np.array_equal(fast.src_ids, arrow.src_ids)
+    assert np.array_equal(fast.dst_ids, arrow.dst_ids)
+
+
+def test_polars_replace_strict_fast_path_engages_only_with_threads(monkeypatch):
+    pl = pytest.importorskip("polars")
+    from graphistry.plugins import _cpu_graph_substrate as substrate
+
+    nodes, edges = _polars_frames(["a", "b"], ["b"], ["a"])
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    engaged = []
+    original = substrate._polars_replace_strict_pair
+
+    def spy(*args, **kwargs):
+        out = original(*args, **kwargs)
+        engaged.append(out is not None)
+        return out
+
+    monkeypatch.setattr(substrate, "_polars_replace_strict_pair", spy)
+
+    _force_threads(monkeypatch, pl, 1)
+    prepare_dense_graph_input(graph, use_vids=False, params={})
+    assert engaged == [False]
+
+    _force_threads(monkeypatch, pl, 8)
+    prepare_dense_graph_input(graph, use_vids=False, params={})
+    assert engaged == [False, True]
+
+
+@pytest.mark.parametrize(
+    "ids,src,dst,message",
+    [
+        (["a", "a"], ["a"], ["a"], "duplicate node IDs are not supported by test"),
+        (["a", None], ["a"], ["a"], "test cannot preserve null node IDs"),
+        (["a", "b"], ["a"], [None], "test cannot preserve null edge endpoint IDs"),
+        (["a", "b"], ["a"], ["missing"], "unknown endpoint IDs"),
+    ],
+)
+def test_polars_replace_strict_validation_contract(monkeypatch, ids, src, dst, message):
+    pl = pytest.importorskip("polars")
+    nodes, edges = _polars_frames(ids, src, dst)
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    _force_threads(monkeypatch, pl, 8)
+    with pytest.raises(ValueError, match=message):
+        prepare_dense_graph_input(graph, use_vids=False, params={}, plugin_name="test")
+
+
+def test_polars_replace_strict_empty_nodes_rejects_edges(monkeypatch):
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": pl.Series([], dtype=pl.String)})
+    edges = pl.DataFrame({"s": ["a"], "d": ["a"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    _force_threads(monkeypatch, pl, 8)
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        prepare_dense_graph_input(graph, use_vids=False, params={})
+
+
+def test_polars_replace_strict_empty_edges(monkeypatch):
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": ["a", "b"]})
+    edges = pl.DataFrame({
+        "s": pl.Series([], dtype=pl.String),
+        "d": pl.Series([], dtype=pl.String),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    _force_threads(monkeypatch, pl, 8)
+    out = prepare_dense_graph_input(graph, use_vids=False, params={})
+    assert out.src_ids.shape == (0,) and out.dst_ids.shape == (0,)
+    assert out.src_ids.dtype == np.int64 and out.dst_ids.dtype == np.int64
