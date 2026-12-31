@@ -130,6 +130,10 @@ def _filter_dict_to_json(filter_dict: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# Call params that hold a filter dict, so their values can be predicates as in n() and e_forward().
+_CALL_FILTER_PARAMS = ('filter_dict', 'source_node_match', 'edge_match', 'destination_node_match')
+
+
 def _edge_from_json_kwargs(d: Dict[str, Any]) -> Dict[str, Any]:
     return {
         'edge_match': maybe_filter_dict_from_json(d, 'edge_match'),
@@ -267,7 +271,7 @@ class ASTNode(ASTObject):
             .nodes(lambda g_dynamic: g_dynamic._nodes.query(self.query) if self.query is not None else g_dynamic._nodes)
         )
         if g._edges is not None:
-            out_g = out_g.edges(g._edges[:0])
+            out_g = out_g.edges(g._edges.head(0))
         if target_wave_front is not None:
             assert g._node is not None
             reduced_nodes = safe_merge(cast(DataFrameT, out_g._nodes), target_wave_front[[g._node]], on=g._node, how='inner')
@@ -1448,7 +1452,10 @@ class ASTCall(ASTObject):
         return {
             'type': 'Call',
             'function': self.function,
-            'params': self.params
+            'params': {
+                k: _filter_dict_to_json(v) if k in _CALL_FILTER_PARAMS and isinstance(v, dict) else v
+                for k, v in self.params.items()
+            }
         }
     
     @classmethod
@@ -1469,9 +1476,15 @@ class ASTCall(ASTObject):
             call = ASTCall.from_json(call_json)
         """
         assert 'function' in d, "Call missing function"
+        params = d.get('params', {})
+        if isinstance(params, dict):
+            params = {
+                k: maybe_filter_dict_from_json(params, k) if k in _CALL_FILTER_PARAMS and isinstance(v, dict) else v
+                for k, v in params.items()
+            }
         out = cls(
             function=d['function'],
-            params=d.get('params', {})
+            params=params
         )
         if validate:
             out.validate()

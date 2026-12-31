@@ -50,11 +50,12 @@ body:
     id: engines
     attributes:
       label: Engines affected
-      description: Which GFQL engines the change can touch (GPU engines can be left to maintainers).
+      description: Select affected backends. GPU implementations require contributor-run hardware evidence. Offer a separate CPU reference task where useful.
       multiple: true
       options:
         - pandas
         - Polars (CPU)
+        - cuGraph
         - cuDF
         - polars-gpu
         - not GFQL

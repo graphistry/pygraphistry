@@ -1,4 +1,4 @@
-"""GraphistryClient reports through the module logger, not print() (#2534)."""
+"""GraphistryClient logs its warnings (#2534) and prints the SSO login steps, which the user must see (#2955)."""
 
 import logging
 import sys
@@ -59,18 +59,17 @@ def test_nodexl_engine_warning_is_logged_not_printed(
     assert capsys.readouterr().out == ""
 
 
-def test_sso_display_instructions_are_logged(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+def test_sso_display_instructions_are_printed(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     display = _install_fake_ipython(monkeypatch)
     client = _client()
 
-    with caplog.at_level(logging.INFO, logger=LOGGER):
-        result = client._handle_auth_url("https://example.com/sso", None, "display")
+    result = client._handle_auth_url("https://example.com/sso", None, "display")
 
     assert result is None
     display.assert_called_once()
-    assert _messages(caplog, logging.INFO) == [
+    assert capsys.readouterr().out.splitlines() == [
         "Please click the above URL to open browser to login",
         "If you cannot see the URL, please open browser, browse to this URL: https://example.com/sso",
         "Please close browser tab after SSO login to back to notebook",
@@ -78,43 +77,41 @@ def test_sso_display_instructions_are_logged(
     ]
 
 
-def test_sso_browser_instructions_are_logged(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+def test_sso_browser_instructions_are_printed(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _plain_client(monkeypatch)
     open_browser = mock.Mock()
     monkeypatch.setitem(sys.modules, "webbrowser", types.SimpleNamespace(open=open_browser))
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
 
-    with caplog.at_level(logging.INFO, logger=LOGGER):
-        result = client._handle_auth_url("https://example.com/sso", None, "browser")
+    result = client._handle_auth_url("https://example.com/sso", None, "browser")
 
     assert result is None
     open_browser.assert_called_once_with("https://example.com/sso")
-    assert _messages(caplog, logging.INFO) == [
+    assert capsys.readouterr().out.splitlines() == [
         "Please minimize browser after your SSO login and go back to pygraphistry",
         "Please run graphistry.sso_get_token() to complete the authentication",
     ]
 
 
-def test_sso_plain_instructions_are_logged(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+def test_sso_plain_instructions_are_printed(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _plain_client(monkeypatch)
 
-    with caplog.at_level(logging.INFO, logger=LOGGER):
-        result = client._handle_auth_url("https://example.com/sso", None, None)
+    result = client._handle_auth_url("https://example.com/sso", None, None)
 
     assert result is None
-    assert _messages(caplog, logging.INFO) == [
+    assert capsys.readouterr().out.splitlines() == [
         "Please open a browser, browse to this URL, and sign in: https://example.com/sso",
         "After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication",
         "Please run graphistry.sso_get_token() to complete the authentication",
     ]
 
 
-def test_sso_countdown_and_success_are_logged(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+def test_sso_countdown_and_success_are_printed(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_fake_ipython(monkeypatch)
     client = _plain_client(monkeypatch)
@@ -126,13 +123,12 @@ def test_sso_countdown_and_success_are_logged(
     client._maybe_switch_org = mock.Mock()  # type: ignore[method-assign]
     client.api_token = mock.Mock(return_value="token")  # type: ignore[method-assign]
 
-    with caplog.at_level(logging.INFO, logger=LOGGER):
-        result = client._handle_auth_url("https://example.com/sso", 5, None)
+    result = client._handle_auth_url("https://example.com/sso", 5, None)
 
     assert result == "token"
     assert client.session.org_name == "org-name"
     assert client.session.sso_state is None
-    assert _messages(caplog, logging.INFO) == [
+    assert capsys.readouterr().out.splitlines() == [
         "Please open a browser, browse to this URL, and sign in: https://example.com/sso",
         "After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication",
         "Waiting for token : 5 seconds ...",
@@ -140,8 +136,8 @@ def test_sso_countdown_and_success_are_logged(
     ]
 
 
-def test_sso_timeout_is_logged(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+def test_sso_timeout_is_printed(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_fake_ipython(monkeypatch)
     client = _plain_client(monkeypatch)
@@ -149,28 +145,26 @@ def test_sso_timeout_is_logged(
     client.session = types.SimpleNamespace(org_name=None, sso_state="state")  # type: ignore[assignment]
     client._sso_get_token = mock.Mock(return_value=(None, None))  # type: ignore[method-assign]
 
-    with caplog.at_level(logging.INFO, logger=LOGGER):
-        result = client._handle_auth_url("https://example.com/sso", 1, None)
+    result = client._handle_auth_url("https://example.com/sso", 1, None)
 
     assert result is None
-    assert _messages(caplog, logging.INFO)[-1] == (
+    assert capsys.readouterr().out.splitlines()[-1] == (
         "Please run graphistry.sso_get_token() to complete the authentication "
         "after you have authenticated via SSO"
     )
 
 
-def test_register_sso_entry_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+def test_register_sso_entry_is_printed(capsys: pytest.CaptureFixture) -> None:
     client = GraphistryClient()
     client.sso_login = mock.Mock(return_value=None)  # type: ignore[method-assign]
 
-    with caplog.at_level(logging.INFO, logger=LOGGER):
-        result = client.register(org_name="org-name")
+    result = client.register(org_name="org-name")
 
     assert result is client
     client.sso_login.assert_called_once_with(
         "org-name", None, sso_timeout=50, sso_opt_into_type=None
     )
-    assert _messages(caplog, logging.INFO) == [MSG_REGISTER_ENTER_SSO_LOGIN]
+    assert capsys.readouterr().out.splitlines() == [MSG_REGISTER_ENTER_SSO_LOGIN]
 
 
 def test_refresh_expired_token_warning_is_logged(

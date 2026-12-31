@@ -148,7 +148,7 @@ def test_polars_gpu_count_distinct_keeps_pre_26_10_plan(monkeypatch):
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
     from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _agg_expr
 
-    monkeypatch.setattr("graphistry.compute.gfql.cudf_compat.cudf_version", lambda: (25, 10))
+    monkeypatch.setattr("graphistry.compute.gfql.cudf_compat.cudf_polars_version", lambda: (25, 10))
     with target_mode(ExecutionTarget.GPU):
         expr = _agg_expr("count_distinct", "value", ["value"], "n", {"value": pl.Int64})
     assert expr is not None

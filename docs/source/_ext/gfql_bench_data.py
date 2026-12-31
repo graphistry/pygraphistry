@@ -244,6 +244,12 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
                     key, ', '.join(sorted(missing_operands))))
             continue
 
+        if gfql_pagerank_key_re.match(key):
+            for operand in operand_cells:
+                if (operand.get('run') != cell.get('run')
+                        or operand.get('measurement_contract') != cell.get('measurement_contract')):
+                    problems.append(f'cells.{key}: PageRank timings must share a run and workload')
+
         raw_profiles = [cell.get('measurement_profile')] + [
             operand.get('measurement_profile') for operand in operand_cells
         ]
@@ -295,6 +301,7 @@ class State:
         self.provenance: typing.Dict[str, typing.List[str]] = {}
         self.disclosed: typing.List[str] = []
         self.stale_keys: typing.Set[str] = set()
+        self.stale_runs_logged: typing.Set[str] = set()
 
         policy = _obj(payload.get('policy'), 'policy')
         max_age = policy.get('max_age_days')
@@ -409,8 +416,7 @@ def check_reference(state: State, key: str, docname: str, lineno: int,
             if reasons and not state.remeasure_issue:
                 state.fail(
                     '{}:{}: {!r} is stale but policy.remeasure_issue is missing; stale '
-                    'numbers stay published only with their measured date, staleness label, '
-                    'and linked re-measure issue'.format(docname, lineno, key))
+                    'numbers stay published only while a re-measure issue tracks them'.format(docname, lineno, key))
             elif reasons:
                 state.stale_keys.add(key)
 
