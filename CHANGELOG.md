@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **CPU graph conversion observability (`_cpu_graph_substrate` and GraphBLAS)** (#3396): emit opt-in OpenTelemetry spans, `DEBUG` logs, and GFQL `index_trace()` / `gfql_explain()` steps reporting `lookup_path`, bounded PII-safe `fallback_reason`, input dtypes, `matrix_build_path`, and lazy `DenseGraphInput.pairs` materialization without altering `gfql_explain()` index summaries.
 
+### Tests
+
+- **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance
