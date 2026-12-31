@@ -363,8 +363,12 @@ def test_cpu_substrate_otel_zero_overhead_when_disabled(monkeypatch, caplog):
     def _forbid_otel_span(*_args, **_kwargs):
         raise AssertionError("otel_span must not be called when otel_enabled() is False")
 
+    def _forbid_dtype_format(*_args, **_kwargs):
+        raise AssertionError("_series_dtype_str must not be called when tracing, spans, and debug are disabled")
+
     monkeypatch.setattr(sub, "otel_enabled", lambda: False)
     monkeypatch.setattr(sub, "otel_span", _forbid_otel_span)
+    monkeypatch.setattr(sub, "_series_dtype_str", _forbid_dtype_format)
 
     g = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
         pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
@@ -374,6 +378,54 @@ def test_cpu_substrate_otel_zero_overhead_when_disabled(monkeypatch, caplog):
         _ = prepared.pairs
         sub.dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["a"]), plugin_name="test_plugin")
     assert caplog.records == []
+
+
+def test_cpu_substrate_polars_enum_dtype_redacts_categories(monkeypatch, caplog):
+    pl = pytest.importorskip("polars")
+    import logging
+    from contextlib import contextmanager
+    import graphistry.plugins._cpu_graph_substrate as sub
+    from graphistry.compute.gfql.index.api import index_trace
+
+    spans = []
+
+    @contextmanager
+    def _fake_otel_span(name: str, attrs=None):
+        span = _FakeSpan(name, attrs)
+        spans.append(span)
+        yield span
+
+    monkeypatch.setattr(sub, "otel_enabled", lambda: True)
+    monkeypatch.setattr(sub, "otel_span", _fake_otel_span)
+
+    secret = "UNUSED_CONTROL_37"
+    dtype = pl.Enum(["A", "B", secret])
+    nodes = pl.DataFrame({"id": pl.Series(["A", "B"], dtype=dtype)})
+    edges = pl.DataFrame(
+        {
+            "s": pl.Series(["A"], dtype=dtype),
+            "d": pl.Series(["B"], dtype=dtype),
+        }
+    )
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    with caplog.at_level(logging.DEBUG, logger=sub.logger.name):
+        with index_trace() as steps:
+            prepare_dense_graph_input(g, False, {}, plugin_name="test_plugin")
+        sub.dense_endpoint_ids(nodes["id"], edges["s"], plugin_name="test_plugin")
+
+    assert len(steps) == 1
+    assert steps[0]["node_dtype"] == "Enum"
+    assert steps[0]["source_dtype"] == "Enum"
+    assert steps[0]["destination_dtype"] == "Enum"
+    assert secret not in str(steps)
+    assert secret not in caplog.text
+    assert secret not in str([s.attrs for s in spans])
+    assert spans[0].attrs["graphistry.node_dtype"] == "Enum"
+    assert spans[0].attrs["graphistry.source_dtype"] == "Enum"
+    assert spans[0].attrs["graphistry.destination_dtype"] == "Enum"
+    assert spans[-1].attrs["graphistry.node_dtype"] == "Enum"
+    assert spans[-1].attrs["graphistry.endpoint_dtype"] == "Enum"
 
 
 def test_graphblas_conversion_paths_otel_and_trace_step(monkeypatch, caplog):

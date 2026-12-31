@@ -28,9 +28,27 @@ logger = setup_logger(__name__)
 
 
 def _series_dtype_str(series: "GraphSeries") -> str:
-    if isinstance(series, pd.Series) or is_polars_series(series):
-        return str(series.dtype)
-    return type(series).__name__
+    """Return a bounded, value-free dtype name safe for traces, logs, and spans."""
+    if is_polars_series(series):
+        dtype = series.dtype
+        name = dtype.__name__ if isinstance(dtype, type) else type(dtype).__name__
+        return name[:64]
+    if isinstance(series, pd.Series):
+        dtype = series.dtype
+        if isinstance(dtype, np.dtype):
+            if dtype.names is not None:
+                return "structured"
+            return str(dtype.name)[:64]
+        if isinstance(dtype, pd.CategoricalDtype):
+            return "category"
+        if isinstance(dtype, pd.ArrowDtype):
+            return f"arrow:{type(dtype.pyarrow_dtype).__name__}"[:64]
+        if isinstance(dtype, (pd.StringDtype, pd.BooleanDtype)) or isinstance(
+            dtype, pd.core.arrays.masked.BaseMaskedDtype
+        ):
+            return str(dtype.name)[:64]
+        return type(dtype).__name__[:64]
+    return type(series).__name__[:64]
 
 
 def _format_fallback_reason(exc: BaseException) -> str:
@@ -489,40 +507,45 @@ def prepare_dense_graph_input(
         src_ids = np.ascontiguousarray(src, dtype=np.int64)
         dst_ids = np.ascontiguousarray(dst, dtype=np.int64)
 
-        node_dtype = _series_dtype_str(node_series)
-        source_dtype = _series_dtype_str(source_series)
-        destination_dtype = _series_dtype_str(destination_series)
-        if span is not None:
-            span.set_attribute("graphistry.lookup_path", lookup_path)
-            if fallback_reason is not None:
-                span.set_attribute("graphistry.fallback_reason", fallback_reason)
-            span.set_attribute("graphistry.node_dtype", node_dtype)
-            span.set_attribute("graphistry.source_dtype", source_dtype)
-            span.set_attribute("graphistry.destination_dtype", destination_dtype)
-            span.set_attribute("graphistry.pairs_materialized", False)
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(
-                "CPU graph substrate (%s): lookup_path=%s fallback_reason=%s "
-                "node_dtype=%s source_dtype=%s destination_dtype=%s pairs_materialized=%s",
-                plugin_name,
-                lookup_path,
-                fallback_reason,
-                node_dtype,
-                source_dtype,
-                destination_dtype,
-                False,
-            )
-        from graphistry.compute.gfql.index.api import record_cpu_graph_conversion
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        from graphistry.compute.gfql.index.api import _trace_active, record_cpu_graph_conversion
 
-        trace_step = record_cpu_graph_conversion(
-            plugin=plugin_name,
-            lookup_path=lookup_path,
-            fallback_reason=fallback_reason,
-            node_dtype=node_dtype,
-            source_dtype=source_dtype,
-            destination_dtype=destination_dtype,
-            pairs_materialized=False,
-        )
+        trace_active = _trace_active()
+        trace_step: Optional[IndexTraceStep] = None
+        if span is not None or debug_enabled or trace_active:
+            node_dtype = _series_dtype_str(node_series)
+            source_dtype = _series_dtype_str(source_series)
+            destination_dtype = _series_dtype_str(destination_series)
+            if span is not None:
+                span.set_attribute("graphistry.lookup_path", lookup_path)
+                if fallback_reason is not None:
+                    span.set_attribute("graphistry.fallback_reason", fallback_reason)
+                span.set_attribute("graphistry.node_dtype", node_dtype)
+                span.set_attribute("graphistry.source_dtype", source_dtype)
+                span.set_attribute("graphistry.destination_dtype", destination_dtype)
+                span.set_attribute("graphistry.pairs_materialized", False)
+            if debug_enabled:
+                logger.debug(
+                    "CPU graph substrate (%s): lookup_path=%s fallback_reason=%s "
+                    "node_dtype=%s source_dtype=%s destination_dtype=%s pairs_materialized=%s",
+                    plugin_name,
+                    lookup_path,
+                    fallback_reason,
+                    node_dtype,
+                    source_dtype,
+                    destination_dtype,
+                    False,
+                )
+            if trace_active:
+                trace_step = record_cpu_graph_conversion(
+                    plugin=plugin_name,
+                    lookup_path=lookup_path,
+                    fallback_reason=fallback_reason,
+                    node_dtype=node_dtype,
+                    source_dtype=source_dtype,
+                    destination_dtype=destination_dtype,
+                    pairs_materialized=False,
+                )
         return DenseGraphInput(
             graph=working,
             row_vids=row_vids,
