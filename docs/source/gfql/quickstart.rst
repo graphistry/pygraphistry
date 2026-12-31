@@ -94,8 +94,8 @@ Other install options
 Polars
 ~~~~~~
 
-Use the same bindings with Polars dataframes. For lazy input, pass
-``nodes.lazy()`` and ``edges.lazy()`` instead.
+Use Cypher to select a neighborhood, then count its outgoing edges with
+Polars. For lazy input, pass ``nodes.lazy()`` and ``edges.lazy()`` to ``Graph``.
 
 .. doc-test: skip
 
@@ -104,14 +104,16 @@ Use the same bindings with Polars dataframes. For lazy input, pass
    import gfql
    import polars as pl
 
-   nodes = pl.DataFrame({"id": ["a", "b", "c"]})
-   edges = pl.DataFrame({"src": ["a", "a"], "dst": ["b", "c"]})
+   nodes = pl.DataFrame({"id": ["a", "b", "c", "d"]})
+   edges = pl.DataFrame({"src": ["a", "a", "c"], "dst": ["b", "c", "d"]})
    g = gfql.Graph(nodes=nodes, edges=edges, node="id",
                   source="src", destination="dst")
-   print(g.gfql("MATCH (a)-[]->(b) RETURN b.id AS target", engine="polars").nodes)
+   links = g.gfql("GRAPH { MATCH (a {id: 'a'})-[e]->(b) }", engine="polars")
+   print(links.edges.group_by("src").len())
 
-The targets are still ``b`` and ``c``. With Polars inputs,
-``g.get_degrees().nodes`` returns a pandas dataframe.
+The query returns Polars dataframes for ``links.nodes`` and ``links.edges``.
+The grouped table has one row with ``src = "a"`` and ``len = 2``.
+The separate ``g.get_degrees().nodes`` helper returns a pandas dataframe.
 
 cuDF
 ~~~~
