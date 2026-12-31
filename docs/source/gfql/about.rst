@@ -8,43 +8,24 @@
    :width: 200px
    :align: center
 
-**GFQL (GraphFrame Query Language)** queries the dataframes in your Python workflow
-without an external graph database. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU. Use ``engine='polars-gpu'`` for GPU acceleration.
+Find people, follow transactions, and filter the results with Cypher or
+Python. Both syntaxes run on the dataframes you already have.
 
-In this guide, we'll explore the basics of GFQL in just 10 minutes. You'll learn how to:
+Choose a Python package
+-----------------------
 
-- Query and filter nodes and edges.
-- Chain multiple hops and apply predicates.
-- Use automatic GPU acceleration.
-- Integrate GFQL into your existing Python workflows.
-- Run GFQL and Python on remote GPUs and remote data.
+- For local queries, run ``python -m pip install gfql``. The
+  :doc:`quickstart` walks through a complete example, including visualization.
+- For the full PyGraphistry API, run ``python -m pip install graphistry``.
+  If you already use PyGraphistry, you can query your graphs directly.
 
-Introduction to GFQL
---------------------
-
-GFQL is an in-process graph query language built for developers and AI coding agents.
-For typical graph tasks it is faster, easier, and safer than reaching for a graph
-database (see :doc:`performance`), and it comes without the infrastructure that database
-vendors sell alongside the query language: no server to run, no second copy of the data
-to load, no connection to manage. GFQL queries the dataframes you already have, in
-memory, on CPU or GPU.
-
-**Key Benefits:**
-
-- **Dataframe-native:** queries run on the pandas, Polars, or cuDF frames you already
-  have and return dataframes. :doc:`engines` covers choosing one.
-- **Fast on CPU and GPU:** measured against Kuzu, Memgraph, Neo4j, and Spark GraphFrames
-  on :doc:`performance`.
-- **Easy:** one ``pip install``, then Cypher strings or Python chains. Nothing to deploy.
-- **Safe for agents:** queries are validated before they run, with structured error codes
-  an agent can act on. See :doc:`validation/fundamentals` and :doc:`validation/llm`.
-- **Interoperable:** part of the Python data science ecosystem, including PyGraphistry for
-  visualization.
+Both installs include pandas. See :doc:`engines` for Polars and GPU options.
+For query validation, see :doc:`validation/fundamentals` and :doc:`validation/llm`.
 
 Sample Dataset
 --------------
 
-Throughout this guide, we'll work with a graph representing people, companies, and transactions with risk indicators:
+Use the same people, company, and transactions for either package.
 
 .. raw:: html
 
@@ -56,7 +37,6 @@ Throughout this guide, we'll work with a graph representing people, companies, a
 .. code-block:: python
 
     import pandas as pd
-    import graphistry
 
     nodes_df = pd.DataFrame({
         'id': ['a', 'b', 'c', 'tx1', 'tx2'],
@@ -71,19 +51,38 @@ Throughout this guide, we'll work with a graph representing people, companies, a
         'interesting': [True, True, False, False, False],
     })
 
-    g = graphistry.edges(edges_df, 'src', 'dst').nodes(nodes_df, 'id')
+Build the graph with either package
+-----------------------------------
 
-Setting Up GFQL
----------------
+**With gfql**, use ``Graph`` to bind the tables. A query that returns rows
+exposes them as ``.nodes``. Call ``to_graphistry()`` to use the full API for
+the rest of this guide. It returns the underlying graph without copying the data.
 
-GFQL is part of the open-source ``graphistry`` library. Install it using pip:
+.. doc-test: skip
 
-::
+.. code-block:: python
 
-    pip install graphistry
+    import gfql
 
-The base installation includes pandas. See :doc:`engines` to install Polars or
-choose a GPU engine.
+    graph = gfql.Graph(nodes=nodes_df, edges=edges_df, node="id",
+                       source="src", destination="dst")
+    people = graph.gfql("MATCH (n {type: 'person'}) RETURN n.id AS id")
+    print(people.nodes)
+    g = graph.to_graphistry()
+
+**With PyGraphistry**, bind the same columns directly. Read returned rows
+from ``._nodes``.
+
+.. code-block:: python
+
+    import graphistry
+
+    g = graphistry.edges(edges_df, "src", "dst").nodes(nodes_df, "id")
+    people = g.gfql("MATCH (n {type: 'person'}) RETURN n.id AS id")
+    print(people._nodes)
+
+Both queries return the person IDs ``a`` and ``b``. Either path leaves you with
+a PyGraphistry graph named ``g`` for the following examples.
 
 Two Syntax Styles
 ------------------

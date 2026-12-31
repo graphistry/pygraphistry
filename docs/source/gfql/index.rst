@@ -3,9 +3,8 @@ GFQL: The Dataframe-Native Graph Query Language
 
 GFQL is a graph query language that runs directly on Python dataframes. It
 needs no graph database. The same query runs on pandas, Polars, cuDF (GPU), or
-Polars-GPU, and on a remote Graphistry server. Install it with
-``pip install graphistry``. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU.
-Use ``engine='polars-gpu'`` for GPU acceleration.
+Polars-GPU, and on a remote Graphistry server. Install ``gfql`` for local queries.
+If you already use ``graphistry``, call ``g.gfql(...)`` on your existing graph.
 
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
 steps. The Cypher syntax, ``g.gfql("MATCH (a)-[e]->(b) ...")``, covers a
@@ -18,7 +17,10 @@ compile to vectorized dataframe operations, so one machine handles graphs of
 Where to start
 --------------
 
-- **New to GFQL**: :doc:`about` (10 minutes), :doc:`overview`, then the
+- :doc:`quickstart` builds a graph from two dataframes, runs a query, and
+  shows how to draw the result locally or explore it on Graphistry Hub.
+- :doc:`about` shows how to use ``import gfql`` or ``import graphistry`` to
+  follow paths and filter a graph. Then read the :doc:`overview` or the
   :doc:`speedup case study <benchmark_filter_pagerank>`.
 - **Coming from Cypher**: :doc:`cypher` and :doc:`quick`, then
   :doc:`spec/cypher_mapping`.
@@ -37,6 +39,7 @@ the GFQL core engine and active development live today.
    :maxdepth: 1
    :caption: Start Here
 
+   quickstart
    about
    overview
    Speedup Case Study: vs Neo4j <benchmark_filter_pagerank>
