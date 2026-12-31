@@ -2,6 +2,11 @@
 
 > **Pilot status (#3317):** This directory is an opt-in pilot to eliminate `CHANGELOG.md` merge conflicts on routine pull requests. Existing `CHANGELOG.md` release rules remain in effect until rollout is approved.
 
+To try the format, preview a fragment locally before submitting your normal Development entry.
+Do not submit the same note in both places. Coordinate any live trial with a maintainer.
+The required CI workflow checks the whole directory, so a new file can conflict with an existing
+stem or bullet even when Git merges cleanly. Removing a file also rechecks the remaining notes.
+
 ## Adding a release note
 
 Create one Markdown file in `changelog.d/` named `<id-or-slug>.<category>.md`:
