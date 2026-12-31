@@ -134,7 +134,7 @@ The commit types are `fix()`, `feat()`, `infra()`, `garden()` / `refactor()`, `d
 * When adding features, add examples in the description
 * Add your `CHANGELOG.md` entry under `[Development]`. To reduce merge conflicts,
   place it near related entries in the same subsection when possible. Leave released sections unchanged.
-* We are testing [one file per note](changelog.d/README.md) to reduce merge conflicts. Try it locally with `python3 bin/changelog.py check`. Keep the Development entry in your pull request and leave out the duplicate fragment.
+* We are testing [one file per note](https://github.com/graphistry/pygraphistry/blob/develop/changelog.d/README.md) to reduce merge conflicts. Try it locally with `python3 bin/changelog.py check`. Keep the Development entry in your pull request and leave out the duplicate fragment.
 
 **Automation**
 
