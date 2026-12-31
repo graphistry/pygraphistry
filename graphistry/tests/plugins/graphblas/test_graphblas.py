@@ -143,6 +143,45 @@ def test_graphblas_jaccard_scores_explicit_original_id_pairs_and_cypher():
         graph.compute_graphblas("jaccard", directed=True, params={"ebunch": ebunch})
 
 
+@pytest.mark.parametrize("edges", [
+    [("a", "b"), ("b", "b"), ("c", "b"), ("a", "a"), ("c", "a")],
+    [("a", "b"), ("b", "c"), ("c", "d"), ("d", "a"), ("a", "a"), ("c", "c")],
+    [("a", "b"), ("b", "a"), ("b", "c"), ("c", "d"), ("d", "a"), ("a", "c")],
+    [("a", "b"), ("a", "b"), ("b", "c"), ("c", "d"), ("d", "a"), ("a", "c")],
+])
+def test_graphblas_square_clustering_counts_each_node_pair_once(edges):
+    pytest.importorskip("graphblas")
+    pytest.importorskip("graphblas_algorithms")
+    nx = pytest.importorskip("networkx")
+    import graphistry
+
+    graph = graphistry.edges(pd.DataFrame(edges, columns=["src", "dst"]), "src", "dst").materialize_nodes()
+    nodes = graph.compute_graphblas("square_clustering")._nodes
+    expected = nx.square_clustering(nx.Graph([(src, dst) for src, dst in edges if src != dst]))
+
+    assert dict(zip(nodes["id"], nodes["square_clustering"])) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("edges", [
+    [("a", "b"), ("b", "c"), ("c", "a"), ("c", "d"), ("b", "a"), ("d", "c")],
+    [("a", "b"), ("a", "b"), ("b", "c"), ("c", "a"), ("c", "d")],
+])
+def test_graphblas_bethe_hessian_counts_each_node_pair_once(edges):
+    pytest.importorskip("graphblas")
+    pytest.importorskip("graphblas_algorithms")
+    nx = pytest.importorskip("networkx")
+    pytest.importorskip("scipy")
+    import graphistry
+
+    graph = graphistry.edges(pd.DataFrame(edges, columns=["src", "dst"]), "src", "dst").materialize_nodes()
+    entries = graph.compute_graphblas("bethe_hessian_matrix", params={"r": 2.0})._edges
+    ids = sorted(graph._nodes["id"])
+    expected = nx.bethe_hessian_matrix(nx.Graph(edges), r=2.0, nodelist=ids).toarray()
+    actual = entries.pivot(index="src", columns="dst", values="bethe_hessian_matrix").loc[ids, ids]
+
+    np.testing.assert_allclose(actual.fillna(0).to_numpy(), expected)
+
+
 def test_graphblas_core_number_maps_original_node_ids_and_rejects_unsupported_graphs():
     pytest.importorskip("graphblas")
     pytest.importorskip("graphblas_algorithms")
