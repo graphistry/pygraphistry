@@ -1435,7 +1435,7 @@ def _connected_join_two_star_fast_grouped_count(
                     na_position="first" if desc else "last",
                     kind="mergesort",
                 )
-        out_df = sorted_df  # type: ignore[assignment]
+        out_df = sorted_df
     if limit_value is not None:
         out_df = cast(DataFrameT, out_df.head(limit_value))
     if select_items is not None:
