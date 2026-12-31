@@ -164,8 +164,7 @@ def _plain_single_hop_polars(
     check_cols: Tuple[str, ...] = ()
     deferred_other: Optional[Tuple[str, ASTNode, Optional[Dict[str, object]]]] = None
     undir_bound: Optional[Tuple[bool, "pl.Series"]] = None
-    undir_single_bound_roles = False
-    bound_role_ids: Optional["pl.Series"] = None
+    single_bound_roles = None
     from_frame: Optional[DataFrameT] = None
     to_frame: Optional[DataFrameT] = None
     crowded = False
@@ -205,17 +204,18 @@ def _plain_single_hop_polars(
                 edges = edges.filter(forward_match)
             else:
                 reverse_match = is_in_ids(pl.col(dcol), from_ids) & is_in_ids(pl.col(scol), to_ids)
-                if e1.direction == "undirected" and from_has != to_has and needs_roles:
-                    undir_single_bound_roles = True
-                    bound_role_ids = from_ids if from_has else to_ids
-                role_pairs = edges.select([scol, dcol] if scol != dcol else [scol]) if needs_roles and not undir_single_bound_roles else None
                 masks = edges.select([forward_match.alias("__forward__"), reverse_match.alias("__reverse__")])
                 forward_mask = masks.get_column("__forward__")
                 reverse_mask = masks.get_column("__reverse__")
-                if role_pairs is not None:
+                if needs_roles and from_has != to_has:
+                    single_bound_roles = (
+                        from_ids if from_has else to_ids,
+                        edges.get_column(scol), edges.get_column(dcol),
+                        forward_mask, reverse_mask,
+                    )
+                elif needs_roles:
+                    role_pairs = edges.select([scol, dcol] if scol != dcol else [scol])
                     oriented_pairs = (role_pairs.filter(forward_mask), role_pairs.filter(reverse_mask))
-                if undir_single_bound_roles:
-                    pre_filter_endpoints = (edges.get_column(scol), edges.get_column(dcol))
                 edges = edges.filter(forward_mask | reverse_mask)
     else:
         from_col, to_col = (dcol, scol) if e1.direction == "reverse" else (scol, dcol)
@@ -285,7 +285,7 @@ def _plain_single_hop_polars(
     if record_unused_index:
         record_unused_adjacency(g, e1.direction, Engine.POLARS)
 
-    if undir_single_bound_roles or (
+    if single_bound_roles is not None or (
         e1.direction == "undirected" and from_has != to_has and open_reason is None and not needs_roles
     ):
         row_col = generate_safe_column_name("gfql_row", gf._nodes, prefix="__gfql_", suffix="__")
@@ -330,27 +330,19 @@ def _plain_single_hop_polars(
         stale_aliases = [a for a in (n0._name, n2._name) if a is not None and a != ncol and a in nodes.columns]
         if stale_aliases:
             nodes = nodes.drop(stale_aliases)
-        if undir_single_bound_roles:
-            assert bound_role_ids is not None
+        if single_bound_roles is not None:
+            bound_role_ids, pre_src, pre_dst, fwd_mask, rev_mask = single_bound_roles
             bound_alias = n0._name if from_has else n2._name
-            far_alias = n2._name if from_has else n0._name
-            far_members: Optional["pl.Series"] = None
-            if far_alias is not None and far_alias != ncol:
-                pre_src, pre_dst = pre_filter_endpoints
-                if from_has:
-                    far_values = pl.concat([pre_dst.filter(forward_mask), pre_src.filter(reverse_mask)])
-                else:
-                    far_values = pl.concat([pre_src.filter(forward_mask), pre_dst.filter(reverse_mask)])
-                far_keys = nodes.select(ncol).join(pl.DataFrame({ncol: far_values}), on=ncol, how="semi")
-                far_members = far_keys.get_column(ncol)
             for alias in (n0._name, n2._name):
                 if alias is None or alias == ncol:
                     continue
                 if alias == bound_alias:
                     role_ids = bound_role_ids
                 else:
-                    assert far_members is not None
-                    role_ids = far_members
+                    fwd_far, rev_far = (pre_dst, pre_src) if from_has else (pre_src, pre_dst)
+                    far_values = pl.concat([fwd_far.filter(fwd_mask), rev_far.filter(rev_mask)])
+                    far_keys = nodes.select(ncol).join(pl.DataFrame({ncol: far_values}), on=ncol, how="semi")
+                    role_ids = far_keys.get_column(ncol)
                 nodes = nodes.with_columns(is_in_ids(pl.col(ncol), role_ids).alias(alias))
         else:
             for alias, col, opposite in ((n0._name, scol, dcol), (n2._name, dcol, scol)):
@@ -359,7 +351,8 @@ def _plain_single_hop_polars(
                 if e1.direction != "undirected":
                     role_ids = edges.get_column(opposite if e1.direction == "reverse" else col).unique()
                 elif oriented_pairs is None:
-                    assert endpoints is not None
+                    if endpoints is None:
+                        raise RuntimeError("Missing endpoint IDs for undirected role assignment")
                     role_ids = endpoints
                 else:
                     forward_edges, reverse_edges = oriented_pairs

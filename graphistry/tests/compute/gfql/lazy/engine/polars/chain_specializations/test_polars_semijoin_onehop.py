@@ -41,7 +41,7 @@ def _case_frames(case: str) -> Tuple[pd.DataFrame, pd.DataFrame, Optional[str], 
     if case == "alias-tail":
         return NODES.assign(n=True, m=True), EDGES.assign(e=True), "eid", False, False
     if case == "row-col-collision":
-        return NODES.assign(**{"__gfql_row_0__": [9, 8, 7, 6, 5, 4]}), EDGES, "eid", False, False
+        return NODES.assign(**{"__gfql_gfql_row_0__": [9, 8, 7, 6, 5, 4]}), EDGES, "eid", False, False
     if case == "dup-node-ids":
         return pd.concat([NODES, NODES.iloc[[0]].assign(degree=9)], ignore_index=True), EDGES, "eid", False, False
     if case == "null-node-id":
@@ -52,6 +52,9 @@ def _case_frames(case: str) -> Tuple[pd.DataFrame, pd.DataFrame, Optional[str], 
         return (pd.DataFrame({"key": [1.0, float("nan"), 2.0, 6.0], "degree": [2, 2, 1, 5], "score": [0.9, 0.8, 0.2, 0.7]}),
                 pd.DataFrame({"s": [1.0, float("nan"), 2.0, 6.0], "d": [2.0, 2.0, 1.0, 1.0], "eid": [0, 1, 2, 3]}),
                 "eid", False, False)
+    if case == "bound-dangling":
+        return (pd.DataFrame({"key": [1, 2], "degree": [5, 1], "score": [0.9, 0.2]}),
+                pd.DataFrame({"s": [1], "d": [99], "eid": [0]}), "eid", False, False)
     if case == "empty-filtered":
         return pd.DataFrame({"key": [1, 2, 3], "degree": [0, 0, 0], "score": [0.1, 0.2, 0.3]}), \
                pd.DataFrame({"s": [1, 2], "d": [2, 3], "eid": [0, 1]}), "eid", False, False
@@ -65,11 +68,12 @@ def _case_frames(case: str) -> Tuple[pd.DataFrame, pd.DataFrame, Optional[str], 
 
 
 CASES = ["base", "alias-tail", "row-col-collision", "dup-node-ids", "null-node-id", "nan-node-id",
-         "empty-filtered", "chunked", "lazy", "same-endpoint-col"]
+         "bound-dangling", "empty-filtered", "chunked", "lazy", "same-endpoint-col"]
 
 
-def _graph(nodes, edges, edge_bind, lazy=False, chunked=False, same_col=False):
-    node_frame, edge_frame = pl.from_pandas(nodes), pl.from_pandas(edges)
+def _graph(nodes, edges, edge_bind, lazy=False, chunked=False, same_col=False, nan_to_null=True):
+    node_frame = pl.from_pandas(nodes, nan_to_null=nan_to_null)
+    edge_frame = pl.from_pandas(edges, nan_to_null=nan_to_null)
     if chunked and node_frame.height > 1:
         half = node_frame.height // 2
         node_frame = pl.concat([node_frame.slice(0, half), node_frame.slice(half)], rechunk=False)
@@ -96,7 +100,11 @@ def _general(graph, ops, cypher: bool = False):
 @pytest.mark.parametrize("cypher", [False, True], ids=["op-list", "cypher-pipeline"])
 def test_semijoin_onehop_matches_the_general_chain_exactly(case, side, named, cypher):
     nodes, edges, edge_bind, lazy, chunked = _case_frames(case)
-    graph = _graph(nodes, edges, edge_bind, lazy=lazy, chunked=chunked, same_col=(case == "same-endpoint-col"))
+    graph = _graph(nodes, edges, edge_bind, lazy=lazy, chunked=chunked,
+                   same_col=(case == "same-endpoint-col"), nan_to_null=(case != "nan-node-id"))
+    if case == "nan-node-id":
+        assert graph._nodes["key"].is_nan().sum() == 1
+        assert graph._edges["s"].is_nan().sum() == 1
     ops = _ops(side=side, named=named)
 
     def run(target):
@@ -115,8 +123,10 @@ def test_semijoin_onehop_matches_the_general_chain_exactly(case, side, named, cy
 @pytest.mark.parametrize("side", ["source", "destination"])
 @pytest.mark.parametrize("named", [True, False], ids=["named", "unnamed"])
 @pytest.mark.route_engaged("polars-plain")
-def test_semijoin_onehop_is_served_by_the_plain_lane(side, named, monkeypatch):
-    graph = _graph(NODES, EDGES, "eid")
+@pytest.mark.parametrize("case, expected", [("base", [1, 2, 3, 6]), ("bound-dangling", [])])
+def test_semijoin_onehop_is_served_by_the_plain_lane(side, named, case, expected, monkeypatch):
+    nodes, edges, edge_bind, _, _ = _case_frames(case)
+    graph = _graph(nodes, edges, edge_bind)
     ops = _ops(side=side, named=named)
     served: List[bool] = []
     real = pchain._plain_single_hop_polars
@@ -138,7 +148,7 @@ def test_semijoin_onehop_is_served_by_the_plain_lane(side, named, monkeypatch):
     monkeypatch.setattr(pl.DataFrame, "join", watch_join)
     result = graph.gfql(ops, engine="polars", index_policy="off")
     assert served and all(served)
-    assert result._nodes["key"].to_list() == [1, 2, 3, 6]
+    assert result._nodes["key"].to_list() == expected
     assert semi_joins == ([True, False] if named else [True])
 
 
