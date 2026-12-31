@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Polars chains with ids the node id type cannot hold** (Refs #2820): with `UInt32` node ids and `UInt64` edge endpoints, `g.gfql([n({"id": 10}), e_forward(), n()], engine="polars")` raised `InvalidOperationError` when any edge pointed at an id such as `2**32`. That edge now matches no node, as on pandas, and so does such an id in the `start_nodes` of a traversal. A node-only chain, which returns its `start_nodes` rows, still raises.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance
