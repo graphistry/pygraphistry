@@ -1418,7 +1418,24 @@ def _connected_join_two_star_fast_grouped_count(
     else:
         out_df = pd.DataFrame({agg_alias: [int(joined[left_count_col].sum())]})
     if order_keys:
-        out_df = cast(DataFrameT, out_df.sort_values(by=[key for key, _ in order_keys], ascending=[not desc for _, desc in order_keys]))
+        # openCypher NULL order: ASC nulls last, DESC nulls first; mergesort for mixed dirs.
+        first_desc = order_keys[0][1]
+        if len(order_keys) == 1 or all(desc == first_desc for _, desc in order_keys):
+            sorted_df = out_df.sort_values(
+                by=[key for key, _ in order_keys],
+                ascending=[not desc for _, desc in order_keys],
+                na_position="first" if first_desc else "last",
+            )
+        else:
+            sorted_df = out_df
+            for key, desc in reversed(order_keys):
+                sorted_df = sorted_df.sort_values(
+                    by=key,
+                    ascending=not desc,
+                    na_position="first" if desc else "last",
+                    kind="mergesort",
+                )
+        out_df = sorted_df
     if limit_value is not None:
         out_df = cast(DataFrameT, out_df.head(limit_value))
     if select_items is not None:
