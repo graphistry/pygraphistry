@@ -8,7 +8,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Fixed
+### Changed
 
 - **`time_ring_layout` over five or more years** (#2938): `g.time_ring_layout('t')` on up to 1,000 nodes with times from 2020-01-01 to 2029-01-01 raised `OverflowError`, because a ring wider than 365 days became a century. Such a ring now spans a whole number of years. Month and year axis labels now show the time at the ring's radius, so consecutive monthly rings no longer skip a month. Layouts with rings wider than 365 days change, and `format_label` receives calendar ring times.
 
