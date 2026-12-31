@@ -93,25 +93,26 @@ CHARTS: dict[str, Chart] = OrderedDict((
         title='Twitter: 81,306 nodes / 2.4M edges',
         subtitle='Warm pipeline \u2014 search, PageRank, search. Lower is better.',
         bars=(
-            Bar('Neo4j + GDS', 'neo', 'pagerank.twitter.neo4j_gds'),
-            Bar('GFQL Cypher on CPU (pandas + igraph)', 'cpu',
+            Bar('Neo4j + GDS (earlier run)', 'neo', 'pagerank.twitter.neo4j_gds'),
+            Bar('GFQL Cypher on CPU (pandas + GraphBLAS)', 'cpu',
                 'pagerank.twitter.gfql_cpu'),
             Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
                 'pagerank.twitter.gfql_gpu', 'pagerank.twitter.gfql_gpu_vs_gfql_cpu',
                 'faster than the GFQL CPU path'),
         ),
-        foot='Direct timings use different profiles; only the GFQL GPU/CPU ratio is valid.',
+        foot='GFQL times are medians of five runs after two warmups.',
     )),
     ('gplus_pipeline.svg', Chart(
         title='GPlus: 107,614 nodes / 30M edges',
         subtitle='Warm pipeline \u2014 search, PageRank, search. Lower is better.',
         bars=(
-            Bar('Neo4j + GDS', 'neo', 'pagerank.gplus.neo4j_gds'),
-            Bar('GFQL Cypher on CPU (pandas + igraph)', 'cpu', 'pagerank.gplus.gfql_cpu'),
+            Bar('Neo4j + GDS (earlier run)', 'neo', 'pagerank.gplus.neo4j_gds'),
+            Bar('GFQL Cypher on CPU (pandas + GraphBLAS)', 'cpu', 'pagerank.gplus.gfql_cpu'),
             Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
-                'pagerank.gplus.gfql_gpu'),
+                'pagerank.gplus.gfql_gpu', 'pagerank.gplus.gfql_gpu_vs_gfql_cpu',
+                'faster than the GFQL CPU path'),
         ),
-        foot='Direct timings span runs/profiles; the GPU arm selects a different node set.',
+        foot='GFQL times are medians of five runs after two warmups.',
     )),
 ))
 
