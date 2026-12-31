@@ -442,11 +442,37 @@ def test_every_chart_draws_only_published_cells(payload):
         key
         for chart in charts.CHARTS.values()
         for bar in chart.bars
-        for key in (bar.value, bar.ratio)
+        for key in (bar.value, bar.second, bar.ratio)
         if key is not None})
     assert referenced, 'the charts reference no benchmark cell at all'
     missing = [key for key in referenced if key not in payload['cells']]
     assert not missing, 'charts draw numbers pyg-bench does not publish: ' + '; '.join(missing)
+
+
+def test_twitter_process_ranges_are_descriptive(payload):
+    svg = charts.render('twitter_pipeline.svg', payload)
+    assert '0.891–0.892 s' in svg and '89.63–90.22 ms' in svg
+    assert '11.72 s' in svg and 'faster' not in svg and '<path' not in svg
+    assert 'DGX Spark' in svg and 'NVIDIA L4' in svg
+    assert '0.63.3' not in svg
+    for field, value in [('run', 'other'), ('unit', 'ms'), ('comparison_allowed', True),
+                         ('board_quotable', True), ('measurement_profile', 'other')]:
+        changed = json.loads(json.dumps(payload))
+        changed['cells']['pagerank.twitter.gfql_cpu_0634_ba'][field] = value
+        with pytest.raises(charts.ChartError):
+            charts.render('twitter_pipeline.svg', changed)
+
+
+def test_pagerank_notebook_matches_charts(payload):
+    notebook = os.path.join(DOCS_DIR, '..', 'demos', 'gfql',
+                            'benchmark_filter_pagerank_cpu_gpu.ipynb')
+    with open(notebook, encoding='utf-8') as stream:
+        cells = json.load(stream)['cells']
+    table = ''.join(cells[0]['source'])
+    for text in ('0.891–0.892 s', '89.63–90.22 ms', '11.72 s', '354.47 s', '34.47 s', '2.72 s'):
+        assert text in table
+    saved = [''.join(out['data']['image/svg+xml']) for out in cells[1]['outputs']]
+    assert saved == [charts.render(name, payload) for name in ('twitter_pipeline.svg', 'gplus_pipeline.svg')]
 
 
 def test_a_chart_over_an_unpublished_cell_fails(payload):

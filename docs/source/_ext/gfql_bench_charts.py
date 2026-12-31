@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import sys
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import NamedTuple
@@ -79,6 +80,7 @@ class Bar(NamedTuple):
     value: str | None
     ratio: str | None = None
     note: str = ''
+    second: str | None = None
 
 
 class Chart(NamedTuple):
@@ -91,28 +93,28 @@ class Chart(NamedTuple):
 CHARTS: dict[str, Chart] = OrderedDict((
     ('twitter_pipeline.svg', Chart(
         title='Twitter: 81,306 nodes / 2.4M edges',
-        subtitle='Warm pipeline \u2014 search, PageRank, search. Lower is better.',
+        subtitle='Separate 2026 sessions · GFQL ranges span two process medians · No matched speedup',
         bars=(
-            Bar('Neo4j + GDS (earlier run)', 'neo', 'pagerank.twitter.neo4j_gds'),
-            Bar('GFQL Cypher on CPU (pandas + GraphBLAS)', 'cpu',
-                'pagerank.twitter.gfql_cpu'),
-            Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
-                'pagerank.twitter.gfql_gpu', 'pagerank.twitter.gfql_gpu_vs_gfql_cpu',
-                'faster than the GFQL CPU path'),
+            Bar('Neo4j + GDS · DGX Spark · Jul 28 · Includes projection', 'neo',
+                'pagerank.twitter.neo4j_gds'),
+            Bar('GFQL CPU · GraphBLAS · DGX Spark · Dec 31', 'cpu',
+                'pagerank.twitter.gfql_cpu_0634_ab', second='pagerank.twitter.gfql_cpu_0634_ba'),
+            Bar('GFQL GPU · cuGraph · NVIDIA L4 · Dec 31', 'gpu',
+                'pagerank.twitter.gfql_gpu_0634_ab', second='pagerank.twitter.gfql_gpu_0634_ba'),
         ),
-        foot='GFQL times are medians of five runs after two warmups.',
+        foot='GFQL starts in memory. Sampled host checks could miss activity between observations.',
     )),
     ('gplus_pipeline.svg', Chart(
         title='GPlus: 107,614 nodes / 30M edges',
-        subtitle='Warm pipeline \u2014 search, PageRank, search. Lower is better.',
+        subtitle='DGX Spark · GB10 · GFQL in memory on Dec 29, 2026 · Earlier Neo4j reference',
         bars=(
-            Bar('Neo4j + GDS (earlier run)', 'neo', 'pagerank.gplus.neo4j_gds'),
+            Bar('Neo4j + GDS · DGX Spark · Aug 30, 2026 · Includes projection', 'neo', 'pagerank.gplus.neo4j_gds'),
             Bar('GFQL Cypher on CPU (pandas + GraphBLAS)', 'cpu', 'pagerank.gplus.gfql_cpu'),
             Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
                 'pagerank.gplus.gfql_gpu', 'pagerank.gplus.gfql_gpu_vs_gfql_cpu',
                 'faster than the GFQL CPU path'),
         ),
-        foot='GFQL times are medians of five runs after two warmups.',
+        foot='Only the paired GFQL timings share a measurement protocol.',
     )),
 ))
 
@@ -156,6 +158,19 @@ def _bar_path(x: float, y: float, width: float, height: float) -> str:
         b=_num(y + height - radius))
 
 
+def _process_range(payload: JSONObject, first: str, second: str) -> str:
+    """Keep two descriptive process medians separate and in the same units."""
+    left, right = _cell(payload, first), _cell(payload, second)
+    for field in ('run', 'unit', 'engine', 'measurement_profile'):
+        if left[field] != right[field]:
+            raise ChartError('Process medians disagree on ' + field)
+    if first == second or any(c.get(key) is not False for c in (left, right)
+                              for key in ('board_quotable', 'comparison_allowed')):
+        raise ChartError('Expected two descriptive measurements')
+    low, high = sorted((first, second), key=lambda key: _seconds(payload, key))
+    return format_cell(_cell(payload, low)).split()[0] + '–' + format_cell(_cell(payload, high))
+
+
 def render(name: str, payload: JSONObject, today: datetime.date | None = None) -> str:
     """Render one chart to SVG text."""
     chart = CHARTS[name]
@@ -180,6 +195,17 @@ def render(name: str, payload: JSONObject, today: datetime.date | None = None) -
     for index, bar in enumerate(chart.bars):
         row_top = HEADER_H + index * ROW_H
         bar_top = row_top + 20
+        # Separate sessions have no common speedup baseline. Use labels without scaled bars.
+        if name == 'twitter_pipeline.svg' and bar.value:
+            label = (_process_range(payload, bar.value, bar.second) if bar.second
+                     else format_cell(_cell(payload, bar.value)))
+            out.append('<rect class="{}" x="{}" y="{}" width="5" height="32" rx="2"/>'.format(
+                bar.tone, PAD, row_top))
+            out.append('<text class="n" x="{}" y="{}">{}</text>'.format(
+                PAD + 16, row_top + 21, _esc(bar.label)))
+            out.append('<text class="t" text-anchor="end" x="{}" y="{}">{}</text>'.format(
+                WIDTH - PAD, row_top + 21, _esc(label)))
+            continue
         out.append('<text class="a" x="{}" y="{}">{}</text>'.format(
             PAD + 1, row_top + 11, _esc(bar.label)))
 
@@ -455,12 +481,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'w', encoding='utf-8') as handle:
                 handle.write(svg)
-            print('[wrote] {}'.format(path))
+            sys.stdout.write('[wrote] {}\n'.format(path))
     if args.write:
         return 0
     for name in stale:
-        print('[stale] {}'.format(name))
-    print('{} of {} charts differ from the published numbers'.format(
+        sys.stdout.write('[stale] {}\n'.format(name))
+    sys.stdout.write('{} of {} charts differ from the published numbers\n'.format(
         len(stale), len(CHARTS) + len(GF_CHARTS)))
     return 1 if stale else 0
 

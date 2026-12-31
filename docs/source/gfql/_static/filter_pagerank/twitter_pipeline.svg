@@ -4,16 +4,16 @@
 <g class="c">
 <rect width="720" height="290" fill="var(--surface)"/>
 <text class="t" x="16" y="28">Twitter: 81,306 nodes / 2.4M edges</text>
-<text class="s" x="16" y="49">Warm pipeline — search, PageRank, search. Lower is better.</text>
+<text class="s" x="16" y="49">Separate 2026 sessions · GFQL ranges span two process medians · No matched speedup</text>
 <rect x="16" y="74" width="1" height="172" fill="var(--rule)"/>
-<text class="a" x="17" y="85">Neo4j + GDS (earlier run)</text>
-<path class="neo" d="M16 94H436a4 4 0 0 1 4 4V114a4 4 0 0 1 -4 4H16Z"/>
-<text x="450" y="111"><tspan class="n">11.72 s</tspan></text>
-<text class="a" x="17" y="147">GFQL Cypher on CPU (pandas + GraphBLAS)</text>
-<path class="cpu" d="M16 156H84.4a4 4 0 0 1 4 4V176a4 4 0 0 1 -4 4H16Z"/>
-<text x="98.4" y="173"><tspan class="n">2.00 s</tspan></text>
-<text class="a" x="17" y="209">GFQL Cypher on GPU (cuDF + cuGraph)</text>
-<path class="gpu" d="M16 218H22.5a4 4 0 0 1 4 4V238a4 4 0 0 1 -4 4H16Z"/>
-<text x="36.5" y="235"><tspan class="n">0.29 s</tspan><tspan class="a" dx="11">6.8x faster than the GFQL CPU path</tspan></text>
-<text class="m" x="16" y="279">GFQL times are medians of five runs after two warmups.</text>
+<rect class="neo" x="16" y="74" width="5" height="32" rx="2"/>
+<text class="n" x="32" y="95">Neo4j + GDS · DGX Spark · Jul 28 · Includes projection</text>
+<text class="t" text-anchor="end" x="704" y="95">11.72 s</text>
+<rect class="cpu" x="16" y="136" width="5" height="32" rx="2"/>
+<text class="n" x="32" y="157">GFQL CPU · GraphBLAS · DGX Spark · Dec 31</text>
+<text class="t" text-anchor="end" x="704" y="157">0.891–0.892 s</text>
+<rect class="gpu" x="16" y="198" width="5" height="32" rx="2"/>
+<text class="n" x="32" y="219">GFQL GPU · cuGraph · NVIDIA L4 · Dec 31</text>
+<text class="t" text-anchor="end" x="704" y="219">89.63–90.22 ms</text>
+<text class="m" x="16" y="279">GFQL starts in memory. Sampled host checks could miss activity between observations.</text>
 </g></svg>

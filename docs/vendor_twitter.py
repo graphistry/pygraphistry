@@ -1,9 +1,9 @@
-"""Reproduce the Twitter CPU update without replacing newer local measurements.
+"""Reproduce the Twitter update without replacing newer local measurements.
 
-From the repository root, with pyg-bench at afe3ea172874522e718861dbc29ba6076466bcb9:
+From the repository root, with pyg-bench at 1db84e52e550b99b6c4b6395834a4d05954f3e2f:
 
     git show 30f62b156bcaea4c57a28fd5625ce432e62d9ad2:docs/source/_data/gfql_benchmarks.json > base.json
-    python docs/vendor_twitter_cpu.py base.json ../pyg-bench/published/docs-numbers.json > updated.json
+    python docs/vendor_twitter.py base.json ../pyg-bench/published/docs-numbers.json > updated.json
 
 Compare updated.json with docs/source/_data/gfql_benchmarks.json. Both inputs
 are pinned because seven older PageRank values differ between the repositories.
@@ -16,9 +16,9 @@ import sys
 
 
 BASE = '89949440b007945d2debfdc4fbe28af903225fa9adccddf6cca0918e39a44ea7'
-EXPORT = '7ec1ab6ef2a23280ba0868cfaff5555d5eef8581ff1db13aa853fc9d7ae95c69'
-REVISION = 'afe3ea172874522e718861dbc29ba6076466bcb9'
-SOURCE = 'f0aa03b78a71433a068a7be88446a9a7f24229d5'
+EXPORT = 'ffece360a8a6a42c8386b2e6dc9b2e8a5bc21f68130c77419aba02ae4beb5f8c'
+REVISION = '1db84e52e550b99b6c4b6395834a4d05954f3e2f'
+SOURCE = '9d7ea95f97fcaa3d86cc65592a6c97f2fdf11d87'
 
 
 def pinned(path, digest):
@@ -32,18 +32,18 @@ def overlay(base, export):
     if export['generated_by'] != f'graphistry/pyg-bench {SOURCE[:8]} scripts/export_docs_numbers.py':
         raise ValueError('Unexpected producer source')
     keys = {
-        'runs': [f'cpu-{v}-20261231' for v in ('0633', '0634')],
-        'cells': [f'pagerank.twitter.gfql_cpu_{v}_{order}'
-                  for v in ('0633', '0634') for order in ('ab', 'ba')],
+        'runs': [f'{device}-0634-20261231' for device in ('cpu', 'gpu')],
+        'cells': [f'pagerank.twitter.gfql_{device}_0634_{order}'
+                  for device in ('cpu', 'gpu') for order in ('ab', 'ba')],
     }
     result = dict(base)
     for group, names in keys.items():
-        if set(export[group]).difference(base[group]) != set(names):
+        if not set(names).issubset(set(export[group]).difference(base[group])):
             raise ValueError(f'Unexpected new or overlapping {group}')
         result[group] = {**base[group], **{key: export[group][key] for key in names}}
     result['generated_at'] = export['generated_at']
     result['generated_by'] = (
-        f"{base['generated_by']}. Twitter CPU overlay from graphistry/pyg-bench "
+        f"{base['generated_by']}. Twitter overlay from graphistry/pyg-bench "
         f"{REVISION}, exported from {SOURCE} via scripts/export_docs_numbers.py."
     )
     return result

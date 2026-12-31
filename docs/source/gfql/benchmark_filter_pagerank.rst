@@ -1,78 +1,50 @@
-Speedup Case Study: Cypher + PageRank, GFQL vs Neo4j + GDS
-===========================================================
+Filter, PageRank and filter with GFQL and Neo4j + GDS
+=====================================================
 
 .. image:: _static/gfql-mascot.png
    :alt: GFQL mascot
    :width: 160px
    :align: right
 
-Find influential accounts by filtering a graph, running PageRank, and filtering
-again. On GPlus, GFQL ran this pipeline in :bench:`pagerank.gplus.gfql_cpu`
-with GraphBLAS on CPU and :bench:`pagerank.gplus.gfql_gpu` with cuGraph on GPU.
-Both selected the same 56,725 accounts.
+How long does it take to find influential accounts and their neighbors?
+The pipeline filters by degree, computes PageRank and filters by score.
+GFQL starts with the graph in memory. Neo4j + GDS includes server round trips,
+marker writes and a new graph projection. The times describe different setups
+and do not establish a speedup across systems or machines.
 
-.. list-table::
+.. list-table:: Pipeline time by dataset and execution mode (2026)
    :header-rows: 1
-   :widths: 26 18 18 18 20
+   :widths: 17 23 30 30
 
-   * -
-     - Neo4j + GDS (earlier runs)
-     - GFQL CPU (GraphBLAS)
-     - GFQL GPU (cuGraph)
-     - GFQL CPU time / GPU time
-   * - **Twitter** (81,306 nodes / 2.4M edges)
-     - :bench:`pagerank.twitter.neo4j_gds`
-     - :bench:`pagerank.twitter.gfql_cpu`
-     - :bench:`pagerank.twitter.gfql_gpu`
-     - :bench:`pagerank.twitter.gfql_gpu_vs_gfql_cpu`
-   * - **GPlus** (107,614 nodes / 30M edges)
-     - :bench:`pagerank.gplus.neo4j_gds`
-     - :bench:`pagerank.gplus.gfql_cpu`
-     - :bench:`pagerank.gplus.gfql_gpu`
-     - :bench:`pagerank.gplus.gfql_gpu_vs_gfql_cpu`
+   * - Dataset
+     - Neo4j + GDS
+     - GFQL CPU · GraphBLAS
+     - GFQL GPU · cuGraph
+   * - **Twitter**
+     - :bench:`pagerank.twitter.neo4j_gds` (Jul 28)
+     - :bench-diag:`pagerank.twitter.gfql_cpu_0634_ab`–:bench-diag:`pagerank.twitter.gfql_cpu_0634_ba` on DGX Spark (Dec 31)
+     - :bench-diag:`pagerank.twitter.gfql_gpu_0634_ab`–:bench-diag:`pagerank.twitter.gfql_gpu_0634_ba` on NVIDIA L4 (Dec 31)
+   * - **GPlus**
+     - :bench:`pagerank.gplus.neo4j_gds` (Aug 30)
+     - :bench:`pagerank.gplus.gfql_cpu` on DGX Spark (Dec 29)
+     - :bench:`pagerank.gplus.gfql_gpu` on GB10 (Dec 29)
+
+**Twitter** has 81,306 nodes and 2,420,766 edges. Each GFQL range spans two
+process medians for PyGraphistry 0.63.4. Each process ran five timed trials
+after two warmups. The CPU used pandas on 20 logical CPUs and the GPU used
+cuDF on a g2-standard-8 instance. These are descriptive observations from
+separate sessions. Host checks were up to 20.153 seconds apart on Spark and
+22.932 seconds apart on L4, so they could miss activity between samples.
 
 .. image:: _static/filter_pagerank/twitter_pipeline.svg
-   :alt: Twitter warm pipeline time: Neo4j + GDS 11.72 s, GFQL Cypher CPU 2.00 s, GFQL Cypher GPU 0.29 s
+   :alt: Twitter pipeline times by system and hardware, listed in the table above.
+
+**GPlus** has 107,614 nodes and 30,494,866 edges. Both GFQL modes selected
+the same 56,725 accounts on one DGX Spark. The paired CPU time was
+:bench:`pagerank.gplus.gfql_gpu_vs_gfql_cpu` the GPU time.
 
 .. image:: _static/filter_pagerank/gplus_pipeline.svg
-   :alt: GPlus warm pipeline time: Neo4j + GDS 354.47 s, GFQL Cypher CPU 34.47 s, GFQL Cypher GPU 2.72 s
-
-Twitter CPU pipeline by release
--------------------------------
-
-On December 31, 2026, we measured the same query pipeline on the SNAP Twitter
-graph with two PyGraphistry releases. The graph contained 81,306 nodes and
-2,420,766 edges. Each column reports the median elapsed time for that release
-in the indicated run order.
-
-.. list-table:: Warm CPU pipeline time on DGX Spark
-   :header-rows: 1
-
-   * - Run order
-     - PyGraphistry 0.63.3
-     - PyGraphistry 0.63.4
-   * - 0.63.3 first, then 0.63.4
-     - :bench-diag:`pagerank.twitter.gfql_cpu_0633_ab`
-     - :bench-diag:`pagerank.twitter.gfql_cpu_0634_ab`
-   * - 0.63.4 first, then 0.63.3
-     - :bench-diag:`pagerank.twitter.gfql_cpu_0633_ba`
-     - :bench-diag:`pagerank.twitter.gfql_cpu_0634_ba`
-
-Each run used a fresh process with access to 20 logical CPUs, pandas 3.0.6
-with object IDs and GraphBLAS 2026.11.0. We excluded two initial correctness
-probes. Each table entry summarizes five timed trials after two warmups.
-Timing began with the degree filter and included undirected PageRank,
-calculation of the 99th percentile score and the final neighborhood filter.
-Graph preparation took place before timing.
-
-The final saved results matched exactly across both releases and run orders.
-All 44,273 PageRank scores agreed. The 443 nodes at or above the cutoff
-and their neighbors yielded the same 43,065 final node IDs.
-
-.. image:: _static/filter_pagerank/twitter_cpu_0635.svg
-   :alt: Median seconds by version and run order, as listed above.
-
-Host checks were up to 20.153 seconds apart and could miss activity between samples.
+   :alt: GPlus pipeline times by system and hardware, listed in the table above.
 
 The pipeline
 ------------
@@ -172,9 +144,12 @@ How we measured
 ---------------
 
 - **Workload**: one pipeline (filter, PageRank, filter) on two SNAP graphs.
-- **GFQL** at `595501604 <https://github.com/graphistry/pygraphistry/commit/59550160415946555a1354a5ad75d0c9bd9291a7>`_
+- **December 29 paired GFQL measurements** at `595501604 <https://github.com/graphistry/pygraphistry/commit/59550160415946555a1354a5ad75d0c9bd9291a7>`_
   on NVIDIA GB10. We report the median of five runs after
-  two warmups. We calculate speedups from the unrounded medians.
+  two warmups. On Twitter the paired CPU and GPU medians were
+  :bench:`pagerank.twitter.gfql_cpu` and :bench:`pagerank.twitter.gfql_gpu`
+  respectively (CPU time / GPU time of :bench:`pagerank.twitter.gfql_gpu_vs_gfql_cpu`).
+  Only paired measurements enter the ratios, using unrounded medians.
   Timing starts with the first filter and includes PageRank,
   the score cutoff and the final filter. We prepared the graph in memory
   before timing, using object strings for CPU identifiers.
@@ -194,7 +169,7 @@ How we measured
 
    <details><summary>Benchmark details</summary>
 
-.. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830 cpu-0633-20261231 cpu-0634-20261231
+.. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830 cpu-0634-20261231 gpu-0634-20261231
    :fields: measured_at,host
    :disclosures:
 
