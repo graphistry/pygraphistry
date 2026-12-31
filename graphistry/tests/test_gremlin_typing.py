@@ -48,6 +48,43 @@ def test_flatten_vertex_dict_accepts_value_map_shape() -> None:
     assert flatten_vertex_dict(value_map) == {"name": "marko", "age": "29"}
 
 
+def test_flatten_vertex_dict_remaps_neptune_t_label() -> None:
+    vertex: Dict[str, object] = {
+        "T.id": "v1",
+        "T.label": "person",
+        "properties": {"name": [{"id": 1, "value": "alice"}]},
+    }
+    assert flatten_vertex_dict(vertex) == {"name": "alice", "id": "v1", "label": "person"}
+
+
+def test_flatten_vertex_dict_custom_id_and_label_cols() -> None:
+    assert flatten_vertex_dict(
+        {"id": 1, "label": "person"}, id_col="node_id", label_col="node_label"
+    ) == {"node_id": 1, "node_label": "person"}
+    assert flatten_vertex_dict(
+        {"T.id": "v1", "T.label": "person"}, id_col="node_id", label_col="node_label"
+    ) == {"node_id": "v1", "node_label": "person"}
+
+
+def test_flatten_vertex_dict_empty_and_none_label() -> None:
+    assert flatten_vertex_dict({}) == {}
+    assert flatten_vertex_dict({"id": 1, "label": None}) == {"id": 1, "label": None}
+    assert flatten_vertex_dict(
+        {"T.id": "v1", "T.label": None}, label_col="node_label"
+    ) == {"id": "v1", "node_label": None}
+
+
+def test_flatten_vertex_dict_adder_neptune_and_custom_cols() -> None:
+    nodes: List[FlatRow] = []
+    hits: Set[Hashable] = set()
+    added = flatten_vertex_dict_adder(
+        nodes, hits, {"T.id": "v1", "T.label": "person"}, id_col="node_id", label_col="node_label"
+    )
+    assert added == {"node_id": "v1", "node_label": "person"}
+    assert nodes == [{"node_id": "v1", "node_label": "person"}]
+    assert hits == {"v1"}
+
+
 def test_flatten_edge_dict_reads_element_map_endpoints() -> None:
     edge: Dict[str, object] = {
         "id": "e1", "label": "knows", "IN": {"id": "v2"}, "OUT": {"id": "v1"}, "weight": [0.5],

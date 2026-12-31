@@ -329,6 +329,10 @@ def run_graphblas_algorithm(
         weight_context=f"GraphBLAS {alg}",
         lightest_parallel_edge=alg in DISTANCE_WEIGHT_ALGORITHMS,
     )
+    if alg in {"square_clustering", "bethe_hessian_matrix"}:
+        adjacency = adjacency.apply("one").new()  # one edge per node pair, not a parallel-edge count
+    if alg == "square_clustering":
+        adjacency = adjacency.select("offdiag").new()  # graphblas-algorithms miscounts self-loops
     graph_type = ga.DiGraph if directed else ga.Graph
     graph = graph_type(adjacency)
     options = dict(params or {})

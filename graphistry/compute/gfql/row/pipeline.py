@@ -9,7 +9,7 @@ import re
 import warnings
 from functools import lru_cache
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Literal, Mapping, NoReturn, Optional, Sequence, Set, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, Iterable, List, Literal, Mapping, NoReturn, Optional, Sequence, Set, Tuple, Union, cast
 
 import pandas as pd
 from graphistry.Engine import (
@@ -7327,6 +7327,22 @@ class RowPipelineMixin:
         group_order_col = RowPipelineMixin._gfql_fresh_col_name(table_df.columns, "__gfql_group_order__")
         table_df = table_df.assign(**{group_order_col: range(len(table_df))})
 
+        typed_restore: Dict[str, Dict[Hashable, object]] = {}
+        if engine == Engine.PANDAS and isinstance(table_df, pd.DataFrame):
+            for col in key_cols:
+                if col not in table_df.columns or str(table_df[col].dtype) != "object":
+                    continue
+                originals = table_df[col]
+                if row_frame_ops._object_series_needs_typed_keys(originals):
+                    typed = originals.map(row_frame_ops._cypher_distinct_key)
+                    mapping: Dict[Hashable, object] = {}
+                    for key, original in zip(typed.tolist(), originals.tolist()):
+                        mapping.setdefault(key, original)
+                    typed_restore[col] = mapping
+                    table_df = table_df.assign(**{col: typed})
+                elif bool(originals.isna().any()):
+                    table_df = table_df.assign(**{col: originals.where(originals.notna(), None)})
+
         def _make_grouped(df: Any, value_cols: Any = ()) -> Any:
             # Group over ONLY key + this call's value columns; a spare column trips cuDF's groupby.
             keep_cols = list(dict.fromkeys([*key_cols, *(c for c in value_cols if c in df.columns)]))
@@ -7500,8 +7516,24 @@ class RowPipelineMixin:
                     ):
                         table_df = table_df.assign(**{expr_col: table_df[expr_col].astype("string")})
                         grouped = _make_grouped(table_df, [expr_col])
+                    original_expr_col = expr_col
+                    if (
+                        func == "count_distinct"
+                        and engine == Engine.PANDAS
+                        and isinstance(table_df, pd.DataFrame)
+                        and str(table_df[expr_col].dtype) == "object"
+                        and row_frame_ops._object_series_needs_typed_keys(table_df[expr_col])
+                    ):
+                        typed_expr = RowPipelineMixin._gfql_fresh_col_name(
+                            table_df.columns, "__gfql_count_distinct_typed__"
+                        )
+                        mapped = table_df[expr_col].map(row_frame_ops._cypher_distinct_key_or_none)
+                        typed_df = table_df.assign(**{typed_expr: mapped})
+                        grouped = _make_grouped(typed_df, [typed_expr])
+                        expr_col = typed_expr
                     agg_series = grouped[expr_col]
                     agg_df = getattr(agg_series, method_name)().reset_index(name=alias)
+                    expr_col = original_expr_col
                     if func == "sum" and pandas_object_series_is_bool_like(table_df[expr_col]):
                         # The object-dtype kernel returns a lone-row group as the raw bool.
                         agg_df = agg_df.assign(**{alias: pd.to_numeric(agg_df[alias])})  # bool sums as int (#1821)
@@ -7536,6 +7568,11 @@ class RowPipelineMixin:
         out_df = out_df.drop(columns=[group_order_col])
         if name_key is not None:
             out_df = out_df.rename(columns={name_key: "name"})
+        if typed_restore:
+            for col, mapping in typed_restore.items():
+                if col in out_df.columns:
+                    out_df = out_df.assign(**{col: out_df[col].map(lambda key, mapping=mapping: mapping.get(key, key))})
+
         if global_key is not None:
             out_df = out_df.drop(columns=[global_key])
             if len(out_df) == 0:
