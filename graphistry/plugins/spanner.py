@@ -462,14 +462,18 @@ def init_spanner_client(cfg: SpannerConfig) -> "Connection":
         if cfg.instance_id is None or cfg.database_id is None:
             raise ValueError("Missing required configuration: instance_id & database_id")
         if cfg.credentials_file:
-            # creds controls project implicitly
             logger.info("Connecting to Spanner instance %s", cfg.instance_id)
-            conn = connect(cfg.instance_id, cfg.database_id, credentials=cfg.credentials_file)
+            conn = connect(
+                cfg.instance_id,
+                cfg.database_id,
+                project=cfg.project_id,
+                credentials=cfg.credentials_file,
+            )
         else:
             if not cfg.project_id:
                 raise ValueError("Need either `project_id` or `credentials_file` in SpannerConfig")
             logger.info("Interactive login to Spanner instance %s", cfg.instance_id)
-            conn = connect(cfg.project_id, cfg.instance_id, cfg.database_id)
+            conn = connect(cfg.instance_id, cfg.database_id, project=cfg.project_id)
 
         conn.read_only = True
         return conn

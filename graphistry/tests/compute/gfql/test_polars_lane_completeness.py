@@ -64,6 +64,10 @@ NOT_POLARS_GATED: Dict[str, str] = {
         "static AST scan for assert statements; polars appears only in the scanned file paths, "
         "and the polars engine checks run in lazy/engine/polars/test_runtime_binding_checks.py"
     ),
+    "graphistry/tests/test_ci_workflow_deps.py": (
+        "static parser test over .github/workflows/ci.yml job dependencies only; "
+        "it mentions the test-polars job name and never imports or exercises Polars"
+    ),
     "graphistry/tests/test_ci_gpu_gate_audit.py": (
         "static AST audit of environment-switch policy only; it imports no Polars runtime "
         "and exercises no Polars engine"
@@ -247,3 +251,4 @@ def test_exemption_reasons_are_substantive(rel: str) -> None:
     """An empty or placeholder reason would re-open the hole under the guard's own cover."""
     reason = NOT_POLARS_GATED[rel]
     assert len(reason) >= 40, f"exemption for {rel} needs a real reason, got {reason!r}"
+
