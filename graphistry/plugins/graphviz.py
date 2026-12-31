@@ -131,6 +131,9 @@ def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
             'y': pd.Series(dtype=float),
         })
         nodes_df = positions_df.merge(g_nodes_pdf, on=node_col, how='left')
+        other_cols = [c for c in nodes_df.columns if c not in (node_col, 'x', 'y')]
+        pos_cols = [c for c in ('x', 'y') if c in nodes_df.columns]
+        nodes_df = nodes_df[[node_col] + pos_cols + other_cols]
         return g.nodes(nodes_df)
 
     positions_df = pd.DataFrame(node_positions)
