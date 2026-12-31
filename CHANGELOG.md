@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Distinct relationship counts with a bound edge ID** (#3281): on pandas and cuDF, when `edges(..., edge="eid")` holds one `eid` on several rows, or a null, `MATCH (a)-[r]->(b) RETURN count(DISTINCT r)` counted the distinct `eid` values. It now counts relationships, grouped or not; `count(DISTINCT r.eid)` still counts the values. Also there, grouping by `r`, as in `WITH r, count(*) AS c RETURN c`, gives one row per relationship, and queries such as `RETURN a.id, b.id` or `RETURN count(r)` keep relationships with a null `eid`.
+- **Distinct relationship counts with a bound edge ID** (#3281): on pandas and cuDF, when `edges(..., edge="eid")` holds one `eid` on several rows, or a null, `MATCH (a)-[r]->(b) RETURN count(DISTINCT r)` counted the distinct `eid` values. It now counts relationships, grouped or not; `count(DISTINCT r.eid)` still counts the values. Also there, grouping by `r`, as in `WITH r, count(*) AS c RETURN c`, gives one row per relationship, and after a plain `MATCH (a)-[r]->(b)`, `RETURN a.id, b.id`, `RETURN count(r)`, `RETURN collect(r)` and `RETURN [r]` keep relationships with a null `eid`. `collect(r.eid)` still skips nulls.
 
 ## [0.63.4] - 2026-12-31
 

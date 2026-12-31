@@ -396,16 +396,16 @@ def test_distinct_relationship_count_matches_path_oracle_with_repeated_and_null_
         assert _rows(out.to_pandas() if engine == "cudf" else out) == expected, f"seed={seed}"
 
 
-@pytest.mark.parametrize("graph, collected", [(PARALLEL, 3), (NULLS, 1)], ids=["repeated", "null"])
+@pytest.mark.parametrize("graph", [PARALLEL, NULLS], ids=["repeated", "null"])
 @pytest.mark.parametrize("query", [
     "MATCH (a)-[r]->(b) RETURN collect(r) AS v",
     "MATCH (a)-[r]->(b) WHERE a.id < b.id RETURN collect(r) AS v",
 ])
 def test_distinct_relationship_count_leaves_collected_relationships_as_they_were(
-    graph: Any, collected: int, query: str,
+    graph: Any, query: str,
 ) -> None:
     result = _bind_eid(*_eid_frames(*graph)).gfql(query + ", count(DISTINCT r) AS c", engine="pandas")._nodes
-    assert result["v"].tolist() == [["[]"] * collected]
+    assert result["v"].tolist() == [["[]"] * 3]
     assert result["c"].tolist() == [3]
 
 
@@ -417,3 +417,50 @@ def test_distinct_relationship_count_leaves_relationship_keys_as_they_were(graph
     counted = g.gfql(query + ", count(DISTINCT r) AS c", engine="pandas")._nodes
     assert counted["v"].tolist() == alone["v"].tolist()
     assert counted["c"].sum() == 3
+
+
+@pytest.mark.parametrize("engine", ["pandas", CUDF])
+@pytest.mark.parametrize("indexed", [False, True], ids=["scan", "indexed"])
+@pytest.mark.parametrize("graph", [PARALLEL, LOOPS, NULLS, ([1, 1, 2], [2, 2, 3], [None] * 3)],
+                         ids=["repeated", "loops", "null", "all-null"])
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[r]->(b) RETURN collect(r) AS v",
+    "MATCH (a)-[r]->(b) RETURN size(collect(r)) AS v",
+    "MATCH (a)-[r]-(b) RETURN size(collect(r)) AS v",
+    "MATCH (a {id: 1})-[r]->(b) RETURN collect(r) AS v",
+    "MATCH (a)-[r]->(b) WHERE a.id < b.id RETURN collect(r) AS v",
+    "MATCH (a)-[r]->(b) WITH collect(r) AS l RETURN l AS v",
+    "MATCH (a)-[r]-(b) WITH collect(r) AS l RETURN size(l) AS v",
+    "MATCH (a)-[r]->(b)-[q]->(c) WITH collect(r) AS l RETURN size(l) AS v",
+    "MATCH (a)-[r]->(b) WITH a, collect(r) AS l RETURN a.id AS k, size(l) AS v",
+    "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS k, collect(r) AS v",
+    pytest.param("MATCH (a)-[r]->(b) RETURN [r] AS v", marks=pytest.mark.route_engaged("native-fast")),
+    "MATCH (a)-[r]->(b) RETURN r, count(*) AS c",
+])
+def test_collected_relationships_do_not_depend_on_the_bound_edge_id(
+    engine: str, graph: Any, query: str, indexed: bool,
+) -> None:
+    s, d, eid = graph
+    out = []
+    for ids in (eid, [1, 2, 3]):
+        nodes, edges = _eid_frames(s, d, ids)
+        g = _bind_eid(nodes, edges.assign(w=[5, None, 6]), engine, indexed)
+        result = g.gfql(query, engine=engine)
+        assert not [c for c in [*result._nodes.columns, *result._edges.columns] if "__gfql_" in c]
+        out.append(_rows(result._nodes.to_pandas() if engine == "cudf" else result._nodes))
+    assert out[0] == out[1]
+
+
+@pytest.mark.parametrize("engine", ["pandas", CUDF])
+def test_collect_skips_null_edge_ids_and_unmatched_relationships(engine: str) -> None:
+    nodes, edges = _eid_frames(*NULLS)
+    g = _bind_eid(nodes, edges.assign(w=[5, 6, 7]), engine)
+
+    def rows(query: str) -> List[tuple]:
+        out = g.gfql(query, engine=engine)._nodes
+        return _rows(out.to_pandas() if engine == "cudf" else out)
+
+    assert rows("MATCH (a)-[r]->(b) RETURN size(collect(r)) AS n, size(collect(r.eid)) AS e") == [(3, 1)]
+    assert rows("MATCH (a)-[r]->(b) RETURN collect(r) AS v") == [(_cell(["[{w: 5}]", "[{w: 6}]", "[{w: 7}]"]),)]
+    assert rows("MATCH (a {id: 3}) OPTIONAL MATCH (a)-[r]->(b) RETURN size(collect(r)) AS n") == [(0,)]
+    assert rows("MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS k, collect(r) AS v")[-1] == (3, _cell([]))

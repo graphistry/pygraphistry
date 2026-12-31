@@ -18,7 +18,7 @@ def _binding_edge_aliases(rows: ASTCall) -> Set[str]:
 
 
 def _ops_reading_edge_rows(ops: Sequence[ASTObject]) -> Optional[List[ASTObject]]:
-    """``ops`` with ``count(DISTINCT r)`` on binding rows reading the edge row; None if no step reads one."""
+    """``ops`` with ``count(DISTINCT r)`` on binding rows reading the edge row; None if no step needs edge rows."""
     out = list(ops)
     aliases: Optional[Set[str]] = None
     reads_edge_row = False
@@ -38,7 +38,7 @@ def _ops_reading_edge_rows(ops: Sequence[ASTObject]) -> Optional[List[ASTObject]
             if name in counted and expr in aliases:
                 items[j] = (name, f"{expr}.{EDGE_IDENTITY_COLUMN}")
                 reads_edge_row = True
-            elif expr.split(".")[-1] == EDGE_IDENTITY_COLUMN:
+            elif expr.split(".")[-1] == EDGE_IDENTITY_COLUMN or expr.startswith("__edge_entity__("):
                 reads_edge_row = True
         out[i] = ASTCall("with_", {**op.params, "items": items})
     return out if reads_edge_row else None
