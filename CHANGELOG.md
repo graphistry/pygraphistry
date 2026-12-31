@@ -82,6 +82,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - PyGraphistry respects handlers on parent loggers to prevent duplicate log messages (#3242).
 
+- **Pandas `hop()` no longer admits a dangling nullable-integer endpoint when the node table contains a null ID** (#3343): the nullable-integer `isin` capability probe now also checks that an absent neighbouring 64-bit value (e.g. UInt64 `2**63 + 2` next to node IDs `2**63`/`2**63 + 1`) stays unmatched, so lossy float coercion triggers the null-filtered membership path.
 - **Edge endpoints with a pandas `category` dtype** (#3286): with `edges.astype({"s": "category", "d": "category"})`, `get_degrees()`, `prune_self_edges()`, `get_topological_levels()` and undirected multi-hop queries such as `MATCH (a)-[*1..2]-(b) RETURN DISTINCT b` raised when the two columns held different nodes. They now give the same result as with plain endpoints.
 
 - **GFQL Cypher quantifier/comprehension variable named like a property** (#3288): `MATCH (n) WHERE any(score IN [5] WHERE score = n.score) RETURN n.id` returned every node, because binding the loop variable overwrote the `score` column that `n.score` reads. The loop variable now binds under a fresh internal column when its name collides with an existing column, so `n.score` keeps reading the property in `any`/`all`/`none`/`single` and list comprehensions.

@@ -68,12 +68,16 @@ def query_if_not_none(query: Optional[str], df: DataFrameT) -> DataFrameT:
 
 @lru_cache(maxsize=1)
 def _pandas_nullable_integer_isin_requires_null_filter() -> bool:
-    """Detect pandas versions that lose exact 64-bit matches with a nullable RHS."""
+    """Detect pandas versions that misjudge exact 64-bit membership with a nullable RHS."""
     cases = (("Int64", 2**53 + 1), ("UInt64", 2**63 + 1))
     for dtype, value in cases:
         candidates = pd.Series(pd.array([pd.NA, value, value - 1], dtype=dtype))
         probe = pd.Series(pd.array([value], dtype=dtype))
         if not bool(probe.isin(candidates).iloc[0]):
+            return True
+        # Absent neighbours must stay unmatched too.
+        candidates = pd.Series(pd.array([pd.NA, value - 1], dtype=dtype))
+        if bool(probe.isin(candidates).iloc[0]):
             return True
     return False
 
