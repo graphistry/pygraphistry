@@ -469,6 +469,31 @@ class Test_time_ring_degenerate(NoAuthTestCase):
         for unit in [None, 's', 'm', 'h', 'D', 'W', 'M', 'Y', 'C']:
             assert find_round_bin_width(three_days, time_unit=unit)[0] == 'W'
 
+    def test_multi_year_span(self):
+        for start, end, years in [
+            ('2020-01-01', '2029-01-01', ['2019', '2021', '2023', '2025', '2027', '2029']),
+            ('2021-01-01', '2030-01-01', ['2020', '2022', '2024', '2026', '2028', '2030']),
+        ]:
+            g = _g_time([start, end]).time_ring_layout('t')
+            r = g._nodes['r']
+            assert (r >= MIN_R_DEFAULT).all() and (r <= MAX_R_DEFAULT).all()
+            assert [row['label'] for row in _axis_rows(g)] == years
+
+    def test_month_labels_are_consecutive(self):
+        g = _g_time(['2020-01-01', '2020-12-31']).time_ring_layout('t', time_unit='M')
+        months = [np.datetime64(row['label'], 'M') for row in _axis_rows(g)]
+        assert len(months) > 2
+        assert (np.diff(months) == np.timedelta64(1, 'M')).all()
+
+    def test_format_label_gets_calendar_ring_times(self):
+        calls = []
+        _g_time(['2020-01-01', '2020-12-31']).time_ring_layout(
+            't', time_unit='M', format_label=lambda time, step, dur: calls.append((time, step, dur)) or str(step))
+        first = pd.Timestamp(calls[0][0])
+        for time, step, dur in calls:
+            assert time == (first + pd.DateOffset(months=step)).to_datetime64()
+            assert dur == np.timedelta64(31, 'D')
+
     def test_unknown_time_unit(self):
         g = _g_time(['2020-01-01', '2020-02-01', '2021-01-01'])
         with pytest.raises(ValueError, match='time_unit'):
