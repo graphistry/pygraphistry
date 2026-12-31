@@ -106,3 +106,39 @@ def test_group_by_categorical_omits_unused_categories():
     pl_rows = _run(_make_values("text_cat_unordered"), query, "polars")
     pl_rows.sort(key=_cat_group_sort_key)
     assert pd_rows == pl_rows
+
+
+def test_pandas_decategorize_for_agg_dtypes():
+    from graphistry.compute.gfql.agg_types import pandas_decategorize_for_agg
+
+    plain = pd.Series(["a", "b"], dtype="object")
+    assert pandas_decategorize_for_agg(plain) is plain
+
+    uint_cat = pd.Series(pd.Categorical([1, None, 2], categories=pd.Index([2, 1], dtype="uint8")))
+    uint_out = pandas_decategorize_for_agg(uint_cat)
+    assert str(uint_out.dtype) == "UInt8"
+    assert list(uint_out.dropna()) == [1, 2]
+
+    int_cat = pd.Series(pd.Categorical([-1, None, 3], categories=pd.Index([3, -1], dtype="int64")))
+    int_out = pandas_decategorize_for_agg(int_cat)
+    assert str(int_out.dtype) == "Int64"
+    assert list(int_out.dropna()) == [-1, 3]
+
+    int_nonnull_cat = pd.Series(pd.Categorical([1, 2], categories=pd.Index([2, 1], dtype="int64")))
+    assert str(pandas_decategorize_for_agg(int_nonnull_cat).dtype) == "int64"
+
+    float_cat = pd.Series(pd.Categorical([1.5, None, 2.5], categories=pd.Index([2.5, 1.5], dtype="float64")))
+    float_out = pandas_decategorize_for_agg(float_cat)
+    assert str(float_out.dtype) == "float64"
+
+    bool_cat = pd.Series(pd.Categorical([True, False, None]))
+    assert str(pandas_decategorize_for_agg(bool_cat).dtype) == "string"
+
+
+def test_min_max_nonnull_numeric_and_float_categorical():
+    for values, expected_lo, expected_hi in [
+        (pd.Categorical([3, 1, 2, 1, 5, 9], categories=[9, 5, 3, 2, 1]), 1, 9),
+        (pd.Categorical([3.5, 1.5, 2.5, 1.5, None, 9.5], categories=[9.5, 3.5, 2.5, 1.5]), 1.5, 9.5),
+    ]:
+        rows = _run(values, "MATCH (a)-[]->(b) RETURN min(b.v) AS lo, max(b.v) AS hi", "pandas")
+        assert rows == [{"lo": expected_lo, "hi": expected_hi}]
