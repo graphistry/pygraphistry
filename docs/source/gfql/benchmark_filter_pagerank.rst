@@ -37,6 +37,43 @@ Both selected the same 56,725 accounts.
 .. image:: _static/filter_pagerank/gplus_pipeline.svg
    :alt: GPlus warm pipeline time: Neo4j + GDS 354.47 s, GFQL Cypher CPU 34.47 s, GFQL Cypher GPU 2.72 s
 
+Twitter CPU pipeline by release
+-------------------------------
+
+On December 31, 2026, we measured the same query pipeline on the SNAP Twitter
+graph with two PyGraphistry releases. The graph contained 81,306 nodes and
+2,420,766 edges. Each column reports the median elapsed time for that release
+in the indicated run order.
+
+.. list-table:: Warm CPU pipeline time on DGX Spark
+   :header-rows: 1
+
+   * - Run order
+     - PyGraphistry 0.63.3
+     - PyGraphistry 0.63.4
+   * - 0.63.3 first, then 0.63.4
+     - :bench-diag:`pagerank.twitter.gfql_cpu_0633_ab`
+     - :bench-diag:`pagerank.twitter.gfql_cpu_0634_ab`
+   * - 0.63.4 first, then 0.63.3
+     - :bench-diag:`pagerank.twitter.gfql_cpu_0633_ba`
+     - :bench-diag:`pagerank.twitter.gfql_cpu_0634_ba`
+
+Each run used a fresh process with access to 20 logical CPUs, pandas 3.0.6
+with object IDs and GraphBLAS 2026.11.0. We excluded two initial correctness
+probes. Each table entry summarizes five timed trials after two warmups.
+Timing began with the degree filter and included undirected PageRank,
+calculation of the 99th percentile score and the final neighborhood filter.
+Graph preparation took place before timing.
+
+The final saved results matched exactly across both releases and run orders.
+All 44,273 PageRank scores agreed. The 443 nodes at or above the cutoff
+and their neighbors yielded the same 43,065 final node IDs.
+
+.. image:: _static/filter_pagerank/twitter_cpu_0635.svg
+   :alt: Median seconds by version and run order, as listed above.
+
+Host checks were up to 20.153 seconds apart and could miss activity between samples.
+
 The pipeline
 ------------
 
@@ -157,7 +194,7 @@ How we measured
 
    <details><summary>Benchmark details</summary>
 
-.. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830
+.. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830 cpu-0633-20261231 cpu-0634-20261231
    :fields: measured_at,host
    :disclosures:
 

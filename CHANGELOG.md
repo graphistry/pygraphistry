@@ -20,6 +20,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
 
+### Documentation
+
+- **SNAP Twitter filter–PageRank–filter pipeline on CPU (0.63.3 vs 0.63.4)**: On the SNAP Twitter graph (81,306 nodes and 2,420,766 edges), the warm pipeline on DGX Spark with 20 logical CPUs, pandas 3.0.6 object IDs and GraphBLAS 2026.11.0 had medians of 1.906 s with 0.63.3 and 0.891 s with 0.63.4 in the first run order, and 0.892 s with 0.63.4 and 1.976 s with 0.63.3 in reverse order; the 0.63.4 medians are subsecond in both run orders. Each entry summarizes five timed trials after two warmups, with two initial correctness probes excluded. Timing began with the degree filter and included undirected PageRank, the 99th percentile score and the final neighborhood filter; graph preparation took place before timing. The final saved results matched exactly across both releases and run orders: all 44,273 PageRank scores agreed, and the 443 nodes at or above the cutoff and their neighbors yielded the same 43,065 final node IDs. In two additional pairs of 0.63.3 control runs, the second median was 3.02% higher in one pair and 8.44% lower in the other. These medians describe this workload, machine, boot and run session only. Host checks were up to 20.153 seconds apart and could miss activity between samples.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance

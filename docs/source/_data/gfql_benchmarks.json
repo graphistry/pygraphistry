@@ -4819,11 +4819,99 @@
         "pagerank.gplus.gfql_gpu",
         "pagerank.gplus.gfql_cpu"
       ]
+    },
+    "pagerank.twitter.gfql_cpu_0633_ab": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "These measurements describe the listed releases and machine only.",
+        "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "1414c716c711141a7d32decb2a79f6c8c495a56e"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "cpu-0633-20261231",
+      "status": "ok",
+      "unit": "s",
+      "value": 1.906,
+      "workload": "Twitter filter, PageRank, filter AB-1-A"
+    },
+    "pagerank.twitter.gfql_cpu_0633_ba": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "These measurements describe the listed releases and machine only.",
+        "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "1414c716c711141a7d32decb2a79f6c8c495a56e"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "cpu-0633-20261231",
+      "status": "ok",
+      "unit": "s",
+      "value": 1.976,
+      "workload": "Twitter filter, PageRank, filter BA-2-A"
+    },
+    "pagerank.twitter.gfql_cpu_0634_ab": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "These measurements describe the listed releases and machine only.",
+        "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "cpu-0634-20261231",
+      "status": "ok",
+      "unit": "s",
+      "value": 0.891,
+      "workload": "Twitter filter, PageRank, filter AB-2-B"
+    },
+    "pagerank.twitter.gfql_cpu_0634_ba": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "These measurements describe the listed releases and machine only.",
+        "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "cpu-0634-20261231",
+      "status": "ok",
+      "unit": "s",
+      "value": 0.892,
+      "workload": "Twitter filter, PageRank, filter BA-1-B"
     }
   },
   "contract_version": 5,
-  "generated_at": "2026-12-29T05:47:08Z",
-  "generated_by": "PyGraphistry docs, PageRank update over graphistry/pyg-bench 21fb914fb4144c07e22afc1e340f20f8bdec03dc scripts/export_docs_numbers.py",
+  "generated_at": "2026-12-31T22:09:53Z",
+  "generated_by": "PyGraphistry docs, PageRank update over graphistry/pyg-bench 21fb914fb4144c07e22afc1e340f20f8bdec03dc scripts/export_docs_numbers.py. Twitter CPU overlay from graphistry/pyg-bench afe3ea172874522e718861dbc29ba6076466bcb9, exported from f0aa03b78a71433a068a7be88446a9a7f24229d5 via scripts/export_docs_numbers.py.",
   "policy": {
     "accepted_regressions": [],
     "remeasure_issue": "https://github.com/graphistry/pyg-bench/issues/338",
@@ -5018,6 +5106,44 @@
       "dataset": "SNAP twitter_combined (81,306 nodes / 2,420,766 edges) and gplus_combined (107,614 nodes / 30,494,866 edges); sha256 of each source file is recorded in the arm artifacts",
       "artifact": "filter-pagerank-0631-20261229.json",
       "row_validation": "Final selected node ID hashes, node counts and edge counts agree across CPU and GPU for each graph."
+    },
+    "cpu-0633-20261231": {
+      "artifact": "results/twitter-pagerank-cpu-20261231/cpu-0633-20261231.json",
+      "dataset": "SNAP Twitter",
+      "harness_overlay": "results/twitter-pagerank-cpu-20261231/drivers.json",
+      "harness_overlay_sha256": "1eb586675a1155c25798b4915aca9161d7e43b128894fc9df53ebd8b23846e71",
+      "host": "DGX Spark CPU, 20 logical CPUs",
+      "isolation_scope": "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected.",
+      "manifest_sha256": "47141c7cc4ad28d9ef18e24c6ee9dbb60651203832d8acfa8812a1a618ca8ad1",
+      "measured_at": "2026-12-31",
+      "perf_lock_held": true,
+      "pyg_bench_commit": "2368005610e0017024ec57ca889e17222174e612",
+      "pygraphistry_commit": "1414c716c711141a7d32decb2a79f6c8c495a56e",
+      "quiet_host": true,
+      "reps": "Five trials after two warmups in each process.",
+      "review_file": "results/twitter-pagerank-cpu-20261231/review.json",
+      "review_sha256": "fdd21e8c5ebf63cd25fa28172487a912916b74627daa375c0b133321e1a6e685",
+      "row_validation": "Saved scores and final node IDs checked across both orders.",
+      "runtime": "pandas 3.0.6, GraphBLAS 2026.11.0"
+    },
+    "cpu-0634-20261231": {
+      "artifact": "results/twitter-pagerank-cpu-20261231/cpu-0634-20261231.json",
+      "dataset": "SNAP Twitter",
+      "harness_overlay": "results/twitter-pagerank-cpu-20261231/drivers.json",
+      "harness_overlay_sha256": "1eb586675a1155c25798b4915aca9161d7e43b128894fc9df53ebd8b23846e71",
+      "host": "DGX Spark CPU, 20 logical CPUs",
+      "isolation_scope": "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected.",
+      "manifest_sha256": "47141c7cc4ad28d9ef18e24c6ee9dbb60651203832d8acfa8812a1a618ca8ad1",
+      "measured_at": "2026-12-31",
+      "perf_lock_held": true,
+      "pyg_bench_commit": "2368005610e0017024ec57ca889e17222174e612",
+      "pygraphistry_commit": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655",
+      "quiet_host": true,
+      "reps": "Five trials after two warmups in each process.",
+      "review_file": "results/twitter-pagerank-cpu-20261231/review.json",
+      "review_sha256": "fdd21e8c5ebf63cd25fa28172487a912916b74627daa375c0b133321e1a6e685",
+      "row_validation": "Saved scores and final node IDs checked across both orders.",
+      "runtime": "pandas 3.0.6, GraphBLAS 2026.11.0"
     }
   },
   "schema_version": 1
