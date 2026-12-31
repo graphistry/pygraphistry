@@ -5,7 +5,7 @@ from setuptools import setup, find_packages
 import versioneer
 
 def unique_flatten_dict(d):
-  return list(set(sum( d.values(), [] )))
+  return sorted(set(sum( d.values(), [] )))
 
 core_requires = [
   'numpy',
