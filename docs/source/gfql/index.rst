@@ -19,7 +19,7 @@ Where to start
 --------------
 
 - **New to GFQL**: :doc:`about` (10 minutes), :doc:`overview`, then the
-  :doc:`speedup case study <benchmark_filter_pagerank>`.
+  :doc:`PageRank case study <benchmark_filter_pagerank>`.
 - **Coming from Cypher**: :doc:`cypher` and :doc:`quick`, then
   :doc:`spec/cypher_mapping`.
 - **Need speed**: :doc:`engines` picks the engine. ``engine='polars'`` is the
@@ -39,7 +39,7 @@ the GFQL core engine and active development live today.
 
    about
    overview
-   Speedup Case Study: vs Neo4j <benchmark_filter_pagerank>
+   PageRank with GFQL and Neo4j <benchmark_filter_pagerank>
 
 .. toctree::
    :maxdepth: 1

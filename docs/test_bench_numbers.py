@@ -471,11 +471,22 @@ def test_pagerank_notebook_matches_charts(payload):
         notebook = os.path.join(SOURCE_DIR, relative)
     with open(notebook, encoding='utf-8') as stream:
         cells = json.load(stream)['cells']
+    gpu_call = ('CALL graphistry.cugraph.pagerank.write('
+                '{directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}})')
+    assert gpu_call in ''.join(cells[-1]['source'])
     table = ''.join(cells[0]['source'])
     for text in ('0.891–0.892 s', '89.63–90.22 ms', '11.72 s', '354.47 s', '34.47 s', '2.72 s'):
         assert text in table
     saved = [''.join(out['data']['image/svg+xml']) for out in cells[1]['outputs']]
     assert saved == [charts.render(name, payload) for name in ('twitter_pipeline.svg', 'gplus_pipeline.svg')]
+
+
+@pytest.mark.parametrize('page', ['index.rst', 'perf/index.rst', 'performance.rst'])
+def test_pagerank_navigation_scope(page):
+    with open(os.path.join(SOURCE_DIR, 'gfql', page), encoding='utf-8') as stream:
+        links = [line for line in stream if 'benchmark_filter_pagerank' in line]
+    assert links
+    assert all('speedup' not in line.lower() for line in links)
 
 
 def test_a_chart_over_an_unpublished_cell_fails(payload):
