@@ -32,6 +32,15 @@ def _graphblas() -> ModuleType:
     return gb
 
 
+def _uint64_indices(ids: np.ndarray) -> np.ndarray:
+    """Zero-copy uint64 view of dense non-negative int64 endpoint ids (copy only if needed)."""
+    if ids.dtype == np.uint64 and ids.flags.c_contiguous:
+        return ids
+    if ids.dtype == np.int64 and ids.flags.c_contiguous:
+        return ids.view(np.uint64)
+    return np.ascontiguousarray(ids, dtype=np.uint64)
+
+
 def to_graphblas(
     self: Plottable,
     directed: bool = True,
@@ -50,7 +59,9 @@ def _to_graphblas_with_data(
     validate_nonnegative_finite: bool = False,
     validate_finite_weights: bool = False,
     weight_context: str = "algorithm",
+    lightest_parallel_edge: bool = False,
 ) -> Tuple["gb.Matrix", DenseGraphInput]:
+    """Build the adjacency matrix, summing parallel edges or keeping the lightest one."""
     if not isinstance(directed, bool):
         raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
     gb = _graphblas()
@@ -64,12 +75,28 @@ def _to_graphblas_with_data(
             raise ValueError("GraphBLAS shortest-path weights must be finite numbers.") from exc
         if not np.isfinite(raw_weights).all():
             raise ValueError("GraphBLAS shortest-path weights must be finite numbers.")
-    pairs = data.pairs
-    values = np.ones(len(pairs), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
-    sources, targets = pairs[:, 0], pairs[:, 1]
+    src_ids = data.src_ids
+    dst_ids = data.dst_ids
+    values = np.ones(len(src_ids), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
+    dup_op = gb.binary.min if lightest_parallel_edge else gb.binary.plus
+    if not directed and (lightest_parallel_edge or data.weight_values is None):
+        matrix = gb.Matrix.from_coo(
+            _uint64_indices(src_ids),
+            _uint64_indices(dst_ids),
+            values,
+            nrows=len(data.row_vids),
+            ncols=len(data.row_vids),
+            dtype=gb.dtypes.FP64,
+            dup_op=dup_op,
+        )
+        return matrix.ewise_add(matrix.T, op=dup_op).new(), data
     if not directed:
-        sources, targets = np.concatenate((sources, targets)), np.concatenate((targets, sources))
+        sources = _uint64_indices(np.concatenate((src_ids, dst_ids)))
+        targets = _uint64_indices(np.concatenate((dst_ids, src_ids)))
         values = np.concatenate((values, values))
+    else:
+        sources = _uint64_indices(src_ids)
+        targets = _uint64_indices(dst_ids)
     matrix = gb.Matrix.from_coo(
         sources,
         targets,
@@ -77,6 +104,6 @@ def _to_graphblas_with_data(
         nrows=len(data.row_vids),
         ncols=len(data.row_vids),
         dtype=gb.dtypes.FP64,
-        dup_op=gb.binary.plus,
+        dup_op=dup_op,
     )
     return matrix, data

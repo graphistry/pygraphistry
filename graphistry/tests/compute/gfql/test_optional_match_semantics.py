@@ -806,3 +806,50 @@ def test_1896_orderby_property_decline_hints_output_alias():
     with pytest.raises(GFQLValidationError) as exc:
         _run_1896(q, "pandas")
     assert "output alias" in str(exc.value) or "AS sort_key" in str(exc.value)
+
+
+# ---------------------------------------------------------------- #3181
+# type(r) inside an OPTIONAL MATCH WHERE. a1's edges: ->2 R, ->3 S, ->4 Q, ->5 null type; a2: ->3 R.
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "where,expected",
+    [
+        ("type(r) = 'R' OR type(r) = 'Q'", [2, 4]),
+        ("'R' = type(r) OR 'Q' = type(r)", [2, 4]),
+        ("type(r) IN ['R', 'Q']", [2, 4]),
+        ("NOT type(r) = 'S'", [2, 4]),  # a null type is unknown, not "not S"
+        ("type(r) IS NULL", [5]),
+        ("type(r) = 'S' OR b.id = 4", [3, 4]),
+        ("(type(r) = 'R' OR type(r) = 'S') AND b.id > 2", [3]),
+        ("type(r) = 'X' OR type(r) = 'Y'", [None]),  # nothing matches: the seed row survives
+    ],
+)
+def test_3181_optional_where_type_function(where, expected, engine):
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5]})
+    edges = pd.DataFrame({
+        "s": [1, 1, 1, 1, 2], "d": [2, 3, 4, 5, 3], "type": ["R", "S", "Q", None, "R"],
+    })
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.gfql(
+        f"MATCH (a {{id: 1}}) OPTIONAL MATCH (a)-[r]->(b) WHERE {where} RETURN b.id AS v ORDER BY v",
+        engine=engine,
+    )._nodes["v"].to_list()
+    assert [None if pd.isna(v) else int(v) for v in out] == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_3181_optional_where_type_function_keeps_unmatched_seeds(engine):
+    nodes = pd.DataFrame({"id": [1, 2, 3]})
+    edges = pd.DataFrame({"s": [1, 1, 2], "d": [2, 3, 3], "type": ["R", "Q", "S"]})
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.gfql(
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) WHERE type(r) = 'R' OR type(r) = 'Q' "
+        "RETURN a.id AS x, b.id AS y ORDER BY x, y",
+        engine=engine,
+    )._nodes
+    rows = [(int(x), None if pd.isna(y) else int(y)) for x, y in zip(out["x"].to_list(), out["y"].to_list())]
+    assert rows == [(1, 2), (1, 3), (2, None), (3, None)]

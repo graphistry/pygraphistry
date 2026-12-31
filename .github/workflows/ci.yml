@@ -535,6 +535,22 @@ jobs:
 
         echo "docs_only_latest=${docs_only}" >> "$GITHUB_OUTPUT"
 
+    - name: Lint all changelog fragments
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        args=()
+        # Apply PR-only example and history checks when submitting fragments.
+        # Release PRs that only consume fragments must still be able to publish.
+        if [[ -n "$BASE_SHA" ]]; then
+          changed=$(git diff --no-renames --name-only --diff-filter=AM "$BASE_SHA" HEAD -- changelog.d/)
+          if [[ -n "$changed" ]]; then
+            args=(--base "$BASE_SHA" --head HEAD)
+          fi
+        fi
+        python3 -I -S bin/changelog.py check "${args[@]}"
+
   no-plans-in-repo:
     # Reject PRs that add or modify files under plans/ (gitignored working directory).
     # Uses the PR head ref (not merge ref) to avoid false positives from
@@ -580,7 +596,7 @@ jobs:
 
   generate-lockfiles:
     needs: changes
-    if: ${{ needs.changes.outputs.python == 'true' || needs.changes.outputs.ai == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    if: ${{ needs.changes.outputs.python == 'true' || needs.changes.outputs.ai == 'true' || needs.changes.outputs.infra == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.docs_test == 'true' || needs.changes.outputs.benchmarks == 'true' || needs.changes.outputs.build_package == 'true' || needs.changes.outputs.networkx == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1591,7 +1607,7 @@ jobs:
     # gate executable package lines touched by this PR. Historical uncovered
     # lines outside the diff are intentionally ignored.
     needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles, test-cpu-graph-plugins, test-graphviz, test-full-ai]
-    if: ${{ always() && github.event_name == 'pull_request' && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
+    if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.generate-lockfiles.result == 'success' && needs.test-core-python.result == 'success' && needs.test-gfql-core.result == 'success' && needs.test-polars.result == 'success' && needs.changes.outputs.python == 'true' && ((needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -1837,7 +1853,7 @@ jobs:
 
   test-core-python:
     needs: [changes, test-minimal-python, generate-lockfiles]
-    if: ${{ always() && needs.changes.result == 'success' && needs.generate-lockfiles.result == 'success' && (needs.test-minimal-python.result == 'success' || needs.test-minimal-python.result == 'skipped') && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    if: ${{ always() && needs.changes.result == 'success' && needs.generate-lockfiles.result == 'success' && (needs.test-minimal-python.result == 'success' || needs.test-minimal-python.result == 'skipped') && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -2046,7 +2062,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, edge-where-semijoin, edge-where-pushdown, polars-order-insensitive, polars-row-finish-aggregate, q2-scheduled-precollect, polars-seed-first, polars-open-endpoint, all-off]
+        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, edge-where-semijoin, edge-where-pushdown, polars-order-insensitive, polars-row-finish-aggregate, q2-scheduled-precollect, polars-seed-first, polars-open-endpoint, polars-single-pass-hop, polars-open-node, polars-khop, all-off, polars-destination-first]
 
     steps:
 
@@ -2098,7 +2114,7 @@ jobs:
 
   test-polars:
     needs: [changes, test-minimal-python, generate-lockfiles]
-    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
     # The py3.12 coverage cell can exceed 20 minutes including setup,
     # two test phases, and coverage artifact work.

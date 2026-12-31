@@ -359,3 +359,118 @@ def test_polars_unbounded_cycle_residual():
     _assert_bag("TRI", "MATCH (x {id:'a'})-[*]->(y) RETURN y.id AS y", "polars", ["a", "b", "c"])
     df = _run("TRI", "MATCH (x {id:'a'})-[*]->(y) RETURN y.id AS y", "polars")
     assert sorted(df["y"]) == ["a", "b", "c"]
+
+
+def _enumerate_directed_trails(edges: pd.DataFrame, start, min_hops: int, max_hops: int):
+    """Independent directed trail enumeration (no edge reused) returning sorted endpoint ids."""
+    adj = {}
+    for edge_id, (src, dst) in enumerate(zip(edges["s"].tolist(), edges["d"].tolist())):
+        adj.setdefault(src, []).append((edge_id, dst))
+    endpoints = []
+
+    def _dfs(node, used_edges, depth):
+        if min_hops <= depth <= max_hops:
+            endpoints.append(node)
+        if depth == max_hops:
+            return
+        for edge_id, nxt in adj.get(node, ()):
+            if edge_id not in used_edges:
+                _dfs(nxt, used_edges | {edge_id}, depth + 1)
+
+    _dfs(start, frozenset(), 0)
+    return sorted(endpoints)
+
+
+def _run_varlen_graph(nodes: pd.DataFrame, edges: pd.DataFrame, query: str, engine: str) -> pd.DataFrame:
+    if engine == "polars-lazy":
+        g = graphistry.nodes(pl.from_pandas(nodes).lazy(), "id").edges(pl.from_pandas(edges).lazy(), "s", "d")
+        out = g.gfql(query, engine="polars")._nodes
+        if hasattr(out, "collect"):
+            out = out.collect()
+        return out.to_pandas().reset_index(drop=True)
+    if engine == "polars":
+        g = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+        return g.gfql(query, engine="polars")._nodes.to_pandas().reset_index(drop=True)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    return g.gfql(query, engine="pandas")._nodes.reset_index(drop=True)
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize(
+    "query, col, distinct, reverse",
+    [
+        ("MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS y ORDER BY y", "y", False, False),
+        ("MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS endpoint ORDER BY endpoint", "endpoint", False, False),
+        ("MATCH (x {id: 0})-[*1..2]->(y) RETURN DISTINCT y.id AS y ORDER BY y", "y", True, False),
+        ("MATCH (x {id: 0})-[*1..2]->(y) RETURN DISTINCT y.id AS endpoint ORDER BY endpoint", "endpoint", True, False),
+        ("MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS `y` ORDER BY `y`", "y", False, False),
+        ("MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS y ORDER BY y + 0", "y", False, False),
+        ("MATCH (x {id: 0})-[*1..2]->(y) RETURN y.id AS y ORDER BY -y", "y", False, True),
+    ],
+)
+def test_varlen_order_by_shadowing_alias_numeric(engine, query, col, distinct, reverse):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 0, 1], "d": [1, 1, 2]})
+    expected = _enumerate_directed_trails(edges, 0, 1, 2)
+    if distinct:
+        expected = sorted(set(expected))
+    if reverse:
+        expected = list(reversed(expected))
+    df = _run_varlen_graph(nodes, edges, query, engine)
+    assert df[col].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize(
+    "fixture, start",
+    [
+        ("PARA", "a"),
+        ("SELF", "s"),
+        ("TRI", "a"),
+    ],
+)
+@pytest.mark.parametrize("output", ["y", "endpoint"])
+def test_varlen_order_by_shadowing_alias_parallel_and_cycles(engine, fixture, start, output):
+    nodes, edges = FIXTURES[fixture]
+    expected = _enumerate_directed_trails(edges, start, 1, 2)
+    query = f"MATCH (x {{id: '{start}'}})-[*1..2]->(y) RETURN y.id AS {output} ORDER BY {output}"
+    df = _run_varlen_graph(nodes, edges, query, engine)
+    assert df[output].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("pattern", ["*1..2 {w: 1}", ":KNOWS*1..2"])
+@pytest.mark.parametrize("distinct, limit, expected", [
+    ("", "", [1, 1, 2, 2]),
+    ("", " LIMIT 2", [1, 1]),
+    ("DISTINCT ", "", [1, 2]),
+])
+def test_bounded_shadowing_filtered_trails(engine, pattern, distinct, limit, expected):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({
+        "s": [0, 0, 1, 0], "d": [1, 1, 2, 2],
+        "type": ["KNOWS", "KNOWS", "KNOWS", "OTHER"], "w": [1, 1, 1, 0],
+    })
+    query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN {distinct}y.id AS y ORDER BY y{limit}"
+    assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-lazy"])
+@polars_only
+def test_unbounded_distinct_keeps_endpoint_route(engine):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 0, 1, 1, 2], "d": [1, 1, 1, 2, 0]})
+    query = "MATCH (x {id: 0})-[*]->(y) RETURN DISTINCT y.id AS y ORDER BY y"
+    assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [0, 1, 2]
+
+
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("pattern", ["r*1..2 {w: 1}", "r:KNOWS*1..2"])
+def test_named_range_filter_keeps_endpoint_support(engine, pattern):
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame({
+        "s": [0, 1, 0], "d": [1, 2, 3],
+        "type": ["KNOWS", "KNOWS", "OTHER"], "w": [1, 1, 0],
+    })
+    query = f"MATCH (x {{id: 0}})-[{pattern}]->(y) RETURN y.id AS y ORDER BY y"
+    assert _run_varlen_graph(nodes, edges, query, engine)["y"].tolist() == [1, 2]
