@@ -397,8 +397,23 @@ def test_temporal_text_traversal_matches_direct_filter(engine, unit, policy, mat
             pytest.skip("Installed cudf-polars cannot execute the configured GPU engine")
     nodes = pl.DataFrame({"id": [0, 1, 2]})
     stamp = datetime(2026, 1, 1, 12, 30, 1, 123000)
-    edges = pl.DataFrame({"s": [0, 1], "d": [1, 2], "eid": [7, 9],
-                          "time": pl.Series([stamp, stamp], dtype=pl.Datetime(unit))})
+    other = datetime(2026, 1, 2, 0, 0, 0)
+    if unit == "ns":
+        base_times = pl.Series([stamp, stamp, other], dtype=pl.Datetime("ns"))
+        ns_neighbor = (base_times.slice(0, 1).cast(pl.Int64) + 1).cast(pl.Datetime("ns"))
+        edges = pl.DataFrame({
+            "s": [0, 1, 0, 1],
+            "d": [1, 2, 2, 0],
+            "eid": [7, 9, 11, 13],
+            "time": pl.concat([base_times, ns_neighbor]),
+        })
+    else:
+        edges = pl.DataFrame({
+            "s": [0, 1, 0],
+            "d": [1, 2, 2],
+            "eid": [7, 9, 11],
+            "time": pl.Series([stamp, stamp, other], dtype=pl.Datetime(unit)),
+        })
     base = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
     indexed = base.create_index("edge_prop", column="time", engine=engine)
     indexed = with_index_policy(indexed, policy)
@@ -410,9 +425,15 @@ def test_temporal_text_traversal_matches_direct_filter(engine, unit, policy, mat
         engine=engine, index_policy=policy,
     )._nodes
     expected = [7, 9] if matches else []
-    assert direct._edges.get_column("eid").to_list() == expected
-    assert native._edges.get_column("eid").to_list() == expected
-    assert rows.get_column("eid").to_list() == expected
+    assert {
+        "direct": direct._edges.get_column("eid").to_list(),
+        "native": native._edges.get_column("eid").to_list(),
+        "cypher": rows.get_column("eid").to_list(),
+    } == {
+        "direct": expected,
+        "native": expected,
+        "cypher": expected,
+    }
     assert native._edges.schema["time"] == edges.schema["time"]
     assert native._edges.schema["eid"] == edges.schema["eid"]
     assert native._nodes.schema == nodes.schema
@@ -420,6 +441,51 @@ def test_temporal_text_traversal_matches_direct_filter(engine, unit, policy, mat
     assert nodes.equals(base._nodes)
     assert edges.equals(base._edges)
     assert edges.equals(indexed._edges)
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_temporal_text_traversal_where_row_pipeline(engine):
+    from datetime import datetime
+
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+        from graphistry.compute.gfql.lazy import polars_gpu_available
+        if not polars_gpu_available():
+            pytest.skip("Installed cudf-polars cannot execute the configured GPU engine")
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    stamp = datetime(2026, 1, 1, 12, 30, 1, 123000)
+    other = datetime(2026, 1, 2, 0, 0, 0)
+    base_times = pl.Series([stamp, stamp, other], dtype=pl.Datetime("ns"))
+    ns_neighbor = (base_times.slice(0, 1).cast(pl.Int64) + 1).cast(pl.Datetime("ns"))
+    edges = pl.DataFrame({
+        "s": [0, 1, 0, 1],
+        "d": [1, 2, 2, 0],
+        "eid": [7, 9, 11, 13],
+        "time": pl.concat([base_times, ns_neighbor]),
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
+    text = stamp.isoformat()
+    eq_rows = g.gfql(
+        f"MATCH (a)-[e]->(b) WHERE a.id >= 0 AND (e.time = '{text}' OR e.eid = 999) RETURN e.eid AS eid",
+        engine=engine,
+    )._nodes
+    inv_ge_rows = g.gfql(
+        f"MATCH (a)-[e]->(b) WHERE a.id >= 0 AND ('{text}' >= e.time OR e.eid = 999) RETURN e.eid AS eid",
+        engine=engine,
+    )._nodes
+    inv_le_rows = g.gfql(
+        f"MATCH (a)-[e]->(b) WHERE a.id >= 0 AND ('{text}' <= e.time OR e.eid = 999) RETURN e.eid AS eid",
+        engine=engine,
+    )._nodes
+    assert {
+        "eq": sorted(eq_rows.get_column("eid").to_list()),
+        "inv_ge": sorted(inv_ge_rows.get_column("eid").to_list()),
+        "inv_le": sorted(inv_le_rows.get_column("eid").to_list()),
+    } == {
+        "eq": [7, 9],
+        "inv_ge": [7, 9],
+        "inv_le": [7, 9, 11, 13],
+    }
 
 
 @pytest.mark.parametrize("engine", ["polars", "polars-gpu"])

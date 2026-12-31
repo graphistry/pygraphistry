@@ -465,6 +465,15 @@ def _connected_join_cached_first_arm_shared_counts(  # pragma: no cover - polars
     return cast(DataFrameT, counts)
 
 
+def _fresh_internal_col(prefix: str, forbidden: Set[str]) -> str:
+    name = prefix
+    idx = 0
+    while name in forbidden:
+        name = f"{prefix}_{idx}"
+        idx += 1
+    return name
+
+
 def _connected_join_cached_second_arm_group_rows(  # pragma: no cover - polars-only, covered by polars lane
     base_graph: Plottable,
     nodes_obj: DataFrameT,
@@ -484,6 +493,7 @@ def _connected_join_cached_second_arm_group_rows(  # pragma: no cover - polars-o
     node_col: str,
     src_col: str,
     dst_col: str,
+    shared_key: str,
     engine: Engine,
     cache_store: Optional[Dict[str, Any]] = None,
 ) -> Optional[DataFrameT]:
@@ -511,6 +521,7 @@ def _connected_join_cached_second_arm_group_rows(  # pragma: no cover - polars-o
         node_col,
         src_col,
         dst_col,
+        shared_key,
         first_start_key,
         second_start_key,
         second_leaf_key,
@@ -535,14 +546,20 @@ def _connected_join_cached_second_arm_group_rows(  # pragma: no cover - polars-o
             .filter(pl.col(dst_col) == second_leaf_singleton)
             .join(shared_ids, left_on=src_col, right_on=node_col, how="semi")
         )
+    forbidden = set(output_group_keys) | {shared_key}
+    dst_key = _fresh_internal_col("__gfql_fast_dst__", forbidden)
+    lookup_key = _fresh_internal_col("__gfql_fast_second_leaf_id__", forbidden | {dst_key})
+    right_base = right_base.select([
+        pl.col(src_col).alias(shared_key),
+        pl.col(dst_col).alias(dst_key),
+    ])
     if group_prop_refs:
-        lookup_key = "__gfql_fast_second_leaf_id__"
         lookup_exprs = [pl.col(node_col).alias(lookup_key)] + [pl.col(prop).alias(out_col) for out_col, prop in group_prop_refs]
         # Dedup by node identity (matches pandas drop_duplicates(subset=[node_col])); a
         # duplicate node row would otherwise multiply the join and over-count.
         second_lookup = second_leaf_nodes.select(lookup_exprs).unique(subset=[lookup_key])
-        right_base = right_base.join(second_lookup, left_on=dst_col, right_on=lookup_key, how="inner")
-    right_rows = right_base.select([pl.col(src_col)] + [pl.col(key) for key in output_group_keys])
+        right_base = right_base.join(second_lookup, left_on=dst_key, right_on=lookup_key, how="inner")
+    right_rows = right_base.select([pl.col(shared_key)] + [pl.col(key) for key in output_group_keys])
     if cache is not None:
         cache[full_key] = right_rows
     return cast(DataFrameT, right_rows)
@@ -836,29 +853,39 @@ def _connected_join_two_star_fused_polars(
     fe2 = filter_expr_by_dict_polars(edges, second_edge_match)
     first_edges_lf = edges.lazy().filter(fe1) if fe1 is not None else edges.lazy()
     second_edges_lf = edges.lazy().filter(fe2) if fe2 is not None else edges.lazy()
+    forbidden = set(output_group_keys) | {agg_alias}
+    shared_key = _fresh_internal_col("__gfql_fast_shared_key__", forbidden)
+    dst_key = _fresh_internal_col("__gfql_fast_dst__", forbidden | {shared_key})
+    fused_lookup_key = _fresh_internal_col("__gfql_fast_second_leaf_id__", forbidden | {shared_key, dst_key})
+    left_count_col = _fresh_internal_col("__gfql_fast_left_count__", forbidden | {shared_key, dst_key, fused_lookup_key})
     # Left arm: no shared-domain semi-join -- subsumed by the final inner join on the shared key (pinned).
     left_arm_lf = first_edges_lf.join(first_leaf_ids_lf, left_on=dst_col, right_on=node_col, how="semi")
-    left_counts_lf = left_arm_lf.group_by(src_col).len("__left_count__").rename({src_col: shared_alias})
+    left_counts_lf = left_arm_lf.group_by(src_col).len(left_count_col).rename({src_col: shared_key})
     right_base_lf = second_edges_lf.join(shared_ids_lf, left_on=src_col, right_on=node_col, how="semi")
     if group_prop_refs:
-        fused_lookup_key = "__gfql_fast_second_leaf_id__"
+        right_base_lf = right_base_lf.select([
+            pl.col(src_col).alias(shared_key),
+            pl.col(dst_col).alias(dst_key),
+        ])
         lookup_lf = second_leaf_lf.select(
             [pl.col(node_col).alias(fused_lookup_key)]
             + [pl.col(prop).alias(out_col) for out_col, prop in group_prop_refs]
         ).unique(subset=[fused_lookup_key])
         # Unique-keyed inner lookup subsumes the second-leaf semi-join (pinned).
-        right_base_lf = right_base_lf.join(lookup_lf, left_on=dst_col, right_on=fused_lookup_key, how="inner")
+        right_base_lf = right_base_lf.join(lookup_lf, left_on=dst_key, right_on=fused_lookup_key, how="inner")
     else:
-        right_base_lf = right_base_lf.join(second_leaf_ids_lf, left_on=dst_col, right_on=node_col, how="semi")
+        right_base_lf = right_base_lf.join(second_leaf_ids_lf, left_on=dst_col, right_on=node_col, how="semi").select([
+            pl.col(src_col).alias(shared_key),
+        ])
     right_rows_lf = right_base_lf.select(
-        [pl.col(src_col).alias(shared_alias)] + [pl.col(key) for key in output_group_keys]
+        [pl.col(shared_key)] + [pl.col(key) for key in output_group_keys]
     )
-    joined_lf = right_rows_lf.join(left_counts_lf, on=shared_alias, how="inner")
+    joined_lf = right_rows_lf.join(left_counts_lf, on=shared_key, how="inner")
     # One collect; boundary-only plans collect only on the empty match.
     if output_group_keys and limit_value != 0:
         # LIMIT != 0 keeps out_df empty <=> joined empty; LIMIT 0 takes the eager tail (pinned).
         out_lf = joined_lf.group_by(output_group_keys, maintain_order=True).agg(
-            pl.col("__left_count__").sum().cast(pl.Int64).alias(agg_alias))
+            pl.col(left_count_col).sum().cast(pl.Int64).alias(agg_alias))
         if order_keys:
             out_lf = out_lf.sort(
                 [key for key, _ in order_keys],
@@ -884,12 +911,12 @@ def _connected_join_two_star_fused_polars(
                     left_arm_lf
                     .join(shared_ids_lf, left_on=src_col, right_on=node_col, how="semi")
                     .group_by(src_col)
-                    .len("__left_count__")
+                    .len(left_count_col)
                     .pipe(_lazy_collect)
                 )
                 emit_zero_row = (
                     len(left_counts_df) > 0
-                    and bool(left_counts_df.select((pl.col("__left_count__") == 1).all()).item())
+                    and bool(left_counts_df.select((pl.col(left_count_col) == 1).all()).item())
                 )
             if not emit_zero_row:
                 empty_grouped: DataFrameT = joined.select([])
@@ -898,9 +925,9 @@ def _connected_join_two_star_fused_polars(
         elif output_group_keys:
             # Reachable only for LIMIT 0 grouped shapes (the lazy tail owns the rest).
             out_df = joined.group_by(output_group_keys, maintain_order=True).agg(
-                pl.col("__left_count__").sum().cast(pl.Int64).alias(agg_alias))
+                pl.col(left_count_col).sum().cast(pl.Int64).alias(agg_alias))
         else:
-            out_df = joined.select(pl.col("__left_count__").sum().cast(pl.Int64).alias(agg_alias))
+            out_df = joined.select(pl.col(left_count_col).sum().cast(pl.Int64).alias(agg_alias))
         if order_keys:
             out_df = out_df.sort(
                 [key for key, _ in order_keys],
@@ -1214,14 +1241,25 @@ def _connected_join_two_star_fast_grouped_count(
                     engine=engine,
                     cache_store=cache_store,
                 )
+        forbidden = set(output_group_keys) | {agg_alias}
+        shared_key = _fresh_internal_col("__gfql_fast_shared_key__", forbidden)
+        dst_key = _fresh_internal_col("__gfql_fast_dst__", forbidden | {shared_key})
+        lookup_key = _fresh_internal_col("__gfql_fast_second_leaf_id__", forbidden | {shared_key, dst_key})
+        left_count_col = _fresh_internal_col("__gfql_fast_left_count__", forbidden | {shared_key, dst_key, lookup_key})
         if cached_left_counts is not None:
             if shared_alias in cached_left_counts.columns:
-                left_counts = cached_left_counts
+                left_counts = cached_left_counts.select([
+                    pl.col(shared_alias).alias(shared_key),
+                    pl.col("__left_count__").alias(left_count_col),
+                ])
             else:
                 left_counts = (
                     cached_left_counts
                     .join(shared_ids, left_on=src_col, right_on=node_col, how="semi")
-                    .rename({src_col: shared_alias})
+                    .select([
+                        pl.col(src_col).alias(shared_key),
+                        pl.col("__left_count__").alias(left_count_col),
+                    ])
                 )
         elif first_leaf_singleton is _CACHE_MISSING:
             left_edges = (
@@ -1232,8 +1270,8 @@ def _connected_join_two_star_fast_grouped_count(
             left_counts = (
                 left_edges
                 .group_by(src_col)
-                .len("__left_count__")
-                .rename({src_col: shared_alias})
+                .len(left_count_col)
+                .rename({src_col: shared_key})
             )
         else:
             left_edges = (
@@ -1244,8 +1282,8 @@ def _connected_join_two_star_fast_grouped_count(
             left_counts = (
                 left_edges
                 .group_by(src_col)
-                .len("__left_count__")
-                .rename({src_col: shared_alias})
+                .len(left_count_col)
+                .rename({src_col: shared_key})
             )
         cached_right_rows = None if residual_map else _connected_join_cached_second_arm_group_rows(
             base_graph,
@@ -1265,11 +1303,12 @@ def _connected_join_two_star_fast_grouped_count(
             node_col=node_col,
             src_col=src_col,
             dst_col=dst_col,
+            shared_key=shared_key,
             engine=engine,
             cache_store=cache_store,
         )
         if cached_right_rows is not None:
-            right_rows = cached_right_rows if src_col == shared_alias else cached_right_rows.rename({src_col: shared_alias})
+            right_rows = cached_right_rows
         else:
             if second_leaf_singleton is _CACHE_MISSING:
                 right_base = (
@@ -1283,26 +1322,29 @@ def _connected_join_two_star_fast_grouped_count(
                     .filter(pl.col(dst_col) == second_leaf_singleton)
                     .join(shared_ids, left_on=src_col, right_on=node_col, how="semi")
                 )
+            right_base = right_base.select([
+                pl.col(src_col).alias(shared_key),
+                pl.col(dst_col).alias(dst_key),
+            ])
             if group_prop_refs:
-                lookup_key = "__gfql_fast_second_leaf_id__"
                 lookup_exprs = [pl.col(node_col).alias(lookup_key)] + [pl.col(prop).alias(out_col) for out_col, prop in group_prop_refs]
                 # Dedup by node identity to match the pandas drop_duplicates(subset=[node_col]);
                 # a duplicate node row would otherwise multiply the join and over-count.
                 second_lookup = second_leaf_nodes.select(lookup_exprs).unique(subset=[lookup_key])
-                right_base = right_base.join(second_lookup, left_on=dst_col, right_on=lookup_key, how="inner")
-            right_rows = right_base.select([pl.col(src_col).alias(shared_alias)] + [pl.col(key) for key in output_group_keys])
-        if not output_group_keys and len(left_counts) > 0 and bool(left_counts.select((pl.col("__left_count__") == 1).all()).item()):
-            matched_rows = right_rows.join(left_counts.select(shared_alias), on=shared_alias, how="semi")
+                right_base = right_base.join(second_lookup, left_on=dst_key, right_on=lookup_key, how="inner")
+            right_rows = right_base.select([pl.col(shared_key)] + [pl.col(key) for key in output_group_keys])
+        if not output_group_keys and len(left_counts) > 0 and bool(left_counts.select((pl.col(left_count_col) == 1).all()).item()):
+            matched_rows = right_rows.join(left_counts.select(shared_key), on=shared_key, how="semi")
             out_df = matched_rows.select(pl.len().cast(pl.Int64).alias(agg_alias))
         else:
-            joined = right_rows.join(left_counts, on=shared_alias, how="inner")
+            joined = right_rows.join(left_counts, on=shared_key, how="inner")
             if len(joined) == 0:
                 empty_grouped: DataFrameT = joined.select([])
                 return empty_grouped
             if output_group_keys:
-                out_df = joined.group_by(output_group_keys, maintain_order=True).agg(pl.col("__left_count__").sum().cast(pl.Int64).alias(agg_alias))
+                out_df = joined.group_by(output_group_keys, maintain_order=True).agg(pl.col(left_count_col).sum().cast(pl.Int64).alias(agg_alias))
             else:
-                out_df = joined.select(pl.col("__left_count__").sum().cast(pl.Int64).alias(agg_alias))
+                out_df = joined.select(pl.col(left_count_col).sum().cast(pl.Int64).alias(agg_alias))
         if order_keys:
             # openCypher orders NULL as the largest value: ASC -> nulls last, DESC -> nulls
             # first. Polars defaults to nulls-first, which flips WHICH ROW an ORDER BY ... LIMIT
@@ -1342,11 +1384,17 @@ def _connected_join_two_star_fast_grouped_count(
         if prop not in second_leaf_nodes.columns:
             return None
 
+    forbidden = set(output_group_keys) | {agg_alias}
+    shared_key = _fresh_internal_col("__gfql_fast_shared_key__", forbidden)
+    dst_key = _fresh_internal_col("__gfql_fast_dst__", forbidden | {shared_key})
+    lookup_key = _fresh_internal_col("__gfql_fast_second_leaf_id__", forbidden | {shared_key, dst_key})
+    left_count_col = _fresh_internal_col("__gfql_fast_left_count__", forbidden | {shared_key, dst_key, lookup_key})
+
     left_edges = first_edges[first_edges[src_col].isin(shared_ids) & first_edges[dst_col].isin(first_leaf_ids)]
-    left_counts = left_edges.groupby(src_col, sort=False).size().reset_index(name="__left_count__").rename(columns={src_col: shared_alias})
+    left_counts = left_edges.groupby(src_col, sort=False).size().reset_index(name=left_count_col).rename(columns={src_col: shared_key})
     right_base = second_edges[second_edges[src_col].isin(shared_ids) & second_edges[dst_col].isin(second_leaf_ids)]
+    right_base = right_base[[src_col, dst_col]].rename(columns={src_col: shared_key, dst_col: dst_key})
     if group_prop_refs:
-        lookup_key = "__gfql_fast_second_leaf_id__"
         prop_cols = []
         for _, prop in group_prop_refs:
             # A group prop naming the node-id column reads the key series, exactly like the grouped-aggregate lookup below: selecting it twice yields a duplicate-column frame whose per-column reads are frames, not series.
@@ -1360,15 +1408,15 @@ def _connected_join_two_star_fast_grouped_count(
         for out_col, prop in group_prop_refs:
             projected[out_col] = projected[lookup_key] if prop == node_col else second_lookup_src[prop]
         second_lookup = df_cons(engine)(projected)
-        right_base = right_base.merge(second_lookup, left_on=dst_col, right_on=lookup_key, how="inner")
-    right_rows = right_base[[src_col] + output_group_keys].rename(columns={src_col: shared_alias})
-    joined = right_rows.merge(left_counts, on=shared_alias, how="inner")
+        right_base = right_base.merge(second_lookup, left_on=dst_key, right_on=lookup_key, how="inner")
+    right_rows = right_base[[shared_key] + output_group_keys]
+    joined = right_rows.merge(left_counts, on=shared_key, how="inner")
     if len(joined) == 0:
         return df_cons(engine)()
     if output_group_keys:
-        out_df = joined.groupby(output_group_keys, sort=False, dropna=False)["__left_count__"].sum().reset_index(name=agg_alias)
+        out_df = joined.groupby(output_group_keys, sort=False, dropna=False)[left_count_col].sum().reset_index(name=agg_alias)
     else:
-        out_df = pd.DataFrame({agg_alias: [int(joined["__left_count__"].sum())]})
+        out_df = pd.DataFrame({agg_alias: [int(joined[left_count_col].sum())]})
     if order_keys:
         out_df = cast(DataFrameT, out_df.sort_values(by=[key for key, _ in order_keys], ascending=[not desc for _, desc in order_keys]))
     if limit_value is not None:
@@ -1738,6 +1786,15 @@ def _polars_scalar_int(frame: "pl.DataFrame") -> int:
     return 0 if frame.height == 0 else int(frame.item() or 0)
 
 
+def _polars_two_hop_degree_sum() -> "pl.Expr":
+    """Widen degree counts before multiplication and summation to preserve Int64 totals."""
+    import polars as pl
+
+    in_degree = pl.col(_TWO_HOP_IN_COUNT_COL).cast(pl.Int64)  # hygiene-ok: explicit-cast -- Polars dtype conversion
+    out_degree = pl.col(_TWO_HOP_OUT_COUNT_COL).cast(pl.Int64)  # hygiene-ok: explicit-cast -- Polars dtype conversion
+    return (in_degree * out_degree).sum().fill_null(0)
+
+
 def _two_hop_count_fused_polars(
     start_nodes: DataFrameT,
     middle_nodes: DataFrameT,
@@ -1767,7 +1824,7 @@ def _two_hop_count_fused_polars(
     which the dispatch records as a decline and the chain route answers.
 
     Algebra is character-identical to the eager twin -- the same semi-joins, the same
-    ``group_by().len()``, the same ``(in*out).sum().fill_null(0).cast(Int64)`` -- so the
+    ``group_by().len()``, the same widened degree-product sum -- so the
     value is identical, including openCypher's count-over-no-rows 0 on an empty match.
     Returns None to DECLINE (non-eager polars input, reserved count-column collision)
     so the caller falls through to the eager twin rather than answering differently.
@@ -1841,8 +1898,7 @@ def _two_hop_count_fused_polars(
         product_lf = (
             in_counts
             .join(out_counts, left_on=dst_col, right_on=src_col, how="inner")
-            .select((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL))
-                    .sum().fill_null(0).alias(_TWO_HOP_SCALAR_COL))
+            .select(_polars_two_hop_degree_sum().alias(_TWO_HOP_SCALAR_COL))
         )
         product_df, loops_df = _lazy_collect_all([product_lf, self_loops_in_all_domains_lf])
         total = _polars_scalar_int(product_df) - _polars_scalar_int(loops_df)
@@ -1856,8 +1912,7 @@ def _two_hop_count_fused_polars(
             # `.cast(pl.Int64)` below is `pl.Expr.cast` -- a polars RUNTIME dtype conversion,
             # not `typing.cast`. The hygiene guard matches any call named `cast`, so the
             # suppression rides the line the guard reports (the head of the chained call).
-            ((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL))  # hygiene-ok: explicit-cast -- polars dtype cast
-             .sum().fill_null(0) - illegal_pairs)
+            (_polars_two_hop_degree_sum() - illegal_pairs)  # hygiene-ok: explicit-cast -- polars dtype cast
             .cast(pl.Int64).alias(alias)
         )
     )
@@ -2447,7 +2502,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
     if edge_alias is not None and edge_alias in aliases:
         return None
     from graphistry.compute.gfql.index import get_index_policy
-    if edge_alias is not None and (policy or get_index_policy(base_graph) == "force"):
+    if policy or (edge_alias is not None and get_index_policy(base_graph) == "force"):
         return None  # the caller asked for policy hooks or the indexed traversal
     # Without this list the binding builder attaches every alias, and duplicate ids multiply at both ends.
     if edge_alias is not None and rows_call.params.get("attach_prop_aliases") is None:
@@ -3258,6 +3313,21 @@ def _two_hop_equal_domain_dense_total(
     return total if may_repeat else total - self_loops
 
 
+def _seeded_two_hop_distinct_count_polars(
+    base_graph: Plottable,
+    chain: Chain,
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Delegate the fused lazy Polars seeded two-hop distinct count to its specialization module."""
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_two_hop_agg import (
+        _seeded_two_hop_distinct_count_polars as _impl,
+    )
+
+    return _impl(
+        base_graph, chain, requested_engine=requested_engine,
+    )
+
 def _execute_two_hop_count_fast_path(
     base_graph: Plottable,
     chain: Chain,
@@ -3265,10 +3335,20 @@ def _execute_two_hop_count_fast_path(
     engine: Union[EngineAbstract, str],
     reentry_start_nodes: Optional[DataFrameT] = None,
     unique_seeds: Optional[Tuple[str, DataFrameT]] = None,
+    policy: Optional[PolicyDict] = None,
 ) -> Optional[Plottable]:
+    if policy:
+        return None  # the chain hooks fire only on the full path
     if reentry_start_nodes is not None and unique_seeds is None:
         # same seed-blindness as the grouped-aggregate path above
         return None
+    requested_engine = resolve_engine(engine, base_graph)  # type: ignore[arg-type]  # str engines resolve at runtime
+    if unique_seeds is None:
+        seeded_distinct = _seeded_two_hop_distinct_count_polars(
+            base_graph, chain, requested_engine=requested_engine,
+        )
+        if seeded_distinct is not None:
+            return seeded_distinct
     alias = _two_hop_count_alias(chain)
     if alias is None:
         return None
@@ -3280,7 +3360,6 @@ def _execute_two_hop_count_fast_path(
         return None
     may_repeat = first_edge.relationship_scope != second_edge.relationship_scope  # separate MATCH clauses
 
-    requested_engine = resolve_engine(cast(Any, engine), base_graph)
     nodes_obj = base_graph._nodes
     edges_obj = base_graph._edges
     if (nodes_obj is None or edges_obj is None or base_graph._node is None
@@ -3523,7 +3602,7 @@ def _execute_two_hop_count_fast_path(
             in_counts
             .join(out_counts, left_on=dst_col, right_on=src_col, how="inner")
             .select(
-                ((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL)).sum().fill_null(0) - illegal_pairs)
+                (_polars_two_hop_degree_sum() - illegal_pairs)
                 .cast(pl.Int64).alias(alias)  # hygiene-ok: explicit-cast -- polars dtype cast
             )
         )
@@ -3880,6 +3959,21 @@ def execute_seeded_lazy_single_hop(
     )
 
 
+def _seeded_two_hop_grouped_aggregate_polars(
+    base_graph: Plottable,
+    ops: List[ASTObject],
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Delegate the fused lazy Polars seeded two-hop grouped count to its specialization module."""
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_two_hop_agg import (
+        _seeded_two_hop_grouped_aggregate_polars as _impl,
+    )
+
+    return _impl(
+        base_graph, ops, requested_engine=requested_engine,
+    )
+
 def _execute_seeded_typed_hop_fast_path(
     base_graph: Plottable,
     compiled_query: CompiledCypherQuery,
@@ -3936,6 +4030,12 @@ def _execute_seeded_typed_hop_fast_path(
         or compiled_query.execution_extras.connected_optional_match is not None
     ):
         return None
+    if projection is None:
+        two_hop_grouped = _seeded_two_hop_grouped_aggregate_polars(
+            base_graph, list(compiled_query.chain.chain), requested_engine=requested_engine,
+        )
+        if two_hop_grouped is not None:
+            return two_hop_grouped
     ops = list(compiled_query.chain.chain)
     select_op: Optional[ASTCall] = None
     suffix_ops: List[ASTCall] = []

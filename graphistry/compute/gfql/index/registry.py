@@ -525,6 +525,8 @@ class GfqlIndexRegistry:
     def without(self, kind: IndexKind) -> "GfqlIndexRegistry":
         if kind in (NODE_PROP, EDGE_PROP):
             return self.without_property("nodes" if kind == NODE_PROP else "edges")
+        if kind == NODE_TYPE_SEGMENT:
+            return self.without_node_segments()
         new = dict(self.indexes)
         new.pop(kind, None)
         typed = (
@@ -637,7 +639,18 @@ class GfqlIndexRegistry:
         return cast(Tuple[IndexKind, ...], tuple(sorted(self.indexes.keys())))
 
     def is_empty(self) -> bool:
-        return not self.indexes and not self.typed_adjacencies and not self.node_props and not self.edge_props and not self.col_stats and not self.node_type_segments
+        return (
+            not self.indexes
+            and not self.typed_adjacencies
+            and not self.node_type_segments
+            and not self.node_props
+            and not self.edge_props
+            and not self.col_stats
+            and not self.degrees
+            and not self.categories
+            and not self.endpoint_rows
+            and not self.temporal_text
+        )
 
     def get_valid(self, kind: IndexKind, df: DataFrameT, cols: Tuple[str, ...], engine: Engine) -> Optional[Union[AdjacencyIndex, NodeIdIndex]]:
         """Return the index for ``kind`` only if its fingerprint still matches the
