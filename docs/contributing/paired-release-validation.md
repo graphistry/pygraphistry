@@ -37,7 +37,7 @@ The manifest lists the release version, full 40-character source SHAs, and SHA-2
 - Exact directory contents with no missing, extra, non-file, or normalized-name-colliding entries.
 - Archive structure: no duplicate zip or tar members, exact `dist-info` and sdist top directories, and `py3-none-any` `WHEEL` tags.
 - Metadata consistency between wheel and sdist, including `Requires-Python`, declared `License-File` entries, `BSD-3-Clause` and `py.typed` for `gfql`, and sdist `VERSION` parity.
-- Dependency pins: `gfql` must pin `graphistry==V` and `graphistry[polars]==V; extra == "polars"`, and `graphistry` must declare `Provides-Extra: polars` with a bounded `polars` requirement.
+- Dependency pins: `gfql` must pin `graphistry==V` and `graphistry[polars]==V; extra == "polars"`, and every additional forwarded single-extra pin `graphistry[<extra>]==V; extra == "<extra>"` must use canonical extra names, exclude internal extras (`all`, `build`, `dev`, `docs`, `test`, `testai`), and match a populated `Provides-Extra` in `graphistry` (non-`graphistry` dependencies are allowed only under local `extra == "test"`, and `graphistry` must declare `Provides-Extra: polars` with a bounded `polars` requirement).
 
 The command writes a JSON report to stdout and exits nonzero on any failure. It always reports `"build_provenance": "not_verified"` and `"installed_tests": "not_evaluated"` because static archive checks do not prove build provenance or installed runtime behavior.
 
