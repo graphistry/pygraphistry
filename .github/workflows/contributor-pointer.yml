@@ -18,6 +18,7 @@ jobs:
       github.event.sender.type != 'Bot' &&
       !endsWith(github.event.sender.login, '[bot]') &&
       (github.event.label.name == 'help wanted' ||
+       github.event.label.name == 'good first issue' ||
        github.event.label.name == 'good-first-issue' ||
        github.event.label.name == 'ai-friendly')
     runs-on: ubuntu-latest
@@ -54,6 +55,7 @@ jobs:
           - **Coding agents:** read [AGENTS.md](https://github.com/graphistry/pygraphistry/blob/develop/AGENTS.md) and [`.agents/skills/contribute/SKILL.md`](https://github.com/graphistry/pygraphistry/blob/develop/.agents/skills/contribute/SKILL.md) before writing code, and self-review against [`.agents/skills/review/SKILL.md`](https://github.com/graphistry/pygraphistry/blob/develop/.agents/skills/review/SKILL.md) before opening the PR.
           - **What a PR needs:** a test that fails on `develop` and passes with the change; `./bin/lint.sh`, `./bin/typecheck.sh` and `./bin/check-gfql.sh` output; a `CHANGELOG.md` entry with a short query example; the pull request template filled in. Target the `develop` branch.
           - **GPU changes:** Run the affected backend on real hardware before opening a PR, including drafts. Share [reproducible evidence](https://github.com/graphistry/pygraphistry/blob/develop/docs/contributing/gfql-gpu-colab.md). No GPU? A separate CPU reference, small fixture or reproducer is welcome.
+          - **Database connectors:** Run the changed path end-to-end against a real DB server or official local Docker emulator (mocks alone are not accepted). Local harness contributions under `test/db/` should include `Dockerfile` and `README.md` only—maintainers own shell scripts and GitHub Actions workflows.
           """
           issue_path = f"repos/{repository}/issues/{issue_number}"
           live_state = subprocess.run(

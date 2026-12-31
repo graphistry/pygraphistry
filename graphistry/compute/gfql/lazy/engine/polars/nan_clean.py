@@ -16,9 +16,7 @@ if TYPE_CHECKING:
     from .dtypes import PolarsFrame
 
 
-# Ids of polars frames already verified NaN-free (or produced NaN-free by cleaning).
-# Bound frames are treated as IMMUTABLE: after mutating one in place, rebind
-# (g.nodes(df)/g.edges(df)) or call gfql_clear_caches().
+# NaN-free frame ids; bound frames are IMMUTABLE — bind df.clone() or call gfql_clear_caches() after in-place edits.
 _nan_free_frame_id_cache: Set[int] = set()
 
 

@@ -1,4 +1,10 @@
-"""Per-frame memo for node dtype reads: the pushdown string-content gate is read once per node frame."""
+"""Per-frame memo for node dtype reads: the pushdown string-content gate is read once per node frame.
+
+Bound node frames are treated as IMMUTABLE: the memo keys on ``(id(nodes), engine)`` plus a
+``(length, columns)`` fingerprint, so same-shape in-place mutations (such as turning an all-string
+object column into mixed string/int) keep the cached verdict until a fresh copy is bound
+(``g.nodes(df.copy())``) or ``gfql_clear_caches()`` / ``clear_node_dtypes_memo()`` is called.
+"""
 
 import weakref
 from collections import OrderedDict
