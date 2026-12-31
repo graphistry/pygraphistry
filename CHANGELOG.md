@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **`collapse()` works on Polars graphs**: it raised `AttributeError` (`'DataFrame' object has no attribute 'copy'`). It now collapses on pandas and returns Polars frames with the same rows as a pandas graph.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance

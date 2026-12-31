@@ -528,8 +528,18 @@ def collapse_by(
     :returns graphistry instance with collapsed and normalized nodes.
     """
     from time import time
-    from graphistry.Engine import Engine
+    from graphistry.Engine import Engine, df_to_engine, is_polars_df
     from .gfql.index import EDGE_OUT_ADJ, EMPTY_REGISTRY, drop_index, get_registry, set_registry
+
+    if is_polars_df(self._nodes) or is_polars_df(self._edges):
+        # The traversal is pandas/cuDF only: run it on pandas and hand Polars frames back
+        g_pd = self.nodes(df_to_engine(self._nodes, Engine.PANDAS), self._node).edges(
+            df_to_engine(self._edges, Engine.PANDAS), self._source, self._destination)
+        out = collapse_by(
+            g_pd, parent, start_node, attribute, column, seen,
+            self_edges=self_edges, unwrap=unwrap, verbose=verbose)
+        return out.nodes(df_to_engine(out._nodes, Engine.POLARS), out._node).edges(
+            df_to_engine(out._edges, Engine.POLARS), out._source, out._destination)
 
     # Collapse rewrites both frames in place, but live client handles cannot be copied.
     g = drop_index(self.nodes(self._nodes.copy()).edges(self._edges.copy()))
