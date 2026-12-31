@@ -167,8 +167,13 @@ def test_parquet_pushdown_and_unused_edges(tmp_path: Path, monkeypatch: pytest.M
     summary = report["lazy_summary"]
     assert summary["edges_lazy"] and not summary["nodes_lazy"]
     assert summary["engines"] == ["streaming"]
-    assert summary["collect_count"] == len(report["engine_plans"]) == 1
-    entry = report["engine_plans"][0]
+    plans = report["engine_plans"]
+    assert summary["collect_count"] == len(plans)
+
+    # The general traversal can collect intermediate results after the file scan.
+    scan_entries = [entry for entry in plans if entry["scans"]]
+    assert len(scan_entries) == 1
+    entry = scan_entries[0]
     assert entry["site"] == "chain"
     assert entry["output_shape"] == (2, 2)
     assert entry["scans"] == [{
