@@ -18299,6 +18299,69 @@ def test_t6_connected_comma_two_star_direct_grouped_count_orders_and_limits(engi
     ]
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars", "polars_lazy"])
+@pytest.mark.parametrize("alias", ["city", "type", "d", "s", "__left_count__"])
+@pytest.mark.parametrize("limit_clause", ["", " LIMIT 1"])
+def test_t6_two_star_grouped_count_alias_colliding_with_edge_or_internal_cols(
+    engine: str,
+    alias: str,
+    limit_clause: str,
+) -> None:
+    """Projected node property aliases matching edge columns (type, s, d) or
+    internal temp names (__left_count__) must not collide with edge attributes
+    or count columns in the two-star grouped-count fast path (#3147)."""
+    if engine in ("polars", "polars_lazy"):
+        pl = pytest.importorskip("polars")
+        nodes_pl = pl.DataFrame({
+            "id": [1, 2, 3, 4, 5],
+            "kind": list("PPICC"),
+            "city": [None, None, None, "b", None],
+        })
+        edges_pl = pl.DataFrame({
+            "s": [1, 2, 1, 2],
+            "d": [3, 3, 4, 5],
+            "type": ["LIKES", "LIKES", "IN", "IN"],
+        })
+        if engine == "polars_lazy":
+            graph = CGFull().nodes(nodes_pl.lazy(), "id").edges(edges_pl.lazy(), "s", "d")
+        else:
+            graph = CGFull().nodes(nodes_pl, "id").edges(edges_pl, "s", "d")
+        run_engine = "polars"
+    else:
+        nodes_pd = pd.DataFrame({
+            "id": [1, 2, 3, 4, 5],
+            "kind": list("PPICC"),
+            "city": [None, None, None, "b", None],
+        })
+        edges_pd = pd.DataFrame({
+            "s": [1, 2, 1, 2],
+            "d": [3, 3, 4, 5],
+            "type": ["LIKES", "LIKES", "IN", "IN"],
+        })
+        graph = _mk_graph(nodes_pd, edges_pd)
+        run_engine = "pandas"
+
+    query = (
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        f"RETURN count(p) AS n, c.city AS {alias} ORDER BY {alias} ASC{limit_clause}"
+    )
+    expected = [{"n": 1, alias: "b"}] if limit_clause else [{"n": 1, alias: "b"}, {"n": 1, alias: None}]
+
+    def _normalize(df: Any) -> List[Dict[str, Any]]:
+        pdf = _to_pandas_df(df)
+        assert list(pdf.columns) == ["n", alias]
+        rows = pdf.to_dict(orient="records")
+        return [{k: (None if pd.isna(v) else v) for k, v in row.items()} for row in rows]
+
+    plan = _compiled_connected_join_plan(query)
+    direct = _connected_join_two_star_fast_grouped_count(graph, plan, engine=Engine(run_engine))
+    assert direct is not None
+    assert _normalize(direct) == expected
+
+    result = graph.gfql(query, engine=run_engine)
+    assert _normalize(result._nodes) == expected
+
+
 def test_t9_connected_comma_two_star_direct_polars_native_reuses_node_filter_cache() -> None:
     pl = pytest.importorskip("polars")
     nodes = pd.DataFrame({

@@ -6,25 +6,20 @@ Speedup Case Study: Cypher + PageRank, GFQL vs Neo4j + GDS
    :width: 160px
    :align: right
 
-Real graph work is usually a pipeline, not one query: select a subgraph, run an
-algorithm over it, then select from the result. This case study times that shape,
-filter then PageRank then filter, against Neo4j + Graph Data Science.
-
-GFQL turns minutes into seconds, and seconds into subseconds. On GPlus (30M edges)
-the pipeline drops from :bench:`pagerank.gplus.neo4j_gds` on Neo4j + GDS to
-:bench:`pagerank.gplus.gfql_cpu` on CPU. On Twitter (2.4M edges) it drops from
-:bench:`pagerank.twitter.neo4j_gds` to :bench:`pagerank.twitter.gfql_cpu` on CPU, and
-to :bench:`pagerank.twitter.gfql_gpu` on GPU. Both systems select the same nodes.
+Find influential accounts by filtering a graph, running PageRank, and filtering
+again. On GPlus, GFQL ran this pipeline in :bench:`pagerank.gplus.gfql_cpu`
+with GraphBLAS on CPU and :bench:`pagerank.gplus.gfql_gpu` with cuGraph on GPU.
+Both selected the same 56,725 accounts.
 
 .. list-table::
    :header-rows: 1
    :widths: 26 18 18 18 20
 
    * -
-     - Neo4j + GDS
-     - GFQL Cypher (CPU)
-     - GFQL Cypher (GPU)
-     - GFQL GPU vs CPU
+     - Neo4j + GDS (earlier runs)
+     - GFQL CPU (GraphBLAS)
+     - GFQL GPU (cuGraph)
+     - GFQL CPU time / GPU time
    * - **Twitter** (81,306 nodes / 2.4M edges)
      - :bench:`pagerank.twitter.neo4j_gds`
      - :bench:`pagerank.twitter.gfql_cpu`
@@ -33,60 +28,66 @@ to :bench:`pagerank.twitter.gfql_gpu` on GPU. Both systems select the same nodes
    * - **GPlus** (107,614 nodes / 30M edges)
      - :bench:`pagerank.gplus.neo4j_gds`
      - :bench:`pagerank.gplus.gfql_cpu`
-     - :bench-diag:`pagerank.gplus.gfql_gpu`
-     - not published (selection differs)
+     - :bench:`pagerank.gplus.gfql_gpu`
+     - :bench:`pagerank.gplus.gfql_gpu_vs_gfql_cpu`
 
 .. image:: _static/filter_pagerank/twitter_pipeline.svg
-   :alt: Twitter warm pipeline time: Neo4j + GDS 11.72 s, GFQL Cypher CPU 2.62 s, GFQL Cypher GPU 0.23 s
+   :alt: Twitter warm pipeline time: Neo4j + GDS 11.72 s, GFQL Cypher CPU 2.00 s, GFQL Cypher GPU 0.29 s
 
 .. image:: _static/filter_pagerank/gplus_pipeline.svg
-   :alt: GPlus warm pipeline time: Neo4j + GDS 354.47 s, GFQL Cypher CPU 34.11 s, GFQL Cypher GPU 2.47 s (diagnostic)
+   :alt: GPlus warm pipeline time: Neo4j + GDS 354.47 s, GFQL Cypher CPU 34.47 s, GFQL Cypher GPU 2.72 s
 
 The pipeline
 ------------
 
-A three-phase graph pipeline: filter, run PageRank, filter again. The query is
-standard Cypher extended with GFQL's graph pipeline syntax. Each ``GRAPH { }``
-block takes a graph in and passes a graph on.
+Start with a graph ``g`` with node columns ``id`` and ``degree`` and edge
+columns ``src`` and ``dst``. For the CPU run, convert string identifiers to
+pandas object columns before timing. The first
+query selects high-degree accounts and their neighbors, then scores the
+subgraph. The second query keeps high-scoring accounts and their neighbors.
+
+Install ``python-graphblas`` for this CPU example.
+
+.. Tested in docs/test_cpu_backend_examples.py with the GraphBLAS dependencies.
+
+.. doc-test: skip
 
 .. code-block:: python
 
-   # pip install graphistry
-   result = g.gfql("""
+   # Twitter on CPU with pandas and GraphBLAS
+   nodes = g._nodes.astype({"id": object})
+   edges = g._edges.astype({"src": object, "dst": object})
+   g = g.nodes(nodes, "id").edges(edges, "src", "dst")
+
+   degree_cutoff = float(g._nodes["degree"].quantile(0.99))
+   scored = g.gfql("""
        GRAPH g1 = GRAPH {
-         MATCH (n)-[e]-(m)
-         WHERE n.degree >= $degree_cutoff
-       }
-       GRAPH g2 = GRAPH {
-         USE g1
-         CALL graphistry.cugraph.pagerank.write()
+         MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff
        }
        GRAPH {
-         USE g2
-         MATCH (n)-[e]-(m)
-         WHERE n.pagerank >= $pagerank_cutoff
+         USE g1
+         CALL graphistry.graphblas.pagerank.write({
+           directed: false, params: {damping: 0.85}
+         })
        }
-   """,
-       params={
-           "degree_cutoff": degree_cutoff,
-           "pagerank_cutoff": pagerank_cutoff,
-       },
-       engine="cudf",  # or "pandas" with igraph backend
-   )
+   """, params={"degree_cutoff": degree_cutoff}, engine="pandas")
 
-- ``GRAPH g1``: keep high-degree nodes and their neighbors.
-- ``GRAPH g2``: add PageRank scores to ``g1`` (igraph on CPU, cugraph on GPU).
-- Final ``GRAPH``: keep high-PageRank nodes and their neighbors.
+   score_cutoff = float(scored._nodes["pagerank"].quantile(0.99))
+   result = scored.gfql("""
+       GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= $score_cutoff }
+   """, params={"score_cutoff": score_cutoff}, engine="pandas")
 
-The query does not change between engines:
+For the GPU, skip the pandas conversion, use a cuDF graph, set ``engine="cudf"`` on both calls, and
+replace the PageRank call with the following cuGraph equivalent.
 
-- **CPU**: ``engine="pandas"``, ``backend="igraph"``
-- **GPU**: ``engine="cudf"``, ``backend="cugraph"``
+.. code-block:: text
 
-Intermediate graphs stay in Arrow, pandas, or cuDF memory in the same Python
-process. GFQL
-returns the same result on every engine or rejects the query before execution;
-see :doc:`engines`.
+   CALL graphistry.cugraph.pagerank.write({
+     directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}
+   })
+
+On GPlus, use 0.995 for the degree quantile and 0.9995 for the PageRank
+quantile. Both filters include ties at the cutoff.
 
 .. _neo4j-analog:
 
@@ -96,7 +97,7 @@ Neo4j + GDS analog
 The Neo4j version writes marker properties at each stage and projects a
 separate in-memory graph for GDS:
 
-.. code-block:: cypher
+.. code-block:: text
 
    // 1. Mark seed nodes by degree
    MATCH (n:Node)
@@ -130,39 +131,36 @@ separate in-memory graph for GDS:
 
 .. _pagerank-method:
 
-Method and limits
------------------
+How we measured
+---------------
 
 - **Workload**: one pipeline (filter, PageRank, filter) on two SNAP graphs.
-  Selected-node agreement is measured (Jaccard, threshold 0.95): on Twitter the GFQL
-  CPU arm matches Neo4j at 0.9999; on GPlus the GFQL CPU arm selects exactly
-  the reference run's set; the GPlus GPU arm is at 0.91 against CPU and is
-  therefore diagnostic-only (see the caveats below).
-- **Timing**: warm runs after warm-up (2 warm-ups, 5 timed runs, median). The
-  GFQL arms were measured at the release commit named in the Measurement block; the Twitter Neo4j arm
-  is the 2026-07-28 measurement, and the GPlus Neo4j time comes from a later
-  locked run of twelve position-balanced slots on one machine. The Measurement
-  block below records every run.
-- **Profiles differ**: GFQL reuses frames already resident in Python. Neo4j
-  includes server round trips, writes marker properties in both filter stages,
-  and rebuilds the GDS in-memory projection on every timed iteration. The
-  Neo4j column is therefore a direct pipeline time, not an engine-primitive
-  time. The page states which system finished first but publishes no
-  GFQL-vs-Neo4j ratio.
-- **Comparable ratio**: the GPU-vs-CPU column compares the same GFQL query and
-  the same profile, so that ratio is published.
+- **GFQL** at `595501604 <https://github.com/graphistry/pygraphistry/commit/59550160415946555a1354a5ad75d0c9bd9291a7>`_
+  on NVIDIA GB10. We report the median of five runs after
+  two warmups. We calculate speedups from the unrounded medians.
+  Timing starts with the first filter and includes PageRank,
+  the score cutoff and the final filter. We prepared the graph in memory
+  before timing, using object strings for CPU identifiers.
+- **Results** on both devices included the same 43,065 accounts on Twitter
+  and 56,725 on GPlus.
+- **Neo4j + GDS** times come from earlier runs that included server round
+  trips, marker writes and graph projection. The Twitter measurement was
+  taken on July 28, 2026 and reused in the September 4 comparison.
+
 - **Scope**: for the four-engine CPU/GPU comparison and engine choice, see
   :doc:`engines`. For queries from known nodes, see :ref:`gfql-adjacency-index`. For the
   Spark GraphFrames comparison, see :doc:`benchmark_graphframes`.
 
 .. _pagerank-provenance:
 
-Provenance
-----------
+.. raw:: html
 
-Every figure on this page is printed from ``docs/source/_data/gfql_benchmarks.json``,
-which pyg-bench publishes.
+   <details><summary>Benchmark details</summary>
 
-.. bench-provenance:: filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830
+.. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830
    :fields: measured_at,host
    :disclosures:
+
+.. raw:: html
+
+   </details>
