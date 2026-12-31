@@ -346,7 +346,9 @@ def test_gfql_doc_examples(doc_path: Path) -> None:
     """All non-skipped code blocks in a GFQL doc file must execute (or be marked xfail)."""
     os.environ.setdefault("PYGRAPHISTRY_ROOT", str(Path(__file__).resolve().parent.parent))
     if doc_path == GFQL_DOCS / "quickstart.rst":
-        pytest.importorskip("gfql")
+        # From docs/source, the gfql/ docs directory is an importable namespace.
+        if pytest.importorskip("gfql").__file__ is None:
+            pytest.skip("standalone gfql package is not installed")
     results = _run_file_blocks(doc_path)
     if not results:
         pytest.skip("no runnable code blocks")
