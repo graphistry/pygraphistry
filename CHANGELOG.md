@@ -8,7 +8,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Fixed
+### Changed
 
 - **GFQL Polars ranges from 0 hops** (#3059): `g.gfql([n({"id": 1}), e_forward(min_hops=0, max_hops=2), n(name="end")])` and `hop(..., min_hops=0, return_as_wave_front=True)` keep the start node, as on pandas. Polars left it out of the hop result and of the `end` name.
 
