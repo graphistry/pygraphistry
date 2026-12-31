@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- Polars CPU uses semi joins to select endpoints and label node roles for dense undirected one-hop queries with one filtered endpoint, such as `g.gfql([n({"degree": ge(2)}, name="a"), e_undirected(), n(name="b")], engine="polars")`.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance
