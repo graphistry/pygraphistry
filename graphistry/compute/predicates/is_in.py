@@ -186,7 +186,7 @@ class IsIn(ASTPredicate):
                 datetime_wire: DateTimeWire = {
                     "type": "datetime",
                     "value": opt.isoformat(),
-                    "timezone": str(opt.tz) if opt.tz else "UTC"
+                    "timezone": str(opt.tz) if opt.tz else None
                 }
                 json_options.append(datetime_wire)
             elif isinstance(opt, date) and not isinstance(opt, datetime):

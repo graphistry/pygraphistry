@@ -159,7 +159,7 @@ class TemporalValue(ABC):
 class DateTimeValue(TemporalValue):
     """Tagged datetime value with timezone support"""
     
-    def __init__(self, value: str, timezone: str = "UTC"):
+    def __init__(self, value: str, timezone: Optional[str] = "UTC") -> None:
         self.value = value
         self.timezone = timezone
         self._parsed = self._parse_iso8601(value, timezone)
@@ -214,11 +214,24 @@ class DateTimeValue(TemporalValue):
             )
         return cls(iso, "UTC")
     
-    def _parse_iso8601(self, value: str, timezone: str) -> pd.Timestamp:
-        """Parse ISO8601 datetime string with timezone"""
+    def _parse_iso8601(self, value: str, timezone: Optional[str]) -> pd.Timestamp:
+        """Parse ISO8601 datetime string with timezone.
+
+        ``timezone=None`` represents a timezone-naive wall-clock value and requires
+        an ISO string without an explicit UTC offset.
+        """
         # Parse the datetime
         dt = date_parser.isoparse(value)
-        
+
+        if timezone is None:
+            if dt.tzinfo is not None:
+                raise _epoch_validation_error(
+                    "timezone=None is only valid for a timezone-naive ISO datetime value",
+                    field="value", value=value,
+                    suggestion="Remove the UTC offset from value or pass a timezone name",
+                )
+            return pd.Timestamp(dt)
+
         # Handle timezone
         ts = pd.Timestamp(dt)
         tzinfo = _resolve_timezone(timezone) or timezone
@@ -312,7 +325,8 @@ def temporal_value_from_json(d: Mapping[str, object]) -> TemporalValue:
     """Factory function to create temporal value from JSON dict.
 
     Datetime inputs come in exactly two variants:
-    - ISO: string ``value`` with optional ``timezone`` (established behavior) and no ``unit``;
+    - ISO: string ``value`` with optional ``timezone`` (default UTC; explicit ``None``
+      for a timezone-naive value) and no ``unit``;
     - epoch: integer-valued numeric ``value`` with required ``unit`` ("s"|"ms"), no
       ``timezone`` (epoch counts are UTC instants by definition), additionally capped
       at the JSON-safe integer range.
@@ -334,11 +348,11 @@ def temporal_value_from_json(d: Mapping[str, object]) -> TemporalValue:
                     suggestion="Remove unit, or send an explicit epoch value {\"type\": \"datetime\", \"value\": <int>, \"unit\": \"s\"|\"ms\"}",
                 )
             timezone = d.get("timezone", "UTC")
-            if not isinstance(timezone, str):
+            if timezone is not None and not isinstance(timezone, str):
                 raise _epoch_validation_error(
-                    "datetime timezone must be a string",
+                    "datetime timezone must be a string or null",
                     field="timezone", value=timezone,
-                    suggestion="Pass a timezone name such as 'UTC'",
+                    suggestion="Pass a timezone name such as 'UTC', or null for a naive datetime",
                 )
             return DateTimeValue(value, timezone)
         if "timezone" in d:

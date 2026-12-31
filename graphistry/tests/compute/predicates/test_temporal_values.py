@@ -32,6 +32,15 @@ class TestDateTimeValue:
         assert dt.timezone == "UTC"
         assert dt.as_pandas_value().hour == 12
         assert str(dt.as_pandas_value().tz) == "UTC"
+
+    def test_parse_iso8601_naive_without_timezone(self):
+        dt = DateTimeValue("2024-01-01T12:00:00", None)
+        assert dt.timezone is None
+        assert dt.as_pandas_value().tz is None
+
+    def test_parse_iso8601_null_timezone_rejects_offset(self):
+        with pytest.raises(Exception, match="timezone-naive"):
+            DateTimeValue("2024-01-01T12:00:00+00:00", None)
     
     def test_timezone_conversion(self):
         # Create datetime in UTC

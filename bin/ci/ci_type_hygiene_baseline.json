@@ -12,7 +12,7 @@
       "graphistry/compute/ASTSerializable.py": 1,
       "graphistry/compute/ComputeMixin.py": 60,
       "graphistry/compute/ast.py": 8,
-      "graphistry/compute/ast_temporal.py": 2,
+      "graphistry/compute/ast_temporal.py": 1,
       "graphistry/compute/chain.py": 11,
       "graphistry/compute/chain_let.py": 4,
       "graphistry/compute/cluster.py": 21,

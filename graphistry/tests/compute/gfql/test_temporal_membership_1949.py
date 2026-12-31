@@ -331,3 +331,59 @@ def test_polars_unparseable_membership_fails_typed():
         )
     assert exc_info.value.code == ErrorCode.E302
     assert exc_info.value.context["field"] == "ts_aw"
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_typed_naive_timestamp_json_roundtrip_keeps_wall_time_awareness(engine):
+    """#3081: serializing IsIn must not turn a naive timestamp into a UTC instant."""
+    import json
+
+    from graphistry.compute.chain import Chain
+    from graphistry.compute.predicates.is_in import IsIn
+
+    if engine == "polars":
+        if pl is None:
+            pytest.skip("polars not installed")
+        nodes = pl.from_pandas(_nodes_pd())
+    else:
+        nodes = _nodes_pd()
+    graph = _graph(engine)
+
+    day = pd.Timestamp("2021-06-15T08:30:00")
+    predicate = IsIn([day])
+    wire = predicate.to_json()
+    assert wire["options"][0]["timezone"] is None
+    restored = IsIn.from_json(wire)
+    assert _ids(filter_by_dict(nodes, {"ts_naive": restored}, engine=engine)) == ["q"]
+    assert _ids(filter_by_dict(nodes, {"ts_aw": restored}, engine=engine)) == []
+
+    query = Chain([n({"ts_naive": IsIn([day])})])
+    loaded = Chain.from_json(json.loads(json.dumps(query.to_json())))
+    assert _ids(graph.gfql(query, engine=engine)._nodes) == ["q"]
+    assert _ids(graph.gfql(loaded, engine=engine)._nodes) == ["q"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_null_timezone_comparison_after_json_uses_wall_clock(engine):
+    """#3081: a null-timezone temporal comparison compares local wall-clock values."""
+    from graphistry.compute.predicates.comparison import EQ
+
+    if engine == "polars":
+        if pl is None:
+            pytest.skip("polars not installed")
+        nodes = pl.from_pandas(_nodes_pd())
+    else:
+        nodes = _nodes_pd()
+
+    restored = EQ.from_json(
+        {
+            "type": "EQ",
+            "val": {
+                "type": "datetime",
+                "value": "2021-06-15T08:30:00",
+                "timezone": None,
+            },
+        }
+    )
+    assert _ids(filter_by_dict(nodes, {"ts_naive": restored}, engine=engine)) == ["q"]
+    assert _ids(filter_by_dict(nodes, {"ts_aw": restored}, engine=engine)) == ["q"]

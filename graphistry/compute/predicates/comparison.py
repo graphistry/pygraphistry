@@ -49,6 +49,11 @@ class ComparisonPredicate(ASTPredicate):
         if isinstance(temporal_val, DateTimeValue):
             # Normalize series to target timezone for comparison
             if hasattr(s, 'dt') and hasattr(s.dt, 'tz_localize'):
+                if temporal_val.timezone is None:
+                    # Wall-clock value: compare an aware series by its local wall clock.
+                    if s.dt.tz is None:
+                        return s
+                    return s.dt.tz_localize(None)
                 tzinfo = _resolve_timezone(temporal_val.timezone) or temporal_val.timezone
                 if getattr(s.dt, 'tz', None) is None:
                     result = s.dt.tz_localize('UTC').dt.tz_convert(tzinfo)
