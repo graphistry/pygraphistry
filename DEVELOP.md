@@ -501,6 +501,7 @@ truth for publishing mechanics.
 ## Publish: Merge, Tag, & Upload
 
 1. Update CHANGELOG.md in your PR branch
+	- The [fragment pilot](https://github.com/graphistry/pygraphistry/blob/develop/changelog.d/README.md) tests conflict reduction. Check for trial entries before publishing and reconcile each note once. The release procedure below still applies.
 	- Convert `## [Development]` section to `## [X.Y.Z - YYYY-MM-DD]`
 	- Document all changes following [Keep a Changelog](https://keepachangelog.com/) format
 	- Commit and push to PR branch

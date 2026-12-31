@@ -58,7 +58,7 @@ EXPECTED = {
     "single node, predicate filter": "single-node", "single node, no filter": "single-node",
     "plain single hop, unseeded": "seeded-hop", "plain single hop, seeded": "seeded-hop",
     "plain single hop, seeded, reverse": "seeded-hop", "plain single hop, seeded, destination filter": "seeded-hop",
-    "plain single hop, undirected, unconstrained": "seeded-hop", "plain single hop, undirected, seeded": None,
+    "plain single hop, undirected, unconstrained": "seeded-hop", "plain single hop, undirected, seeded": "undirected-one-hop",
     "typed single hop, seeded": "seeded-hop", "typed single hop, seeded, named": "seeded-hop",
     "typed single hop, seeded, named, undirected": None, "single hop, node and edge alias share a name": None,
     "single hop, edge alias = filtered column": "seeded-hop", "single hop, destination alias = its filtered column": "seeded-hop",

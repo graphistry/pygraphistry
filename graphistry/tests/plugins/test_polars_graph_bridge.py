@@ -413,7 +413,7 @@ def test_cypher_direct_cpu_procedure_projects_native_polars_rows(monkeypatch: An
     )
 
     assert isinstance(rows._nodes, pl.DataFrame)
-    assert compute_inputs == ["pandas"]
+    assert compute_inputs == ["polars"]
     assert rows._nodes.to_dicts() == [
         {"nodeId": "a", "pagerank": 0.75},
         {"nodeId": "b", "pagerank": 0.25},

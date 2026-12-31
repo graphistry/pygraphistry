@@ -2545,3 +2545,91 @@ def test_index_edge_only_membership_declines_unrepresentable_id(engine, node_typ
         return_as_wave_front=False,
     )
     assert result is None
+
+
+def test_registry_is_empty_covers_all_sidecars():
+    import numpy as np
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql.index.registry import (
+        CategoryIndex,
+        DegreeFact,
+        EMPTY_REGISTRY,
+        EndpointRowsFact,
+        NodePropIndex,
+        TemporalTextFact,
+    )
+
+    assert EMPTY_REGISTRY.is_empty() is True
+
+    cat = CategoryIndex(
+        role="nodes", column="kind", codes=np.array([0], dtype=np.int32),
+        value_codes={"a": 0}, backend="numpy", engine=Engine.PANDAS,
+    )
+    reg_cat = EMPTY_REGISTRY.with_category(cat)
+    assert reg_cat.is_empty() is False
+    assert reg_cat.without_categories().is_empty() is True
+
+    ep = EndpointRowsFact(
+        src_col="s", dst_col="d", node_col="id",
+        src_rows=np.array([0], dtype=np.int64), dst_rows=np.array([0], dtype=np.int64),
+        backend="numpy", engine=Engine.PANDAS,
+    )
+    reg_ep = EMPTY_REGISTRY.with_endpoint_rows(ep)
+    assert reg_ep.is_empty() is False
+    assert reg_ep.without_endpoint_rows().is_empty() is True
+
+    tt = TemporalTextFact(role="nodes", verdicts={"t": False}, engine=Engine.PANDAS)
+    reg_tt = EMPTY_REGISTRY.with_temporal_text(tt)
+    assert reg_tt.is_empty() is False
+    assert reg_tt.without_temporal_text().is_empty() is True
+
+    deg = DegreeFact(
+        src_col="s", dst_col="d",
+        indeg=np.array([0, 1], dtype=np.int64), outdeg=np.array([1, 0], dtype=np.int64),
+        lo=0, hi=1, backend="numpy", engine=Engine.PANDAS,
+    )
+    reg_deg = EMPTY_REGISTRY.with_degrees(deg)
+    assert reg_deg.is_empty() is False
+    assert reg_deg.without_degrees().is_empty() is True
+
+    seg = NodePropIndex(
+        key_col="type", keys_sorted=np.array([], dtype=np.int64),
+        group_offsets=np.array([0], dtype=np.int64),
+        row_positions=np.array([0], dtype=np.int64),
+        backend="numpy", engine=Engine.PANDAS,
+    )
+    reg_seg = EMPTY_REGISTRY.with_node_segment("type", "Person", seg)
+    assert reg_seg.is_empty() is False
+    assert reg_seg.without("node_type_segment").is_empty() is True
+
+
+def test_registry_without_node_type_segment_clears_segments():
+    import numpy as np
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql.index.registry import (
+        EMPTY_REGISTRY,
+        NODE_ID,
+        NODE_TYPE_SEGMENT,
+        NodeIdIndex,
+        NodePropIndex,
+    )
+
+    seg = NodePropIndex(
+        key_col="type", keys_sorted=np.array([], dtype=np.int64),
+        group_offsets=np.array([0], dtype=np.int64),
+        row_positions=np.array([0], dtype=np.int64),
+        backend="numpy", engine=Engine.PANDAS,
+    )
+    node_id = NodeIdIndex(
+        key_col="id", keys_sorted=np.array([0], dtype=np.int64),
+        row_positions=np.array([0], dtype=np.int64),
+        backend="numpy", engine=Engine.PANDAS,
+    )
+    reg = EMPTY_REGISTRY.with_index(NODE_ID, node_id).with_node_segment("type", "Person", seg)
+    assert ("type", "Person") in reg.node_type_segments
+
+    cleared = reg.without(NODE_TYPE_SEGMENT)
+    assert cleared.node_type_segments == {}
+    assert cleared.has(NODE_ID) is True
+    assert cleared.is_empty() is False
+    assert cleared.without(NODE_ID).is_empty() is True
