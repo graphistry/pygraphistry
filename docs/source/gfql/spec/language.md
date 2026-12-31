@@ -406,7 +406,7 @@ ne(value)    # Not equal
 <!-- doc-test: skip -->
 ```python
 is_in([value1, value2, ...])  # Value in list
-is_not_in([value1, value2, ...])  # Value not in list; null does not match unless the list is empty
+is_not_in([value1, value2, ...])  # Value not in list; nulls as in Cypher NOT x IN list
 ```
 
 ### Range Predicate

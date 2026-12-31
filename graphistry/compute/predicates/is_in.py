@@ -215,24 +215,33 @@ def is_in(options: List[IsInElementInput]) -> IsIn:
 
 
 class IsNotIn(ASTPredicate):
-    """Value is not in the list. A null cell never matches, as in ``ne()``, unless the list is empty.
+    """Value is not in the list, with nulls as in Cypher ``NOT x IN list``.
+
+    A null cell never matches, and a null in the list matches nothing: every comparison with it is
+    unknown. An empty list matches every row, null included.
 
     Not a subclass of IsIn: engines take any IsIn as the list of values to keep.
     """
 
     def __init__(self, options: List[IsInElementInput]) -> None:
-        self._excluded = IsIn(options)
-        self.options = self._excluded.options
+        self.is_in = IsIn(options)
+        self.options = self.is_in.options
+
+    @property
+    def has_null_option(self) -> bool:
+        return any(opt is None or opt is pd.NaT for opt in self.options)
 
     def __call__(self, s: SeriesT) -> SeriesT:
-        mask = ~self._excluded(s)
-        return mask & s.notna() if self.options else mask
+        mask = ~self.is_in(s)
+        if not self.options:
+            return mask
+        return mask & s.notna() & (not self.has_null_option)
 
     def _validate_fields(self) -> None:
-        self._excluded._validate_fields()
+        self.is_in._validate_fields()
 
     def to_json(self, validate: bool = True) -> Dict[str, JSONVal]:
-        return {**self._excluded.to_json(validate), 'type': self.__class__.__name__}
+        return {**self.is_in.to_json(validate), 'type': self.__class__.__name__}
 
 
 def is_not_in(options: List[IsInElementInput]) -> IsNotIn:

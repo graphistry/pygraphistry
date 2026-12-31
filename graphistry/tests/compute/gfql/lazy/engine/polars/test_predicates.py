@@ -423,14 +423,18 @@ def test_cypher_temporal_relationship_filter_does_not_warn_on_lazy_candidates(da
 
 @pytest.mark.parametrize("column, options, expected", [
     ("kind", ["bot"], ["b", "d"]),
-    ("kind", ["bot", None], ["b", "d"]),
-    ("kind", [None], ["a", "b", "d"]),
+    ("kind", ["bot", None], []),
+    ("kind", [None], []),
+    ("kind", ["bot", 2, None], []),
     ("kind", [], ["a", "b", "c", "d"]),
     ("score", [1, 4.5], ["b"]),
     ("day", ["2024-01-02"], ["a", "d"]),
     ("day", [datetime.date(2024, 1, 2)], ["a", "d"]),
+    ("day", ["2024-01-02", None], []),
+    ("day", [None], []),
     ("day", [], ["a", "b", "c", "d"]),
     ("missing", ["x"], []),
+    ("missing", ["x", None], []),
     ("missing", [], ["a", "b", "c", "d"]),
 ])
 @pytest.mark.parametrize("engine", ["pandas", "polars", "polars-lazy"])
@@ -450,6 +454,20 @@ def test_is_not_in_matches_pandas(engine, column, options, expected):
     out = g.gfql([n({column: is_not_in(options)})], engine=engine.split("-")[0])._nodes
     out = out.collect() if isinstance(out, pl.LazyFrame) else out
     assert sorted(out["id"].to_list()) == expected
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("options", [["bot"], ["bot", None], [None], []])
+def test_is_not_in_matches_the_cypher_filter(engine, options):
+    nodes = pl.DataFrame({"id": ["a", "b", "c"], "kind": ["bot", "human", None]})
+    edges = pl.DataFrame({"s": ["a"], "d": ["b"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    g_pandas = graphistry.nodes(nodes.to_pandas(), "id").edges(edges.to_pandas(), "s", "d")
+    # Cypher runs on pandas: Polars declines NOT IN with an empty list or a null in it.
+    literal = ", ".join("null" if opt is None else f"'{opt}'" for opt in options)
+    cypher = g_pandas.gfql(f"MATCH (n) WHERE NOT (n.kind IN [{literal}]) RETURN n.id AS id", engine="pandas")._nodes
+    chain = (g_pandas if engine == "pandas" else g).gfql([n({"kind": is_not_in(options)})], engine=engine)._nodes
+    assert sorted(chain["id"].to_list()) == sorted(cypher["id"].to_list())
 
 
 def test_is_not_in_declines_what_is_in_declines():

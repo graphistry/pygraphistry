@@ -563,12 +563,13 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
         return None
 
     if isinstance(pred, IsNotIn):
-        excluded = [opt for opt in pred.options if opt is not None]
-        if not excluded:
-            return c.is_not_null() if pred.options else pl.lit(True)
+        if not pred.options:
+            return pl.lit(True)
+        if pred.has_null_option:
+            return pl.lit(False)
         matched = (
-            _temporal_membership_expr(col, excluded, dtype) if _dtype_is_temporal(dtype)
-            else predicate_to_expr(col, IsIn(excluded), dtype)
+            _temporal_membership_expr(col, pred.options, dtype) if _dtype_is_temporal(dtype)
+            else predicate_to_expr(col, pred.is_in, dtype)
         )
         return None if matched is None else ~matched & c.is_not_null()
 

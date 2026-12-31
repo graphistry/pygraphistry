@@ -23,8 +23,8 @@ def test_is_in():
 
 @pytest.mark.parametrize("options, expected", [
     (["bot"], [False, True, False]),
-    (["bot", None], [False, True, False]),
-    ([None], [True, True, False]),
+    (["bot", None], [False, False, False]),
+    ([None], [False, False, False]),
     ([], [True, True, True]),
 ])
 def test_is_not_in(options, expected):
