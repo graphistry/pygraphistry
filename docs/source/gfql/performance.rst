@@ -105,7 +105,7 @@ GFQL uses indexed lookups and direct row selection to avoid work over the whole
 graph. The SNB tables measure those paths alongside larger queries.
 
 Start on CPU with no special hardware, and move to a GPU engine by changing one
-keyword when the graph or result becomes large. The :doc:`speedup case study
+keyword when the graph or result becomes large. The :doc:`PageRank case study
 <benchmark_filter_pagerank>` measures a full filter, PageRank, filter pipeline on CPU
 and GPU against Neo4j + GDS, and :doc:`benchmark_graphframes` measures filters,
 traversals, and PageRank against Spark GraphFrames.

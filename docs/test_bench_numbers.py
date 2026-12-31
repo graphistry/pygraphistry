@@ -481,12 +481,29 @@ def test_pagerank_notebook_matches_charts(payload):
     assert saved == [charts.render(name, payload) for name in ('twitter_pipeline.svg', 'gplus_pipeline.svg')]
 
 
-@pytest.mark.parametrize('page', ['index.rst', 'perf/index.rst', 'performance.rst'])
-def test_pagerank_navigation_scope(page):
-    with open(os.path.join(SOURCE_DIR, 'gfql', page), encoding='utf-8') as stream:
-        links = [line for line in stream if 'benchmark_filter_pagerank' in line]
-    assert links
-    assert all('speedup' not in line.lower() for line in links)
+def test_pagerank_navigation_scope():
+    # A doc role may wrap between title and target. A toctree title
+    # occupies one indented line without backticks.
+    role = re.compile(r':doc:`([^`]+)`')
+    entry = re.compile(r'^[ \t]+([^`<>\n]+<[^<>\n]+>)[ \t]*$', re.MULTILINE)
+    target = re.compile(r'(?:^|<)(?:[^<>\s]*/)?benchmark_filter_pagerank>?$')
+    roles, entries = set(), set()
+    misleading = []
+    for path in _rst_sources():
+        with open(path, encoding='utf-8') as stream:
+            text = stream.read()
+        for pattern, pages in ((role, roles), (entry, entries)):
+            for link in pattern.findall(text):
+                label = ' '.join(link.split())
+                if target.search(label):
+                    page = os.path.relpath(path, SOURCE_DIR).replace(os.sep, '/')
+                    pages.add(page)
+                    if 'speedup' in label.lower():
+                        misleading.append((page, label))
+    assert not misleading, misleading
+    assert 'gfql/index.rst' in entries
+    assert {'gfql/index.rst', 'gfql/overview.rst', 'gfql/perf/index.rst',
+            'gfql/performance.rst'} <= roles
 
 
 def test_a_chart_over_an_unpublished_cell_fails(payload):
