@@ -160,23 +160,31 @@ Examples
 2. Find 2-Hop Edge Sequences with an Attribute
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Traverse multiple hops and filter edges based on attributes.
+Find paths of exactly two hops where both edges have ``interesting=True``.
+The Cypher query returns the path ``a → b → c`` as a graph.
 
 .. code-block:: python
 
-    # Cypher style — GRAPH { } returns a subgraph with ._nodes and ._edges
-    g2 = g.gfql("GRAPH { MATCH (a)-[e]->(b) WHERE e.interesting = true }")
+    g2 = g.gfql("""
+        GRAPH {
+            MATCH (a)-[e1]->(b)-[e2]->(c)
+            WHERE e1.interesting = true AND e2.interesting = true
+        }
+    """)
 
-    # Equivalent chain style
+For **up to two hops**, use a Python traversal. It finds the same two
+edges in this example. If only ``a → b`` were marked interesting, the
+traversal would keep that edge and the two-hop Cypher query would return
+an empty graph.
+
+.. code-block:: python
+
     from graphistry import e_forward
-    g2 = g.gfql([ e_forward({"interesting": True}, hops=2) ])
-    # g2._edges: edges a->b->c (both marked interesting)
-    g2.plot()
 
-**Explanation:**
+    nearby = g.gfql([e_forward({"interesting": True}, hops=2)])
 
-- ``e_forward({"interesting": True}, hops=2)`` traverses forward edges with ``interesting == True`` for 2 hops.
-- ``g_2_hops.plot()`` visualizes the resulting subgraph.
+If you have registered with Graphistry, call ``g2.plot()`` to visualize
+the two-hop paths.
 
 .. graphviz::
 
