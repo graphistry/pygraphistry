@@ -1,10 +1,18 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, NoReturn, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, List, NoReturn, Optional, Sequence, Tuple, Union, cast
 
 import pandas as pd
 
-from graphistry.Engine import Engine, df_to_engine, drop_columns, is_polars_df, ordered_left_join
+from graphistry.Engine import (
+    Engine,
+    EngineAbstract,
+    EngineAbstractType,
+    df_to_engine,
+    drop_columns,
+    is_polars_df,
+    ordered_left_join,
+)
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
@@ -34,8 +42,19 @@ def raise_missing_backend_dependency(
     ) from exc
 
 
-def materialized_graph(base_graph: Plottable) -> Plottable:
-    graph_with_nodes = base_graph.materialize_nodes()
+def materialized_graph(
+    base_graph: Plottable,
+    engine: Optional[EngineAbstractType] = None,
+) -> Plottable:
+    """Materialize nodes for a CALL target, keeping ``engine``'s frame family.
+
+    ``engine=None`` keeps the legacy ``EngineAbstract.AUTO`` behavior; callers that already
+    resolved a concrete engine pass it so a Polars graph is not converted to pandas by
+    ``materialize_nodes``'s input-format resolution.
+    """
+    graph_with_nodes = base_graph.materialize_nodes(
+        engine=EngineAbstract.AUTO if engine is None else engine
+    )
     if graph_with_nodes._nodes is None or graph_with_nodes._node is None:
         raise GFQLValidationError(
             ErrorCode.E108,

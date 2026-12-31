@@ -1,11 +1,12 @@
 """GFQL merge helpers that preserve integer payloads across unmatched rows."""
 
-from typing import Any, Dict, List, Literal, Optional, Protocol, Set, Tuple, TypeVar, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Protocol, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from graphistry.Engine import Engine, EngineAbstract, df_to_engine, resolve_engine
 from graphistry.compute.typing import DataFrameT
 
 MergeHow = Literal["inner", "left", "right", "outer"]
+_FLOAT64_EXACT_INT_MAX = 2 ** 53  # float64 holds every integer up to here exactly
 _DtypeT = TypeVar("_DtypeT")
 
 
@@ -188,3 +189,35 @@ def gfql_merge_preserve_integer_payloads(
         merge_args,
         suffixes,
     )
+
+
+def pandas_left_join_exact_int_dtypes(
+    right_payload: DataFrameT,
+    joined: DataFrameT,
+    join_cols: Sequence[str],
+) -> Dict[str, str]:
+    """Nullable dtypes for 64-bit integer payload columns promoted to float64 by a pandas left join.
+
+    pandas represents unmatched rows as NaN, promoting int64/uint64 payload columns to float64,
+    which is exact only up to 2**53. Columns whose values all fit in float64 keep float64.
+    """
+    if len(right_payload) == 0:
+        return {}
+    import numpy as np
+    import pandas as pd
+
+    exact_dtypes: Dict[str, str] = {}
+    for col in right_payload.columns:
+        dtype = right_payload[col].dtype
+        if (
+            col in join_cols
+            or not isinstance(dtype, np.dtype)
+            or not pd.api.types.is_integer_dtype(dtype)
+            or dtype.itemsize < 8
+            or not pd.api.types.is_float_dtype(joined[col].dtype)
+        ):
+            continue
+        values = right_payload[col]
+        if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
+            exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
+    return exact_dtypes

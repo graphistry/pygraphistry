@@ -1,0 +1,90 @@
+{
+  "pagerank.twitter.gfql_cpu": {
+    "samples": [
+      1.9961281083524227,
+      2.066965735051781,
+      2.003135332837701,
+      1.9739421508274972,
+      2.0240690209902823
+    ],
+    "receipt_sha256": "c9d50f8c3ce8c9b55a724ba9c7948e653191c8cec0dcd78da6f28478ef53e4d7",
+    "selected_sha256": "6d9c87d21b61d5c83ab646c142497151e9a66b7b50902330b16d55b9fd2bffba",
+    "counts": {
+      "edges": 667609,
+      "nodes": 43065
+    },
+    "versions": {
+      "graphblas": "2026.11.0",
+      "graphistry": "0.63.0+3.g5955016",
+      "numpy": "2.4.6",
+      "pandas": "3.0.6",
+      "suitesparse_graphblas": "10.5.3.0"
+    }
+  },
+  "pagerank.twitter.gfql_gpu": {
+    "samples": [
+      0.29539515264332294,
+      0.2921997467055917,
+      0.29371114587411284,
+      0.29486818984150887,
+      0.2941346988081932
+    ],
+    "receipt_sha256": "85158aef878f194d81639d44e23d3bf84f1c327e5990d5c2a458349a0ccd8e88",
+    "selected_sha256": "6d9c87d21b61d5c83ab646c142497151e9a66b7b50902330b16d55b9fd2bffba",
+    "counts": {
+      "edges": 667609,
+      "nodes": 43065
+    },
+    "versions": {
+      "cudf": "26.02.01",
+      "cugraph": "26.02.00",
+      "graphistry": "0.63.0+3.g595501604",
+      "numpy": "2.2.6",
+      "pandas": "2.3.3"
+    }
+  },
+  "pagerank.gplus.gfql_cpu": {
+    "samples": [
+      37.10230691032484,
+      33.40786675363779,
+      34.85907624522224,
+      34.1617109910585,
+      34.46525159291923
+    ],
+    "receipt_sha256": "5cfbd43a0c21a06f3b05c89d07cb76e021485dce1a8562cdbabdb302f07916c6",
+    "selected_sha256": "a6559e49b75dabe0ac7278e6bb41d26eb635de0230c739f5399d7cd85cfafa62",
+    "counts": {
+      "edges": 1556371,
+      "nodes": 56725
+    },
+    "versions": {
+      "graphblas": "2026.11.0",
+      "graphistry": "0.63.0+3.g5955016",
+      "numpy": "2.4.6",
+      "pandas": "3.0.6",
+      "suitesparse_graphblas": "10.5.3.0"
+    }
+  },
+  "pagerank.gplus.gfql_gpu": {
+    "samples": [
+      2.7117288769222796,
+      2.712848396040499,
+      2.7236784012056887,
+      2.7225287933833897,
+      2.783800784032792
+    ],
+    "receipt_sha256": "d8cbc3b17b2b0127ba6d7678bdff661271bf27a598512002e0a7f703c6af7473",
+    "selected_sha256": "a6559e49b75dabe0ac7278e6bb41d26eb635de0230c739f5399d7cd85cfafa62",
+    "counts": {
+      "edges": 1556371,
+      "nodes": 56725
+    },
+    "versions": {
+      "cudf": "26.02.01",
+      "cugraph": "26.02.00",
+      "graphistry": "0.63.0+3.g595501604",
+      "numpy": "2.2.6",
+      "pandas": "2.3.3"
+    }
+  }
+}
