@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Tuple
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -10,7 +11,10 @@ from graphistry.Engine import Engine
 from graphistry.compute.ast import join_apply, rows, with_
 from graphistry.compute import gfql_fast_paths as gfql_fast_paths_module
 from graphistry.compute import gfql_unified as gfql_unified_module
-from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
+from graphistry.compute.gfql.merge import (
+    gfql_merge_preserve_integer_payloads,
+    pandas_join_preserve_integer_payloads,
+)
 from graphistry.plugins.graphviz import g_with_pgv_layout
 
 BIG_I64 = 2**53 + 3        # 9007199254740995 (rounds to 9007199254740996 in float64)
@@ -179,6 +183,41 @@ def test_pandas_merge_non_payload_exclusion_and_matched_control() -> None:
     assert int(matched["keep"].iloc[0]) == BIG_I64
 
 
+def test_pandas_join_preserve_integer_payloads_modes_and_controls() -> None:
+    left = pd.DataFrame(
+        {"li": np.array([BIG_I64, NEG_BIG_I64], dtype="int64")},
+        index=pd.Index([0, 1]),
+    )
+    right = pd.DataFrame(
+        {
+            "ru": np.array([BIG_U64, BIG_U64 - 2], dtype="uint64"),
+            "small": np.array([SMALL_I64, 5], dtype="int64"),
+        },
+        index=pd.Index([0, 2]),
+    )
+
+    inner = pandas_join_preserve_integer_payloads(left, right, how="inner")
+    assert str(inner["li"].dtype) == "int64"
+    assert str(inner["ru"].dtype) == "uint64"
+    assert int(inner.loc[0, "li"]) == BIG_I64
+    assert int(inner.loc[0, "ru"]) == BIG_U64
+
+    small_only = pandas_join_preserve_integer_payloads(left, right[["small"]], how="left")
+    assert str(small_only["small"].dtype) == "float64"
+    assert int(small_only.loc[0, "small"]) == SMALL_I64
+    assert pd.isna(small_only.loc[1, "small"])
+
+    outer = pandas_join_preserve_integer_payloads(left, right, how="outer")
+    assert str(outer["li"].dtype) == "Int64"
+    assert str(outer["ru"].dtype) == "UInt64"
+    assert int(outer.loc[0, "li"]) == BIG_I64
+    assert int(outer.loc[1, "li"]) == NEG_BIG_I64
+    assert pd.isna(outer.loc[2, "li"])
+    assert int(outer.loc[0, "ru"]) == BIG_U64
+    assert pd.isna(outer.loc[1, "ru"])
+    assert int(outer.loc[2, "ru"]) == BIG_U64 - 2
+
+
 # ---------------------------------------------------------------------------
 # 2. Route 1: graphistry/plugins/igraph.py
 # ---------------------------------------------------------------------------
@@ -190,19 +229,20 @@ def test_igraph_from_igraph_merge_if_existing_preserves_wide_integers() -> None:
     nodes = pd.DataFrame(
         {
             "id": ["a", "b"],
-            "big_i": pd.array([BIG_I64, NEG_BIG_I64], dtype="int64"),
-            "big_u": pd.array([BIG_U64, 7], dtype="uint64"),
-            "small_i": pd.array([SMALL_I64, 42], dtype="int64"),
+            "big_i": np.array([BIG_I64, NEG_BIG_I64], dtype="int64"),
+            "big_u": np.array([BIG_U64, 7], dtype="uint64"),
+            "small_i": np.array([SMALL_I64, 42], dtype="int64"),
         }
     )
+    assert int(nodes["big_u"].iloc[0]) == BIG_U64
     # Duplicate endpoints ("a" -> "b") disambiguated by unique edge IDs.
     edges = pd.DataFrame(
         {
             "s": ["a", "a"],
             "d": ["b", "b"],
             "eid": ["e1", "e2"],
-            "ebig_i": pd.array([BIG_I64, MAX_I64], dtype="int64"),
-            "ebig_u": pd.array([BIG_U64, BIG_U64 - 2], dtype="uint64"),
+            "ebig_i": np.array([BIG_I64, MAX_I64], dtype="int64"),
+            "ebig_u": np.array([BIG_U64, BIG_U64 - 2], dtype="uint64"),
         }
     )
     nodes_before = nodes.copy(deep=True)
@@ -251,7 +291,7 @@ def test_igraph_from_igraph_named_index_and_positional_edge_fallback() -> None:
     nodes = pd.DataFrame(
         {
             "id": ["a", "b"],
-            "big_i": pd.array([BIG_I64, NEG_BIG_I64], dtype="int64"),
+            "big_i": np.array([BIG_I64, NEG_BIG_I64], dtype="int64"),
         },
         index=pd.Index(["r1", "r2"], name="row_idx"),
     )
@@ -259,8 +299,8 @@ def test_igraph_from_igraph_named_index_and_positional_edge_fallback() -> None:
         {
             "s": ["a"],
             "d": ["b"],
-            "ebig_i": pd.array([BIG_I64], dtype="int64"),
-            "ebig_u": pd.array([BIG_U64], dtype="uint64"),
+            "ebig_i": np.array([BIG_I64], dtype="int64"),
+            "ebig_u": np.array([BIG_U64], dtype="uint64"),
         }
     )
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
