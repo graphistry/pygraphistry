@@ -63,6 +63,8 @@ Ask the contributor for real design choices or wider implementation: complete a 
 
 ## Output Rules (Strict)
 
+- **Do not abbreviate formal disposition reviews in chat.** After the decision table, give the full required template for every PR presented for decision, including a repeat decision or a request for one more review wave. A table, link, attachment or earlier message may supplement the answer. Never substitute one for the complete in-chat sections.
+- Before sending, read each section on its own. Can the maintainer tell what changes, why it stalled, what you recommend, what remains authorized and which correctness, performance and other acceptance gates passed, failed or were not run? For performance-sensitive changes, identify the risk and report paired baseline and head measurements with versions, routes and workloads. Explicitly cover Airlines, Bluesky, LDBC and GraphBench. Distinguish earlier revisions from the current head, and explain any N/A. Include the exact proposed public text when applicable.
 - **One self-contained section per PR** using the exact template in [references/attribution-and-templates.md](./references/attribution-and-templates.md#external-per-pr-required-template) — never collapse into summary tables or cross-references.
 - **Bare unwrapped URL on its own line** (`https://github.com/graphistry/pygraphistry/pull/<N>` — no markdown link wrapper, angle brackets, or trailing prose).
 - **Plain-English engineering context** (no checkbox soup; user-visible change, mechanism/choke-point/single-pass check, red-before-green, sister-engine/lazy-Parquet gaps, real risks).
