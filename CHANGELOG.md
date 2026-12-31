@@ -10,11 +10,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- **GFQL `is_not_in()` predicate** (#966): `g.gfql([n({"type": is_not_in(["bot", "spam"])})])` keeps the nodes whose `type` is not in the list, on pandas, cuDF and Polars. Null values do not match, as with `ne()`, unless the list is empty.
+- **GFQL `is_not_in()` predicate** (#966): `g.gfql([n({"type": is_not_in(["bot", "spam"])})])` keeps the nodes whose `type` is not in the list, on pandas and Polars CPU. Nulls follow Cypher `NOT x IN list`: a null value does not match, a null in the list matches nothing, and an empty list keeps every row.
+
+### Fixed
+
+- `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
 ### Tests
 
 - **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
+
+### Fixed
+
+- GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
 
 ## [0.63.4] - 2026-12-31
 
