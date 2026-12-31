@@ -182,21 +182,15 @@ Tie performance comparisons to correct results and observed dispatch.
 
 ### Check temporary names across calls
 
-Trace each temporary column, join key or query binding from allocation to
-cleanup. Prefer the existing safe-name helper when a fresh name is needed.
-Reserve all names visible at the point of use, including index levels on
-both sides of a join, projected aliases, sibling temporaries and bindings
-from an enclosing call. Add each allocation to the reserved set before
-allocating the next. A fixed name needs a demonstrably isolated scope.
+Trace temporary columns, join keys and bindings through cleanup. Prefer
+safe-name helpers. Reserve both inputs’ columns and index levels, aliases,
+live outer bindings and each allocation. Fixed names require proven isolation.
 
-Try the preferred name and its first generated suffix as user data at the
-same time. Include a named index or MultiIndex, a key that exists only in
-the index, and a column sharing a name with an index level. Preserve valid
-index-only joins. For nested or reentrant paths, keep an outer binding live
-while the inner call runs. Repeat on the same inputs after success and,
-where applicable, after an error. Compare with a collision-free control.
-Check values, multiplicity, schema, index names and untouched caller data.
-Only temporaries owned by the current call may disappear.
+Test simultaneous user collisions with preferred name and first suffix,
+column/MultiIndex overlap, index-only joins and nested or reentrant calls.
+Reuse inputs after success and failure. Match collision-free values,
+multiplicity, schema and index names. Preserve inputs. Remove only this call’s
+temporaries.
 
 ## Phase 2: Multi-Wave Review Loop
 
