@@ -140,9 +140,7 @@ def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
     if unmatched.any():
         fallback = nodes_df.loc[unmatched, key_col]
         dtype = g_nodes_pdf[node_col].dtype
-        # category silently turns unseen labels into NaN, and bool treats any
-        # non-empty string (including "False") as True. Keep those edge-only
-        # ids as the strings graphviz returned.
+        # Keep unmatched category/bool edge-only ids as the strings graphviz returned.
         if isinstance(dtype, pd.CategoricalDtype) or pd.api.types.is_bool_dtype(dtype):
             nodes_df[node_col] = nodes_df[node_col].astype(object)
             nodes_df.loc[unmatched, node_col] = fallback.to_numpy()
