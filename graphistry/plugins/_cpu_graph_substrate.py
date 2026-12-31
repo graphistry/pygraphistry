@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+import logging
 from typing import TYPE_CHECKING, Iterator, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 import numpy as np
@@ -11,13 +13,29 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 if TYPE_CHECKING:
+    from graphistry.compute.gfql.index.types import CpuLookupPath, IndexTraceStep
     from graphistry.compute.typing import ArrowConvertibleSeries, SeriesT
 
     GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
 
-from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_arrow, series_to_numpy
+from graphistry.Engine import ensure_eager_df, is_polars_df, is_polars_series, series_to_arrow, series_to_numpy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
+from graphistry.otel import otel_enabled, otel_span
 from graphistry.Plottable import Plottable
+from graphistry.util import setup_logger
+
+logger = setup_logger(__name__)
+
+
+def _series_dtype_str(series: "GraphSeries") -> str:
+    if isinstance(series, pd.Series) or is_polars_series(series):
+        return str(series.dtype)
+    return type(series).__name__
+
+
+def _format_fallback_reason(exc: BaseException) -> str:
+    """Return a bounded, PII-safe fallback reason without raw exception data values."""
+    return f"arrow_index_in:{type(exc).__name__}"
 
 
 @dataclass
@@ -31,6 +49,8 @@ class DenseGraphInput:
     weight_values: Optional[np.ndarray]
     _node_ids: Optional[np.ndarray] = None
     _pairs: Optional[np.ndarray] = None
+    _trace_step: Optional[IndexTraceStep] = None
+    _plugin_name: str = "igraph"
 
     @property
     def node_ids(self) -> np.ndarray:
@@ -46,10 +66,31 @@ class DenseGraphInput:
     def pairs(self) -> np.ndarray:
         """(E, 2) int64 C-contiguous row/col pairs, built lazily for non-GraphBLAS callers."""
         if self._pairs is None:
-            pairs = np.empty((len(self.src_ids), 2), dtype=np.int64)
-            pairs[:, 0] = self.src_ids
-            pairs[:, 1] = self.dst_ids
-            self._pairs = pairs
+            ctx = (
+                otel_span(
+                    "graphistry.plugins.cpu_substrate.materialize_pairs",
+                    attrs={
+                        "graphistry.plugin": self._plugin_name,
+                        "graphistry.pairs_materialized": True,
+                        "graphistry.edge_count": len(self.src_ids),
+                    },
+                )
+                if otel_enabled()
+                else nullcontext(None)
+            )
+            with ctx:
+                pairs = np.empty((len(self.src_ids), 2), dtype=np.int64)
+                pairs[:, 0] = self.src_ids
+                pairs[:, 1] = self.dst_ids
+                self._pairs = pairs
+                if self._trace_step is not None:
+                    self._trace_step["pairs_materialized"] = True
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        "CPU graph substrate (%s): materialized DenseGraphInput.pairs (%d edges)",
+                        self._plugin_name,
+                        len(self.src_ids),
+                    )
         return self._pairs
 
 
@@ -130,47 +171,86 @@ def dense_endpoint_ids(
 ) -> np.ndarray:
     """Map endpoint values to dense node-row IDs, preserving Arrow-native types."""
     node_array_is_validated = node_array is not None
-    try:
-        if node_array is None:
-            node_array = series_to_arrow(node_series)
-        if not node_array_is_validated:
-            if _arrow_has_null_or_nan(node_array):
+    tracing_otel = otel_enabled()
+    debug_enabled = logger.isEnabledFor(logging.DEBUG)
+    node_dtype = _series_dtype_str(node_series) if (tracing_otel or debug_enabled) else ""
+    endpoint_dtype = _series_dtype_str(endpoint_series) if (tracing_otel or debug_enabled) else ""
+    span_cm = (
+        otel_span(
+            "graphistry.plugins.cpu_substrate.dense_endpoint_ids",
+            attrs={
+                "graphistry.plugin": plugin_name,
+                "graphistry.node_dtype": node_dtype,
+                "graphistry.endpoint_dtype": endpoint_dtype,
+            },
+        )
+        if tracing_otel
+        else nullcontext(None)
+    )
+    with span_cm as span:
+        try:
+            if node_array is None:
+                node_array = series_to_arrow(node_series)
+            if not node_array_is_validated:
+                if _arrow_has_null_or_nan(node_array):
+                    raise ValueError(f"{plugin_name} cannot preserve null node IDs")
+                if pc.count_distinct(node_array).as_py() != len(node_array):
+                    raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
+            endpoint_array = series_to_arrow(endpoint_series)
+            if _arrow_has_null_or_nan(endpoint_array):
+                raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
+            if isinstance(node_array, pa.ChunkedArray):
+                node_array = node_array.combine_chunks()
+            indices = pc.index_in(endpoint_array, value_set=node_array)
+            if indices.null_count:
+                raise ValueError("unknown endpoint IDs")
+            if span is not None:
+                span.set_attribute("graphistry.lookup_path", "arrow")
+            if debug_enabled:
+                logger.debug(
+                    "CPU graph substrate (%s) dense_endpoint_ids: lookup_path=arrow node_dtype=%s endpoint_dtype=%s",
+                    plugin_name,
+                    node_dtype,
+                    endpoint_dtype,
+                )
+            return np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64)
+        except (
+            pa.ArrowInvalid,
+            pa.ArrowNotImplementedError,
+            pa.ArrowTypeError,
+            TypeError,
+            NotImplementedError,
+            OverflowError,
+        ) as exc:
+            fallback_reason = _format_fallback_reason(exc)
+            if span is not None:
+                span.set_attribute("graphistry.lookup_path", "pandas_fallback")
+                span.set_attribute("graphistry.fallback_reason", fallback_reason)
+            if debug_enabled:
+                logger.debug(
+                    "CPU graph substrate (%s) dense_endpoint_ids: lookup_path=pandas_fallback "
+                    "fallback_reason=%s node_dtype=%s endpoint_dtype=%s",
+                    plugin_name,
+                    fallback_reason,
+                    node_dtype,
+                    endpoint_dtype,
+                )
+            nodes = series_to_numpy(node_series)
+            endpoints = series_to_numpy(endpoint_series)
+            if bool(pd.isna(nodes).any()):
                 raise ValueError(f"{plugin_name} cannot preserve null node IDs")
-            if pc.count_distinct(node_array).as_py() != len(node_array):
+            node_index = pd.Index(nodes)
+            if not node_index.is_unique:
                 raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
-        endpoint_array = series_to_arrow(endpoint_series)
-        if _arrow_has_null_or_nan(endpoint_array):
-            raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
-        if isinstance(node_array, pa.ChunkedArray):
-            node_array = node_array.combine_chunks()
-        indices = pc.index_in(endpoint_array, value_set=node_array)
-        if indices.null_count:
-            raise ValueError("unknown endpoint IDs")
-        return np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64)
-    except (
-        pa.ArrowInvalid,
-        pa.ArrowNotImplementedError,
-        pa.ArrowTypeError,
-        TypeError,
-        NotImplementedError,
-        OverflowError,
-    ):
-        nodes = series_to_numpy(node_series)
-        endpoints = series_to_numpy(endpoint_series)
-        if bool(pd.isna(nodes).any()):
-            raise ValueError(f"{plugin_name} cannot preserve null node IDs")
-        node_index = pd.Index(nodes)
-        if not node_index.is_unique:
-            raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
-        if bool(pd.isna(endpoints).any()):
-            raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
-        result = _exact_pandas_indexer(nodes, node_index, endpoints)
-        if bool((result < 0).any()):
-            raise ValueError("unknown endpoint IDs")
-        return np.asarray(result, dtype=np.int64)
+            if bool(pd.isna(endpoints).any()):
+                raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
+            result = _exact_pandas_indexer(nodes, node_index, endpoints)
+            if bool((result < 0).any()):
+                raise ValueError("unknown endpoint IDs")
+            return np.asarray(result, dtype=np.int64)
 
 
-def _dense_endpoint_ids_pair(
+def _dense_endpoint_ids_pair_with_meta(
     node_series: "GraphSeries",
     source_series: "GraphSeries",
     destination_series: "GraphSeries",
@@ -178,8 +258,8 @@ def _dense_endpoint_ids_pair(
     node_array: Optional[Union[pa.Array, pa.ChunkedArray]] = None,
     node_values: Optional[np.ndarray] = None,
     plugin_name: str = "igraph",
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Map source and destination endpoints in one Arrow lookup, preserving dense node order."""
+) -> Tuple[np.ndarray, np.ndarray, CpuLookupPath, Optional[str]]:
+    """Map source and destination endpoints in one Arrow lookup, returning path metadata."""
     node_array_is_validated = node_array is not None
     try:
         if node_array is None:
@@ -199,7 +279,7 @@ def _dense_endpoint_ids_pair(
             node_array = node_array.combine_chunks()
         if source_array.type == destination_array.type:
             if len(source_array) == 0 and len(destination_array) == 0:
-                return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+                return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), "arrow", None
             source_chunks = (
                 list(source_array.chunks) if isinstance(source_array, pa.ChunkedArray) else [source_array]
             )
@@ -215,7 +295,7 @@ def _dense_endpoint_ids_pair(
             source_size = len(source_array)
             source = np.asarray(indices.slice(0, source_size).to_numpy(zero_copy_only=False), dtype=np.int64)
             destination = np.asarray(indices.slice(source_size).to_numpy(zero_copy_only=False), dtype=np.int64)
-            return source, destination
+            return source, destination, "arrow", None
         source_indices = pc.index_in(source_array, value_set=node_array)
         if source_indices.null_count:
             raise ValueError("unknown endpoint IDs")
@@ -224,7 +304,7 @@ def _dense_endpoint_ids_pair(
             raise ValueError("unknown endpoint IDs")
         source = np.asarray(source_indices.to_numpy(zero_copy_only=False), dtype=np.int64)
         destination = np.asarray(destination_indices.to_numpy(zero_copy_only=False), dtype=np.int64)
-        return source, destination
+        return source, destination, "arrow", None
     except (
         pa.ArrowInvalid,
         pa.ArrowNotImplementedError,
@@ -232,7 +312,8 @@ def _dense_endpoint_ids_pair(
         TypeError,
         NotImplementedError,
         OverflowError,
-    ):
+    ) as exc:
+        fallback_reason = _format_fallback_reason(exc)
         nodes = node_values if node_values is not None else series_to_numpy(node_series)
         if bool(pd.isna(nodes).any()):
             raise ValueError(f"{plugin_name} cannot preserve null node IDs")
@@ -251,7 +332,28 @@ def _dense_endpoint_ids_pair(
         destination = _exact_pandas_indexer(nodes, node_index, destination_values)
         if bool((destination < 0).any()):
             raise ValueError("unknown endpoint IDs")
-        return np.asarray(source, dtype=np.int64), np.asarray(destination, dtype=np.int64)
+        return np.asarray(source, dtype=np.int64), np.asarray(destination, dtype=np.int64), "pandas_fallback", fallback_reason
+
+
+def _dense_endpoint_ids_pair(
+    node_series: "GraphSeries",
+    source_series: "GraphSeries",
+    destination_series: "GraphSeries",
+    *,
+    node_array: Optional[Union[pa.Array, pa.ChunkedArray]] = None,
+    node_values: Optional[np.ndarray] = None,
+    plugin_name: str = "igraph",
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Map source and destination endpoints in one Arrow lookup, preserving dense node order."""
+    source, destination, _lookup_path, _fallback_reason = _dense_endpoint_ids_pair_with_meta(
+        node_series,
+        source_series,
+        destination_series,
+        node_array=node_array,
+        node_values=node_values,
+        plugin_name=plugin_name,
+    )
+    return source, destination
 
 
 def prepare_dense_graph_input(
@@ -262,122 +364,175 @@ def prepare_dense_graph_input(
     plugin_name: str = "igraph",
 ) -> DenseGraphInput:
     """Materialize native Polars tables and build dense C-contiguous edge pairs."""
-    working = graph.bind()
-    if working._nodes is None or working._node is None:
-        if is_polars_df(working._edges):
-            working = working.materialize_nodes(engine="polars")
-        else:
-            working = working.materialize_nodes()
-    nodes = ensure_eager_df(working._nodes)
-    edges = ensure_eager_df(working._edges)
-    if nodes is None or edges is None or working._node is None:
-        raise ValueError("CPU graph plugins require bound node and edge tables")
-    if nodes is not working._nodes or edges is not working._edges:
-        working = working.nodes(nodes, working._node).edges(
-            edges, working._source, working._destination, edge=working._edge
+    tracing_otel = otel_enabled()
+    span_cm = (
+        otel_span(
+            "graphistry.plugins.cpu_substrate.prepare_dense_graph_input",
+            attrs={"graphistry.plugin": plugin_name, "graphistry.use_vids": use_vids},
         )
-
-    node_series = nodes[working._node]
-    try:
-        node_array = series_to_arrow(node_series)
-    except (
-        pa.ArrowInvalid,
-        pa.ArrowNotImplementedError,
-        pa.ArrowTypeError,
-        TypeError,
-        NotImplementedError,
-        OverflowError,
-    ):
-        node_array = None
-    if node_array is not None:
-        if _arrow_has_null_or_nan(node_array):
-            raise ValueError(f"{plugin_name} cannot preserve null node IDs")
-        try:
-            distinct_count = pc.count_distinct(node_array).as_py()
-        except pa.ArrowNotImplementedError:
-            node_array = None
-        else:
-            if distinct_count != len(node_array):
-                raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
-    node_values: Optional[np.ndarray]
-    if node_array is None:
-        node_values = series_to_numpy(node_series)
-        if bool(pd.isna(node_values).any()):
-            raise ValueError(f"{plugin_name} cannot preserve null node IDs")
-        if not pd.Index(node_values).is_unique:
-            raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
-    else:
-        node_values = None
-    if node_array is not None:
-        node_count = len(node_array)
-    elif node_values is not None:
-        node_count = len(node_values)
-    else:
-        raise ValueError("CPU graph plugins require node ID values")
-    if node_count != len(nodes):
-        raise ValueError("invalid node ID column")
-    row_vids: np.ndarray
-    if use_vids:
-        if node_values is None:
-            if node_array is not None and pa.types.is_integer(node_array.type):
-                node_values = np.asarray(node_array.to_numpy(zero_copy_only=False))
-            else:
-                node_values = series_to_numpy(node_series)
-        assert node_values is not None
-        if node_values.dtype.kind not in "iu" or node_values.dtype.kind == "b":
-            raise ValueError("use_vids=True requires dense non-negative integer node IDs")
-        row_vids = node_values.astype(np.int64, copy=False)
-        if len(row_vids) and (row_vids.min() != 0 or row_vids.max() != len(row_vids) - 1):
-            raise ValueError("use_vids=True requires node IDs from 0 through N-1")
-
-        def _vid_endpoints(series: "GraphSeries") -> np.ndarray:
-            endpoint_array = series_to_arrow(series)
-            if _arrow_has_null_or_nan(endpoint_array):
-                raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
-            if not pa.types.is_integer(endpoint_array.type):
-                raise TypeError(
-                    "Source and target IDs must be 0-based integers, "
-                    f"found type {endpoint_array.type}"
-                )
-            return np.asarray(endpoint_array.to_numpy(zero_copy_only=False))
-
-        src = _vid_endpoints(edges[working._source])
-        dst = _vid_endpoints(edges[working._destination])
-        src = src.astype(np.int64, copy=False)
-        dst = dst.astype(np.int64, copy=False)
-        if ((src < 0) | (src >= len(row_vids))).any() or ((dst < 0) | (dst >= len(row_vids))).any():
-            raise ValueError("edge endpoint ID is not present in node IDs")
-    else:
-        src, dst = _dense_endpoint_ids_pair(
-            node_series,
-            edges[working._source],
-            edges[working._destination],
-            node_array=node_array,
-            node_values=node_values,
-            plugin_name=plugin_name,
-        )
-        row_vids = np.arange(len(nodes), dtype=np.int64)
-
-    weight_name = params.get("weights")
-    weight_values = None
-    if isinstance(weight_name, str):
-        if weight_name not in edges.columns:
-            raise ValueError(f"weight column {weight_name!r} is missing")
-        weight_values = series_to_numpy(edges[weight_name])
-    elif weight_name is not None:
-        weight_values = np.asarray(weight_name)
-        if len(weight_values) != len(edges):
-            raise ValueError("weights must have one value per edge")
-    src_ids = np.ascontiguousarray(src, dtype=np.int64)
-    dst_ids = np.ascontiguousarray(dst, dtype=np.int64)
-    return DenseGraphInput(
-        graph=working,
-        row_vids=row_vids,
-        src_ids=src_ids,
-        dst_ids=dst_ids,
-        weight_values=weight_values,
-        _node_ids=node_values,
+        if tracing_otel
+        else nullcontext(None)
     )
+    with span_cm as span:
+        working = graph.bind()
+        if working._nodes is None or working._node is None:
+            if is_polars_df(working._edges):
+                working = working.materialize_nodes(engine="polars")
+            else:
+                working = working.materialize_nodes()
+        nodes = ensure_eager_df(working._nodes)
+        edges = ensure_eager_df(working._edges)
+        if nodes is None or edges is None or working._node is None:
+            raise ValueError("CPU graph plugins require bound node and edge tables")
+        if nodes is not working._nodes or edges is not working._edges:
+            working = working.nodes(nodes, working._node).edges(
+                edges, working._source, working._destination, edge=working._edge
+            )
+
+        node_series = nodes[working._node]
+        source_series = edges[working._source]
+        destination_series = edges[working._destination]
+        try:
+            node_array = series_to_arrow(node_series)
+        except (
+            pa.ArrowInvalid,
+            pa.ArrowNotImplementedError,
+            pa.ArrowTypeError,
+            TypeError,
+            NotImplementedError,
+            OverflowError,
+        ):
+            node_array = None
+        if node_array is not None:
+            if _arrow_has_null_or_nan(node_array):
+                raise ValueError(f"{plugin_name} cannot preserve null node IDs")
+            try:
+                distinct_count = pc.count_distinct(node_array).as_py()
+            except pa.ArrowNotImplementedError:
+                node_array = None
+            else:
+                if distinct_count != len(node_array):
+                    raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
+        node_values: Optional[np.ndarray]
+        if node_array is None:
+            node_values = series_to_numpy(node_series)
+            if bool(pd.isna(node_values).any()):
+                raise ValueError(f"{plugin_name} cannot preserve null node IDs")
+            if not pd.Index(node_values).is_unique:
+                raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
+        else:
+            node_values = None
+        if node_array is not None:
+            node_count = len(node_array)
+        elif node_values is not None:
+            node_count = len(node_values)
+        else:
+            raise ValueError("CPU graph plugins require node ID values")
+        if node_count != len(nodes):
+            raise ValueError("invalid node ID column")
+        row_vids: np.ndarray
+        lookup_path: CpuLookupPath
+        fallback_reason: Optional[str]
+        if use_vids:
+            if node_values is None:
+                if node_array is not None and pa.types.is_integer(node_array.type):
+                    node_values = np.asarray(node_array.to_numpy(zero_copy_only=False))
+                else:
+                    node_values = series_to_numpy(node_series)
+            assert node_values is not None
+            if node_values.dtype.kind not in "iu" or node_values.dtype.kind == "b":
+                raise ValueError("use_vids=True requires dense non-negative integer node IDs")
+            row_vids = node_values.astype(np.int64, copy=False)
+            if len(row_vids) and (row_vids.min() != 0 or row_vids.max() != len(row_vids) - 1):
+                raise ValueError("use_vids=True requires node IDs from 0 through N-1")
+
+            def _vid_endpoints(series: "GraphSeries") -> np.ndarray:
+                endpoint_array = series_to_arrow(series)
+                if _arrow_has_null_or_nan(endpoint_array):
+                    raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
+                if not pa.types.is_integer(endpoint_array.type):
+                    raise TypeError(
+                        "Source and target IDs must be 0-based integers, "
+                        f"found type {endpoint_array.type}"
+                    )
+                return np.asarray(endpoint_array.to_numpy(zero_copy_only=False))
+
+            src = _vid_endpoints(source_series)
+            dst = _vid_endpoints(destination_series)
+            src = src.astype(np.int64, copy=False)
+            dst = dst.astype(np.int64, copy=False)
+            if ((src < 0) | (src >= len(row_vids))).any() or ((dst < 0) | (dst >= len(row_vids))).any():
+                raise ValueError("edge endpoint ID is not present in node IDs")
+            lookup_path = "vids"
+            fallback_reason = None
+        else:
+            src, dst, lookup_path, fallback_reason = _dense_endpoint_ids_pair_with_meta(
+                node_series,
+                source_series,
+                destination_series,
+                node_array=node_array,
+                node_values=node_values,
+                plugin_name=plugin_name,
+            )
+            row_vids = np.arange(len(nodes), dtype=np.int64)
+
+        weight_name = params.get("weights")
+        weight_values = None
+        if isinstance(weight_name, str):
+            if weight_name not in edges.columns:
+                raise ValueError(f"weight column {weight_name!r} is missing")
+            weight_values = series_to_numpy(edges[weight_name])
+        elif weight_name is not None:
+            weight_values = np.asarray(weight_name)
+            if len(weight_values) != len(edges):
+                raise ValueError("weights must have one value per edge")
+        src_ids = np.ascontiguousarray(src, dtype=np.int64)
+        dst_ids = np.ascontiguousarray(dst, dtype=np.int64)
+
+        node_dtype = _series_dtype_str(node_series)
+        source_dtype = _series_dtype_str(source_series)
+        destination_dtype = _series_dtype_str(destination_series)
+        if span is not None:
+            span.set_attribute("graphistry.lookup_path", lookup_path)
+            if fallback_reason is not None:
+                span.set_attribute("graphistry.fallback_reason", fallback_reason)
+            span.set_attribute("graphistry.node_dtype", node_dtype)
+            span.set_attribute("graphistry.source_dtype", source_dtype)
+            span.set_attribute("graphistry.destination_dtype", destination_dtype)
+            span.set_attribute("graphistry.pairs_materialized", False)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "CPU graph substrate (%s): lookup_path=%s fallback_reason=%s "
+                "node_dtype=%s source_dtype=%s destination_dtype=%s pairs_materialized=%s",
+                plugin_name,
+                lookup_path,
+                fallback_reason,
+                node_dtype,
+                source_dtype,
+                destination_dtype,
+                False,
+            )
+        from graphistry.compute.gfql.index.api import record_cpu_graph_conversion
+
+        trace_step = record_cpu_graph_conversion(
+            plugin=plugin_name,
+            lookup_path=lookup_path,
+            fallback_reason=fallback_reason,
+            node_dtype=node_dtype,
+            source_dtype=source_dtype,
+            destination_dtype=destination_dtype,
+            pairs_materialized=False,
+        )
+        return DenseGraphInput(
+            graph=working,
+            row_vids=row_vids,
+            src_ids=src_ids,
+            dst_ids=dst_ids,
+            weight_values=weight_values,
+            _node_ids=node_values,
+            _trace_step=trace_step,
+            _plugin_name=plugin_name,
+        )
 
 
 def edge_multiplicity(pairs: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

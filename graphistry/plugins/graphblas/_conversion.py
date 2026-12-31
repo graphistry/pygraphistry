@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+import logging
 from types import ModuleType
 from typing import TYPE_CHECKING, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from graphistry.Plottable import Plottable
+from graphistry.otel import otel_enabled, otel_span
 from graphistry.plugins._cpu_graph_substrate import (
     DenseGraphInput,
     prepare_dense_graph_input,
     validate_nonnegative_finite_weights,
 )
+from graphistry.util import setup_logger
+
+logger = setup_logger(__name__)
 
 if TYPE_CHECKING:
+    from graphistry.compute.gfql.index.types import MatrixBuildPath
     from graphistry.compute.typing import ArrowConvertibleSeries, SeriesT
 
 WeightInput = Optional[Union[str, Sequence[float], np.ndarray, "SeriesT", "ArrowConvertibleSeries"]]
@@ -64,46 +71,81 @@ def _to_graphblas_with_data(
     """Build the adjacency matrix, summing parallel edges or keeping the lightest one."""
     if not isinstance(directed, bool):
         raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
-    gb = _graphblas()
-    data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="GraphBLAS")
-    if validate_nonnegative_finite:
-        validate_nonnegative_finite_weights(data.weight_values, context=weight_context)
-    elif validate_finite_weights and data.weight_values is not None:
-        try:
-            raw_weights = np.asarray(data.weight_values, dtype=np.float64)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("GraphBLAS shortest-path weights must be finite numbers.") from exc
-        if not np.isfinite(raw_weights).all():
-            raise ValueError("GraphBLAS shortest-path weights must be finite numbers.")
-    src_ids = data.src_ids
-    dst_ids = data.dst_ids
-    values = np.ones(len(src_ids), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
-    dup_op = gb.binary.min if lightest_parallel_edge else gb.binary.plus
-    if not directed and (lightest_parallel_edge or data.weight_values is None):
-        matrix = gb.Matrix.from_coo(
-            _uint64_indices(src_ids),
-            _uint64_indices(dst_ids),
-            values,
-            nrows=len(data.row_vids),
-            ncols=len(data.row_vids),
-            dtype=gb.dtypes.FP64,
-            dup_op=dup_op,
+    tracing_otel = otel_enabled()
+    span_cm = (
+        otel_span(
+            "graphistry.plugins.graphblas.to_graphblas",
+            attrs={
+                "graphistry.directed": directed,
+                "graphistry.lightest_parallel_edge": lightest_parallel_edge,
+            },
         )
-        return matrix.ewise_add(matrix.T, op=dup_op).new(), data
-    if not directed:
-        sources = _uint64_indices(np.concatenate((src_ids, dst_ids)))
-        targets = _uint64_indices(np.concatenate((dst_ids, src_ids)))
-        values = np.concatenate((values, values))
-    else:
-        sources = _uint64_indices(src_ids)
-        targets = _uint64_indices(dst_ids)
-    matrix = gb.Matrix.from_coo(
-        sources,
-        targets,
-        values,
-        nrows=len(data.row_vids),
-        ncols=len(data.row_vids),
-        dtype=gb.dtypes.FP64,
-        dup_op=dup_op,
+        if tracing_otel
+        else nullcontext(None)
     )
-    return matrix, data
+    with span_cm as span:
+        gb = _graphblas()
+        data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="GraphBLAS")
+        if validate_nonnegative_finite:
+            validate_nonnegative_finite_weights(data.weight_values, context=weight_context)
+        elif validate_finite_weights and data.weight_values is not None:
+            try:
+                raw_weights = np.asarray(data.weight_values, dtype=np.float64)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("GraphBLAS shortest-path weights must be finite numbers.") from exc
+            if not np.isfinite(raw_weights).all():
+                raise ValueError("GraphBLAS shortest-path weights must be finite numbers.")
+        src_ids = data.src_ids
+        dst_ids = data.dst_ids
+        values = np.ones(len(src_ids), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
+        dup_op = gb.binary.min if lightest_parallel_edge else gb.binary.plus
+        matrix_build_path: MatrixBuildPath
+        if not directed and (lightest_parallel_edge or data.weight_values is None):
+            matrix_build_path = "ewise_add"
+            matrix = gb.Matrix.from_coo(
+                _uint64_indices(src_ids),
+                _uint64_indices(dst_ids),
+                values,
+                nrows=len(data.row_vids),
+                ncols=len(data.row_vids),
+                dtype=gb.dtypes.FP64,
+                dup_op=dup_op,
+            )
+            result = matrix.ewise_add(matrix.T, op=dup_op).new()
+        else:
+            if not directed:
+                matrix_build_path = "coo_2e"
+                sources = _uint64_indices(np.concatenate((src_ids, dst_ids)))
+                targets = _uint64_indices(np.concatenate((dst_ids, src_ids)))
+                values = np.concatenate((values, values))
+            else:
+                matrix_build_path = "coo_directed"
+                sources = _uint64_indices(src_ids)
+                targets = _uint64_indices(dst_ids)
+            result = gb.Matrix.from_coo(
+                sources,
+                targets,
+                values,
+                nrows=len(data.row_vids),
+                ncols=len(data.row_vids),
+                dtype=gb.dtypes.FP64,
+                dup_op=dup_op,
+            )
+        pairs_materialized = data._pairs is not None
+        if data._trace_step is not None:
+            data._trace_step["matrix_build_path"] = matrix_build_path
+            data._trace_step["pairs_materialized"] = pairs_materialized
+        if span is not None:
+            span.set_attribute("graphistry.matrix_build_path", matrix_build_path)
+            span.set_attribute("graphistry.pairs_materialized", pairs_materialized)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "GraphBLAS to_graphblas: matrix_build_path=%s directed=%s lightest_parallel_edge=%s "
+                "has_weights=%s pairs_materialized=%s",
+                matrix_build_path,
+                directed,
+                lightest_parallel_edge,
+                data.weight_values is not None,
+                pairs_materialized,
+            )
+        return result, data

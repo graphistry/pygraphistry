@@ -34,8 +34,8 @@ from .errors import (
 )
 from .types import (
     AdjacencyIndexKind, EdgeIndexDirection, HopDirection, IndexKind,
-    ColStatsOutcomeName, FastPathName, IndexDecisionCode, IndexTrace, IndexTraceStep,
-    TraceEngine, SidecarFactKind,
+    ColStatsOutcomeName, CpuLookupPath, FastPathName, IndexDecisionCode, IndexTrace, IndexTraceStep,
+    MatrixBuildPath, TraceEngine, SidecarFactKind,
 )
 
 if TYPE_CHECKING:
@@ -307,6 +307,42 @@ def record_col_stats_decision(
         "decision_code": _COL_STATS_CODE[outcome],
     }
     _record(step)
+
+
+def record_cpu_graph_conversion(
+    *,
+    plugin: str,
+    lookup_path: CpuLookupPath,
+    fallback_reason: Optional[str],
+    node_dtype: str,
+    source_dtype: str,
+    destination_dtype: str,
+    pairs_materialized: bool = False,
+    matrix_build_path: Optional[MatrixBuildPath] = None,
+) -> Optional[IndexTraceStep]:
+    """Record one CPU graph-plugin conversion step for ``gfql_explain``.
+
+    Costs nothing outside ``index_trace()`` / ``gfql_explain`` via ``_trace_active()``.
+    Returns the recorded step (or ``None`` when inactive) so callers can update
+    ``pairs_materialized`` or ``matrix_build_path`` in place.
+    """
+    if not _trace_active():
+        return None
+    step: IndexTraceStep = {
+        "op": "cpu_graph_conversion",
+        "operation": "cpu_graph_conversion",
+        "plugin": plugin,
+        "lookup_path": lookup_path,
+        "fallback_reason": fallback_reason,
+        "node_dtype": node_dtype,
+        "source_dtype": source_dtype,
+        "destination_dtype": destination_dtype,
+        "pairs_materialized": pairs_materialized,
+    }
+    if matrix_build_path is not None:
+        step["matrix_build_path"] = matrix_build_path
+    _record(step)
+    return step
 
 
 # Back-compat for existing private tests while helpers live in cost.py.

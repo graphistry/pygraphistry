@@ -53,6 +53,8 @@ TraceEngine = Union[Engine, EngineAbstract, str]
 #: Outcome of one column-stat fact consult; each needs a different fix.
 ColStatsOutcomeName = Literal["served", "absent", "stale", "insufficient"]
 IndexPath = Literal["scan", "index", "facts"]  # "facts": a column-stat fact answered it
+CpuLookupPath = Literal["arrow", "pandas_fallback", "vids"]
+MatrixBuildPath = Literal["ewise_add", "coo_2e", "coo_directed"]
 IndexDecisionCode = Literal[
     "policy_off",
     "no_resident_index",
@@ -117,6 +119,15 @@ class IndexTraceStep(TypedDict, total=False):
     column: str
     type_column: Optional[str]
     type_value: Optional[object]
+    # CPU graph-plugin conversion metadata (e.g. CALL graphistry.graphblas.*)
+    plugin: str
+    lookup_path: CpuLookupPath
+    fallback_reason: Optional[str]
+    node_dtype: str
+    source_dtype: str
+    destination_dtype: str
+    matrix_build_path: MatrixBuildPath
+    pairs_materialized: bool
 
 
 IndexTrace = List[IndexTraceStep]
