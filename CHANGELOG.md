@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Changed
+
+- **`get_topological_levels()` on a node table that already has the level column** (#2952): a second call, or a graph with its own `level` column, returned `level_x` and `level_y` and no `level`. The method now replaces the column.
+
 ### Tests
 
 - **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.

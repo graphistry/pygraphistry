@@ -270,6 +270,19 @@ class TestComputeMixin(NoAuthTestCase):
             {"id": "b", "level": 1},
         ]
 
+    def test_get_topological_levels_existing_level_col(self):
+        cg = CGFull()
+        g = (
+            cg.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+            .nodes(pd.DataFrame({"n": ["a", "b"], "level": [7, 7], "w": [1, 2]}), "n")
+            .get_topological_levels()
+            .get_topological_levels()
+        )
+        assert g._nodes.to_dict(orient="records") == [
+            {"n": "a", "w": 1, "level": 0},
+            {"n": "b", "w": 2, "level": 1},
+        ]
+
     def test_drop_nodes(self):
         cg = CGFull()
         g = cg.edges(
