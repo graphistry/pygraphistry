@@ -82,9 +82,26 @@ For larger datasets, Parquet files offer better performance:
 
 .. code-block:: python
 
-    # CPU loading
+    # CPU loading with pandas
     edges_df = pd.read_parquet('edges.parquet')
     nodes_df = pd.read_parquet('nodes.parquet')
+
+    g = graphistry.edges(edges_df, 'src', 'dst').nodes(nodes_df, 'id')
+
+.. code-block:: python
+
+    # CPU loading with Polars (eager and lazy)
+    import polars as pl
+
+    edges_pl = pl.read_parquet('edges.parquet', columns=['src', 'dst', 'weight'])
+    nodes_pl = pl.read_parquet('nodes.parquet', columns=['id', 'type'])
+    g = graphistry.edges(edges_pl, 'src', 'dst').nodes(nodes_pl, 'id')
+
+    edges_lf = pl.scan_parquet('edges.parquet')
+    nodes_lf = pl.scan_parquet('nodes.parquet')
+    g_lazy = graphistry.edges(edges_lf, 'src', 'dst').nodes(nodes_lf, 'id')
+
+.. code-block:: python
 
     # GPU loading with cuDF
     import cudf

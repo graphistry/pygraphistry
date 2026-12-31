@@ -49,7 +49,7 @@ SKIP_PATTERNS = [
     "chain_remote", ".plot()", ".register(",
     "graphviz", "umap", "dbscan", "featurize",
     "RGCN", "dgl", "torch",
-    "read_csv(", "read_json(", "read_parquet(",
+    "read_csv(", "read_json(",
     "neo4j.GraphDatabase", "pymongo", "sqlalchemy",
     "flask", "Flask", "PlottableValidator",
     "compute_cugraph",
@@ -281,17 +281,75 @@ try:
 except Exception:
     _POLARS_AVAILABLE = False
 
+try:
+    import pyarrow as _pyarrow_probe  # noqa: F401
+    _PARQUET_AVAILABLE = True
+except Exception:
+    try:
+        import fastparquet as _fastparquet_probe  # noqa: F401
+        _PARQUET_AVAILABLE = True
+    except Exception:
+        _PARQUET_AVAILABLE = False
+
 
 def _should_skip(code: str) -> Optional[str]:
     for pat in SKIP_PATTERNS:
         if pat in code:
             return pat
-    # engine='polars' examples run when polars is installed, but must be SKIPPED (not failed)
-    # where it isn't — e.g. the minimal-deps job, or Python 3.14 which has no polars wheel yet.
+    # engine='polars' / Polars reader examples run when polars is installed, but must be
+    # SKIPPED (not failed) where it isn't — e.g. minimal-deps or Python 3.14 without wheels.
     # (cudf examples are already covered by SKIP_PATTERNS above.)
-    if not _POLARS_AVAILABLE and ("engine='polars'" in code or 'engine="polars"' in code):
+    if not _POLARS_AVAILABLE and any(
+        tok in code
+        for tok in (
+            "engine='polars'",
+            'engine="polars"',
+            "import polars",
+            "pl.read_parquet(",
+            "pl.scan_parquet(",
+        )
+    ):
         return "polars-not-installed"
+    if not _PARQUET_AVAILABLE and ("read_parquet(" in code or "scan_parquet(" in code):
+        return "parquet-not-installed"
     return None
+
+
+def _write_sample_doc_files(directory: Path) -> None:
+    """Write tiny sample edges/nodes parquet and csv fixtures for doc examples."""
+    import pandas as pd
+
+    sample_edges = pd.DataFrame(
+        {
+            "src": ["a", "b", "c", "a"],
+            "dst": ["b", "c", "d", "c"],
+            "s": ["a", "b", "c", "a"],
+            "d": ["b", "c", "d", "c"],
+            "source": ["a", "b", "c", "a"],
+            "destination": ["b", "c", "d", "c"],
+            "target": ["b", "c", "d", "c"],
+            "weight": [1.0, 2.0, 3.0, 4.0],
+            "type": ["friend", "colleague", "friend", "colleague"],
+            "status": ["active", "active", "inactive", "active"],
+        }
+    )
+    sample_nodes = pd.DataFrame(
+        {
+            "id": ["a", "b", "c", "d"],
+            "node_id": ["a", "b", "c", "d"],
+            "name": ["Alice", "Bob", "Charlie", "Dave"],
+            "type": ["person", "person", "company", "person"],
+            "age": [30, 25, 40, 35],
+            "score": [10, 5, 1, 8],
+            "risk_score": [3, 7, 1, 9],
+            "status": ["active", "active", "inactive", "active"],
+        }
+    )
+    sample_edges.to_csv(directory / "edges.csv", index=False)
+    sample_nodes.to_csv(directory / "nodes.csv", index=False)
+    if _PARQUET_AVAILABLE:
+        sample_edges.to_parquet(directory / "edges.parquet", index=False)
+        sample_nodes.to_parquet(directory / "nodes.parquet", index=False)
 
 
 # ---------------------------------------------------------------------------
@@ -342,9 +400,13 @@ _doc_files = sorted(
     _doc_files,
     ids=[str(p.relative_to(GFQL_DOCS)) for p in _doc_files],
 )
-def test_gfql_doc_examples(doc_path: Path) -> None:
+def test_gfql_doc_examples(
+    doc_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """All non-skipped code blocks in a GFQL doc file must execute (or be marked xfail)."""
     os.environ.setdefault("PYGRAPHISTRY_ROOT", str(Path(__file__).resolve().parent.parent))
+    _write_sample_doc_files(tmp_path)
+    monkeypatch.chdir(tmp_path)
     results = _run_file_blocks(doc_path)
     if not results:
         pytest.skip("no runnable code blocks")
@@ -362,6 +424,51 @@ def test_gfql_doc_examples(doc_path: Path) -> None:
             f"{len(real_failures)} code example(s) failed in {doc_path.name}:\n"
             + "\n".join(msg)
         )
+
+
+@pytest.mark.skipif(not _PARQUET_AVAILABLE, reason="pyarrow/fastparquet not installed")
+def test_loading_graph_data_parquet_blocks_executed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parquet reader blocks in loading_graph_data.rst execute rather than being skipped."""
+    os.environ.setdefault("PYGRAPHISTRY_ROOT", str(Path(__file__).resolve().parent.parent))
+    _write_sample_doc_files(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    doc_path = GFQL_DOCS / "loading_graph_data.rst"
+    blocks = _extract_code_blocks(doc_path)
+    executed_lines = {
+        line for line, _snippet, err, _marker in _run_file_blocks(doc_path) if err is None
+    }
+    executed_codes = [code for line, code, _marker in blocks if line in executed_lines]
+    assert any("pd.read_parquet(" in code for code in executed_codes)
+    if _POLARS_AVAILABLE:
+        assert any("pl.read_parquet(" in code for code in executed_codes)
+        assert any("pl.scan_parquet(" in code for code in executed_codes)
+    assert not any("cudf" in code for code in executed_codes)
+
+
+def test_loading_graph_data_without_parquet_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When no parquet engine is installed, parquet blocks skip cleanly and remaining blocks pass."""
+    import sys
+
+    os.environ.setdefault("PYGRAPHISTRY_ROOT", str(Path(__file__).resolve().parent.parent))
+    monkeypatch.setattr(sys.modules[__name__], "_PARQUET_AVAILABLE", False)
+    _write_sample_doc_files(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    doc_path = GFQL_DOCS / "loading_graph_data.rst"
+    blocks = _extract_code_blocks(doc_path)
+    results = _run_file_blocks(doc_path)
+    failures = [
+        (line, snippet, err)
+        for line, snippet, err, marker in results
+        if err is not None and marker != "xfail"
+    ]
+    assert not failures, f"Unexpected failures with _PARQUET_AVAILABLE=False: {failures}"
+    executed_lines = {line for line, _snippet, err, _marker in results if err is None}
+    executed_codes = [code for line, code, _marker in blocks if line in executed_lines]
+    assert not any("read_parquet(" in code or "scan_parquet(" in code for code in executed_codes)
 
 
 # ---------------------------------------------------------------------------
