@@ -111,10 +111,9 @@ def test_deterministic_order_headings_attribution_and_byte_identical_real_change
     assert b1 == a1 == b2 == a2 == orig_tail_sha
     assert out1.endswith(orig_tail)
 
-    text = out1.decode("utf-8")
-    assert "## [0.63.4] - 2026-12-31" in text
-    first_release_marker = orig_tail.decode("utf-8", errors="replace").splitlines()[0]
-    rel_block = text[text.index("## [0.63.4] - 2026-12-31") : text.index(first_release_marker)]
+    # The fixture version may already be published. Exclude the exact preserved suffix.
+    rel_block = out1[:len(out1) - len(orig_tail)].decode("utf-8")
+    assert "## [0.63.4] - 2026-12-31" in rel_block
     assert "### Performance" in rel_block
     assert "### Fixed" in rel_block
     assert "### Docs" in rel_block
