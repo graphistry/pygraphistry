@@ -2,7 +2,14 @@ import numpy as np
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.compute.dataframe_utils import comparable_endpoints
+from graphistry.compute.device_order import (
+    attach_ordered_node_columns,
+    device_ordered_output,
+    ordered_vertex_ids,
+)
+from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -32,6 +39,7 @@ from .filter_by_dict import (
 )
 
 if TYPE_CHECKING:
+    import polars as pl
     from graphistry.compute.gfql.index.types import IndexKind
     from graphistry.compute.gfql.index.registry import PartitionValue
     from graphistry.compute.gfql.index.explain import GfqlExplainReport
@@ -40,6 +48,45 @@ if TYPE_CHECKING:
 
 
 logger = setup_logger(__name__)
+
+
+def _polars_endpoint_supertype(src_dt: "pl.DataType", dst_dt: "pl.DataType") -> Optional["pl.DataType"]:
+    import polars as pl
+
+    if src_dt == dst_dt:
+        return src_dt
+    if src_dt == pl.Null:
+        return dst_dt
+    if dst_dt == pl.Null:
+        return src_dt
+    src_is_str = src_dt == pl.String or isinstance(src_dt, (pl.Categorical, pl.Enum))
+    dst_is_str = dst_dt == pl.String or isinstance(dst_dt, (pl.Categorical, pl.Enum))
+    if src_is_str and dst_is_str:
+        return pl.String()
+    unit_rank = {"ms": 0, "us": 1, "ns": 2}
+    if isinstance(src_dt, pl.Datetime) and isinstance(dst_dt, pl.Datetime):
+        if src_dt.time_zone != dst_dt.time_zone:
+            return None
+        finer = src_dt.time_unit if unit_rank[src_dt.time_unit] >= unit_rank[dst_dt.time_unit] else dst_dt.time_unit
+        return pl.Datetime(finer, src_dt.time_zone)
+    if isinstance(src_dt, pl.Duration) and isinstance(dst_dt, pl.Duration):
+        finer = src_dt.time_unit if unit_rank[src_dt.time_unit] >= unit_rank[dst_dt.time_unit] else dst_dt.time_unit
+        return pl.Duration(finer)
+    if isinstance(src_dt, pl.Decimal) and isinstance(dst_dt, pl.Decimal):
+        p1 = src_dt.precision if src_dt.precision is not None else 38
+        p2 = dst_dt.precision if dst_dt.precision is not None else 38
+        scale = max(src_dt.scale, dst_dt.scale)
+        precision = max(p1 - src_dt.scale, p2 - dst_dt.scale) + scale
+        return pl.Decimal(precision=precision, scale=scale) if precision <= 38 else None
+    if (src_dt.is_integer() or src_dt.is_float()) and (dst_dt.is_integer() or dst_dt.is_float()):
+        return pl.concat(
+            [
+                pl.DataFrame({"_": pl.Series([], dtype=src_dt)}),
+                pl.DataFrame({"_": pl.Series([], dtype=dst_dt)}),
+            ],
+            how="vertical_relaxed",
+        ).dtypes[0]
+    return None
 
 
 def _safe_len(df: Any) -> int:
@@ -56,6 +103,8 @@ def _safe_len(df: Any) -> int:
     Monitor: https://github.com/rapidsai/dask-cuda/issues and https://github.com/rapidsai/cudf/issues
     for fixes to groupby aggregation errors on empty DataFrames.
     """
+    if is_lazy(df):
+        return frame_row_count(df)
     type_module = type(df).__module__
     if 'dask_cudf' in type_module:
         try:
@@ -255,25 +304,52 @@ class ComputeMixin(Plottable):
                 "Missing source/destination bindings; set via .bind() or .edges()"
             )
         node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
-        if _safe_len(g._edges) == 0:
+        edges = g._edges
+        if is_lazy(edges):
+            edges = collect_columns(edges, [g._source, g._destination])
+        if _safe_len(edges) == 0:
             if engine_concrete in POLARS_ENGINES:
-                empty_nodes_df = g._edges.select(g._source).rename({g._source: node_id})
+                import polars as pl
+
+                empty_nodes_df = edges.select(g._source).rename({g._source: node_id})
+                if isinstance(edges, pl.DataFrame):
+                    target_dt = _polars_endpoint_supertype(edges.schema[g._source], edges.schema[g._destination])
+                    if target_dt is not None and target_dt != edges.schema[g._source]:
+                        empty_nodes_df = empty_nodes_df.cast({node_id: target_dt})
             else:
                 empty_nodes_df = (
-                    g._edges[[g._source]]
+                    edges[[g._source]]
                     .rename(columns={g._source: node_id})
                     .reset_index(drop=True)
                 )
             return g.nodes(empty_nodes_df, node_id)
 
         concat_fn = df_concat(engine_concrete)
-        concat_df = concat_fn([g._edges[g._source], g._edges[g._destination]])
+        edges = comparable_endpoints(edges, g._source, g._destination)
         if engine_concrete in POLARS_ENGINES:
             # polars Series has no row index and uses .unique() (== pandas drop_duplicates
             # keep-first with maintain_order) + .to_frame(); .drop_duplicates()/.reset_index
             # are pandas-only and raise on a polars Series (edges-only graph under engine='polars').
-            nodes_df = concat_df.rename(node_id).unique(maintain_order=True).to_frame()
+            import polars as pl
+
+            if isinstance(edges, pl.DataFrame):
+                src_series, dst_series = edges[g._source], edges[g._destination]
+                if src_series.dtype != dst_series.dtype:
+                    target_dt = _polars_endpoint_supertype(src_series.dtype, dst_series.dtype)
+                    if target_dt is None:
+                        raise pl.exceptions.SchemaError(
+                            f"Cannot materialize Polars nodes from incompatible endpoint dtypes: {src_series.dtype} and {dst_series.dtype}"
+                        )
+                    if src_series.dtype != target_dt:
+                        src_series = src_series.cast(target_dt, strict=True)
+                    if dst_series.dtype != target_dt:
+                        dst_series = dst_series.cast(target_dt, strict=True)
+                nodes_df = pl.concat([src_series, dst_series]).rename(node_id).unique(maintain_order=True).to_frame()
+            else:
+                concat_df = concat_fn([edges[g._source], edges[g._destination]])
+                nodes_df = concat_df.rename(node_id).unique(maintain_order=True).to_frame()
         else:
+            concat_df = concat_fn([edges[g._source], edges[g._destination]])
             nodes_df = concat_df.rename(node_id).drop_duplicates().to_frame().reset_index(drop=True)
         return g.nodes(nodes_df, node_id)
 
@@ -372,8 +448,9 @@ class ComputeMixin(Plottable):
             except (AttributeError, ImportError, NotImplementedError, TypeError, ValueError):
                 pass
 
-        in_df = _degree_agg(g._edges, g._destination, degree_in, node_id)
-        out_df = _degree_agg(g._edges, g._source, degree_out, node_id)
+        ends = comparable_endpoints(g._edges, g._source, g._destination)
+        in_df = _degree_agg(ends, g._destination, degree_in, node_id)
+        out_df = _degree_agg(ends, g._source, degree_out, node_id)
         deg = safe_merge(in_df, out_df, on=node_id, how="outer")
         deg = deg.assign(**{
             degree_in: deg[degree_in].fillna(0).astype("int32"),
@@ -382,7 +459,18 @@ class ComputeMixin(Plottable):
         deg = deg.assign(**{col: (deg[degree_in] + deg[degree_out]).astype("int32")})
 
         keep = [c for c in g_nodes._nodes.columns if c not in (degree_in, degree_out, col)]
-        nodes_df = safe_merge(g_nodes._nodes[keep], deg, on=node_id, how="left")
+        nodes_base = g_nodes._nodes[keep]
+        nodes_df = None
+        if (
+            is_cudf_series(nodes_base[node_id])
+            and len(deg) == len(nodes_base)
+            and ordered_vertex_ids(nodes_base[node_id])
+        ):
+            ordered = device_ordered_output(deg, node_id)
+            if ordered is not None:
+                nodes_df = attach_ordered_node_columns(nodes_base, ordered, node_id)
+        if nodes_df is None:
+            nodes_df = safe_merge(nodes_base, deg, on=node_id, how="left")
         nodes_df = nodes_df.assign(**{
             degree_in: nodes_df[degree_in].fillna(0).astype("int32"),
             degree_out: nodes_df[degree_out].fillna(0).astype("int32"),
@@ -421,7 +509,7 @@ class ComputeMixin(Plottable):
         """
         Limit nodes and edges to those selected by parameter nodes
         For edges, both source and destination must be in nodes
-        Nodes can be a list or series of node IDs, or a dictionary
+        Nodes can be a list, set, tuple, index or series of node IDs, or a dictionary
         When a dictionary, each key corresponds to a node column, and nodes will be included when all match
         """
         g = self.materialize_nodes()
@@ -430,15 +518,19 @@ class ComputeMixin(Plottable):
             pass
         elif isinstance(nodes, np.ndarray) or isinstance(nodes, list):
             nodes = {g._node: nodes}
+        elif isinstance(nodes, (set, frozenset, tuple)):
+            nodes = {g._node: list(nodes)}
+        elif isinstance(nodes, (pd.Series, pd.Index)):
+            nodes = {g._node: nodes.to_numpy()}
         else:
-            if isinstance(nodes, pd.Series):
-                nodes = {g._node: nodes.to_numpy()}
-            else:
+            try:
                 import cudf
-                if isinstance(nodes, cudf.Series):
-                    nodes = {g._node: nodes.to_numpy()}
-                else:
-                    raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+                is_cudf_values = isinstance(nodes, (cudf.Series, cudf.Index))
+            except ImportError:
+                is_cudf_values = False
+            if not is_cudf_values:
+                raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+            nodes = {g._node: nodes.to_numpy()}
         nodes = {
             k: v if isinstance(v, np.ndarray) or isinstance(v, list) else v.to_numpy()
             for k, v in nodes.items()
@@ -493,7 +585,9 @@ class ComputeMixin(Plottable):
 
         g2 = g2.edges(g2._edges.drop_duplicates([g2._source, g2._destination]))
         if remove_self_loops:
-            non_self_loops = g2._edges[g2._source] != g2._edges[g2._destination]
+            assert g2._source is not None and g2._destination is not None  # drop_duplicates raises otherwise
+            ends = comparable_endpoints(g2._edges, g2._source, g2._destination)
+            non_self_loops = ends[g2._source] != ends[g2._destination]
             g2 = g2.edges(g2._edges[non_self_loops])
 
         nodes_with_levels: List[Any] = []
@@ -615,7 +709,14 @@ class ComputeMixin(Plottable):
             import polars as pl
             return self.edges(edges.filter(
                 (pl.col(self._source) != pl.col(self._destination)).fill_null(True)))  # #1913 finding-4
-        return self.edges(edges[ edges[self._source] != edges[self._destination] ])
+        try:
+            keep = edges[self._source] != edges[self._destination]
+        except TypeError:
+            ends = comparable_endpoints(edges, self._source, self._destination)
+            if ends is edges:
+                raise
+            keep = ends[self._source] != ends[self._destination]
+        return self.edges(edges[keep])
 
     def collapse(
         self,
@@ -850,10 +951,21 @@ class ComputeMixin(Plottable):
         *,
         index_policy: 'IndexPolicy' = 'use',
         engine: EngineAbstractType = 'auto',
+        include_engine_plans: bool = False,
     ) -> 'GfqlExplainReport':
-        """Explain how the GFQL planner would run ``query``: per-hop index-vs-scan choice, cost-gate numbers, and resident-index validity. Read-only (no execution). Returns a report object; print it for a human-readable plan."""
+        """Explain how the GFQL planner runs ``query``: per-hop index-vs-scan choice, cost-gate numbers, resident-index validity, and optionally Polars / polars-gpu operator plans and collect timings when ``include_engine_plans=True``.
+
+        This executes the query locally. Remote graph and shape endpoints do not
+        return diagnostic reports. Plan text may expose paths and filter values.
+        """
         from graphistry.compute.gfql.index.explain import gfql_explain as _ge
-        return _ge(self, query, index_policy=index_policy, engine=engine)
+        return _ge(
+            self,
+            query,
+            index_policy=index_policy,
+            engine=engine,
+            include_engine_plans=include_engine_plans,
+        )
 
     def gfql_validate(self, *args, **kwargs):
         return gfql_validate_base(self, *args, **kwargs)

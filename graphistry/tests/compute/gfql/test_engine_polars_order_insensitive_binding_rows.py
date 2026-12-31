@@ -334,6 +334,7 @@ def _order(*keys):
     ((_with(["month", "r1.Month"], extend=False),), "with_ is not an extending alias list"),
     ((_with(["month"]),), "with_ item is not an alias pair"),
     ((_with(["month", "r1.Month + 1"]),), "with_ aliases a non-column expression"),
+    ((_with(["month", "r1.Month"], ["month", "r1.Year"]),), "with_ reuses an output alias"),
     ((_ORDER,), "suffix does not reach a count-by-key group_by"),
     ((_group(keys=("month", "year")),), "group_by does not have exactly one key"),
     ((_group(keys=("month + 1",)),), "group_by key is not a plain column"),
@@ -365,6 +366,22 @@ def test_row_finish_suffix_declines_with_its_reason(ops, reason):
 @pytest.mark.parametrize("value", [None, "", "a +", "`month`", "1", "f(a)"])
 def test_row_finish_plain_column_rejects_non_columns(value):
     assert plain_column(value) is None
+
+
+def test_row_finish_suffix_accepts_a_reorder_after_the_final_order_by():
+    reorder = _select(["c", "c"], ["month", "month"])
+    parsed = parse_row_finish_suffix(_suffix(_GROUP, _ORDER, reorder), 0)
+    assert isinstance(parsed, RowFinishAggregate)
+    assert parsed == parse_row_finish_suffix(_suffix(_GROUP, reorder, _ORDER), 0)
+
+
+@pytest.mark.parametrize("ops", [
+    (_GROUP, _ORDER, _select(["c", "month"], ["month", "c"])),
+    (_GROUP, _ORDER, _select(["month", "month"])),
+    (_GROUP, _ORDER, _select(["c", "c"], ["month", "month"]), ("limit", {"value": 1})),
+])
+def test_row_finish_suffix_declines_other_ops_after_the_final_order_by(ops):
+    assert parse_row_finish_suffix(_suffix(*ops), 0) == RowFinishSuffixDecline("ops after the final ORDER BY")
 
 
 def test_row_finish_suffix_without_projection_keeps_the_key_name():

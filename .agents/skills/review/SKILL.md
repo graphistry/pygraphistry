@@ -9,6 +9,33 @@ description: |
 
 # PR Review (pygraphistry)
 
+## GPU evidence at intake
+
+After security screening, classify the changed behavior before spending a review wave. For cuGraph, cuDF, CUDA or Polars GPU implementations, require the author’s [real device evidence](../../../docs/contributing/gfql-gpu-colab.md) on the affected revision. Verify that the operation ran, including a connected control for short circuits and strict GPU execution for fallback-prone paths. A green CPU job cannot substitute.
+
+Stop implementation review if evidence is missing. Give one concrete route to provide it or split out CPU work. Ask the author to try the linked Colab or Kaggle workflow and share the command, device, versions and results in the PR. Invite hosted setup feedback in [#3165](https://github.com/graphistry/pygraphistry/issues/3165). Record the notice and allow about a week. Check for access problems or new evidence before recommending closure with a reproducible path to reopen. Respect repository authority for posts and closure. Preserve useful tests and credit. For an existing contribution solicited under older guidance, document a maintainer takeover only if actual hardware results and a bounded finish already exist. Keep independent maintainer validation.
+
+## Cheap intake gates (run before spending a review wave)
+
+Immediately after security screening (`screen-untrusted`), run deterministic intake gates before burning multi-wave review tokens or maintainer attention:
+
+1. **Wrong base branch (`main`/`master`):** Require targeting and rebasing onto `develop` (unless an explicit maintainer hotfix) and prompt the author to double-check the full review acceptance criteria (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.agents/skills/contribute/SKILL.md`). Keep CI held until rebased onto `develop`.
+2. **Mechanical completeness:** Require tests covering the changed behavior (0 test files modified/added when code changes need coverage) and a `CHANGELOG.md` entry under `## [Development]` with released sections untouched.
+3. **Database / connector e2e evidence gate:** For PRs touching database/connector plugins (Gremlin/Cosmos/Neptune, Kusto, TigerGraph, Neo4j, Spanner, Splunk, etc.), require reproducible end-to-end evidence run against a real database instance or official local Docker emulator (version, query, before/after output). Mocked unit tests alone are insufficient—bounce at intake before deep review or owner disposition. For new local DB harness contributions under `test/db/`, enforce the infra boundary: external PRs provide `Dockerfile` + `README.md` only; maintainers own bash scripts and `.github/workflows/**` automations.
+4. **GPU evidence at intake** (above).
+
+When an intake gate fails on a screened `PASS` head, issue a consolidated `🤖` bounce pointing to the missing criteria instead of starting Wave 1.
+
+## Conversion and execution controls
+
+For lazy scans, verify projection, filters, row indices, partition columns and
+explicit types after the actual I/O round trip. Compare with a homogeneous
+control on the same engine. When native execution rejects a feature, verify
+the precise refusal and record it separately from successful execution.
+A passing refusal test does not demonstrate GPU support. For partition timing,
+distinguish repeated references from distinct files and pair limited and
+unlimited scans against the same baseline.
+
 ## Invocation
 
 ```text
@@ -144,6 +171,26 @@ If any likely secret is found, raise `BLOCKER` and stop until surfaced.
   network and file access, cleanup and exit status. Verify both a failure and a successful control.
   Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
 
+### Check local and remote API boundaries
+
+For a new option, trace the public wrapper through execution, request builders,
+server schemas and result types where relevant. Check graph, table, shape and
+legacy forms separately. Verify omission preserves existing behavior and that
+unsupported forms fail clearly. A local diagnostic need not change the wire
+protocol. Document that scope with a runnable example and representative output.
+Check paths, literals and other sensitive values before exposing diagnostics.
+Distinguish source inspection, mocked requests and actual endpoint tests.
+For new modules check per-file coverage inventories and downstream artifacts.
+
+### Check the boundary of a fix
+
+For each early return or fallback that excludes the fix, try an adjacent
+supported case. Combine two features and verify which rows must survive,
+including empty and repeated bindings. Compare generated identifiers with
+untouched input IDs. When a formatted label becomes a key, test collisions
+both before and after formatting. Record which cases already fail on base.
+Tie performance comparisons to correct results and observed dispatch.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -210,6 +257,35 @@ git show origin/<base>:<file>
 - Prefer behavioral tests over implementation-detail assertions.
 - Never approve removal or suppression of a published benchmark number without explicit maintainer approval; require staleness to be labeled and linked to a re-measure issue instead.
 - Treat broad exception catches (`except Exception`, bare `except`) as a bad dynamic/over-defensive typing pattern by default. Require narrowed, documented exception types at local helpers; allow broad catches only at explicit isolation boundaries where the PR explains why programmer errors must be contained.
+- **Numeric and dtype precision errors (check and explicitly report):** audit every changed indexing, join, filter, aggregate, or engine-conversion path for silent precision loss or type-coercion bugs, including:
+  - 64-bit integer rounding through `float64` (values outside `[-2**53, 2**53]`, e.g. Arrow/Polars nullable `Int64`/`UInt64` converted to pandas float or numpy `float64`);
+  - mixed signed/unsigned 64-bit integer comparisons, indexing, or promotion (`int64` vs `uint64` near `2**63 - 1` or negative values);
+  - floating-point `NaN` vs `null` divergence (e.g. `NaN` passing filters, matching in joins, or forming a separate group from `null`), signed zero (`-0.0` vs `0.0`), and non-finite values (`inf`/`-inf`);
+  - timestamp/duration unit or timezone truncation across engines.
+  Report any precision finding as `BLOCKER` when it alters query/algorithm answers silently, and state explicitly in the review summary which precision boundaries were checked (or not applicable).
+- **Recurring GFQL & engine-surface hazards (last ~100 PRs checklist):** explicitly audit every GFQL / compute / plotting / layout PR for these repeatedly recurring defects:
+  - **Null & `NaN` across all lanes:** null node/edge IDs, null/NaN filter predicates (Polars LazyFrame `NaN` must not pass `WHERE` comparisons; use `_pl_nan_to_null` where needed), null/NaN group keys and `count(x)` vs `count(*)`, and empty-result float-ID casts.
+  - **Polars `LazyFrame` as a first-class input datatype:** `g._nodes` and `g._edges` may be `pl.LazyFrame`. Never call `len(df)`, `.shape`, or eager indexing on them without checking `is_lazy(df)` / using lazy-safe helpers, and never eagerly `.collect()` a full `LazyFrame` on a fast path or metadata check (e.g. node-only queries must not read the edge scan).
+  - **Nullable endpoint membership:** never use raw `s.isin(rhs)` for node/edge ID membership in pandas/cuDF fast paths; use `endpoint_isin(...)` / `endpoint_membership_domain(...)` so nullable dtypes and `NaN` match safely.
+  - **GFQL 4-tier caching contract & stateful reset testing (Policy 1):**
+    - *Tier 1 — `ContextVar`:* single-query / lowering dynamic scope only (always set+reset with token). Never cross-query graph stats.
+    - *Tier 2 — per-query `cache_store` (or query-scoped `ContextVar`):* deduplicate repeated scans of an unindexed frame within one `gfql()` call; must reset on normal return and exception exit.
+    - *Tier 3 — `Plottable._gfql_index_registry` (`get_registry(g)`):* canonical home for cross-query data-dependent graph/column stats (`ColStatsFact`, `NodeIdIndex`, `DegreeFact`, etc.), cleanly reset by `g.drop_index()`. Never `setattr` ad-hoc caches onto `Plottable`.
+    - *Tier 4 — process-global memos (`cache_registry.py`):* allowed for pure AST/query caches, content-hashed indexes (`datetime_search_index`), and schema/immutable-only memos (must pass `test_clear_caches_covers_every_cache.py`). **Flag as `[BLOCKER]`** any cross-query process-global memo caching data-value predicates/stats on mutable frames (pandas/cuDF) keyed only by `id(df)` + `(height, dtype)`, because same-shape in-place edits silently break the pinned recoveries in `test_index.py::test_documented_recovery_from_in_place_mutation` (`g.drop_index()` and `graphistry.nodes(mutated_df)`).
+    - *Required stateful pos/neg + reset tests* for any caching/memo/index-fact PR: (a) positive hit assertions (spy-verified 0 rescan on indexed graphs; single-scan + exception-safe reset if per-query), (b) negative same-shape in-place value edits (`df.loc[...] = ...` on pandas, `replace_column(...)` on Polars) verifying all three documented recoveries (`g.nodes(fresh_copy)`, `g.drop_index()`, `graphistry.nodes(mutated_df)`) without calling `gfql_clear_caches()`, (c) explicit `gfql_clear_caches()` coverage leaving graph-keyed index state untouched, and (d) shape/dtype/rebind misses.
+  - **Cross-version Polars & Python compatibility:** keep Polars code working across `1.21+` / `1.29+` / `2.x` (no unconditional `engine='streaming'` or Polars-2-only kwargs; respect `CpuCollectSite` policy) and test `routes_off` parity so fast paths cannot silently diverge from the general pipeline.
+
+### GFQL vs PyGraphistry repository boundary
+
+Audit PRs touching `graphistry/gfql` or cross-repo GFQL packaging/docs for placement before approving:
+
+| Repo | Owns | Rule |
+| --- | --- | --- |
+| `graphistry/gfql` | Thin `Graph` wrapper & `py.typed` API, `graphistry==V` / forwarded extras packaging, installed/plugin/GPU smoke tests, lean front-door docs (`README.md`, `docs/quickstart.rst`, `DEVELOP.md`, `MAINTAINERS.md`, `CHANGELOG.md`) | Delegate without leaking server/viz APIs; pass `bin/check_paired_distributions.py`; link `docs.gfql.org` instead of duplicating guides. |
+| `graphistry/pygraphistry` | Query semantics, Cypher/chain/hop engines (`pandas`, `Polars`, `cuDF`, `polars-gpu`), indexes, algorithm plugins, `Plottable`/viz/server APIs, shared GFQL guides/notebooks (`docs/source/gfql/**`) | **`[BLOCKER]`** if implemented, worked around, or forked in `gfql`; land upstream in `pygraphistry`, then bump pin/rev or add a thin test in `gfql`. |
+
+Cross-repo changes require a linked `pygraphistry` PR/commit and paired-distribution evidence.
+
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.
@@ -246,6 +322,13 @@ python -m pytest -q [targeted_test]
 ./bin/typecheck.sh [changed_path_or_pkg]
 ```
 
+- Check the contributor's reported environment before assigning more testing.
+  Record who will run unavailable engines and private workloads. Run the
+  submitted assertions as well as independent probes. For backend differences,
+  verify row identities, shape and domain invariants before isolating the
+  specific divergence. Keep unexpected exceptions and wrong values visible.
+  Separate adapter repairs from a test-only change and retest expected failures
+  when a related fix lands.
 - For GPU-affecting PRs, require GPU-path validation evidence:
   - Local GPU path: `cd docker && ./test-gpu-local.sh [targeted_test_or_path]`
   - No local GPU available: run equivalent GPU validation on `dgx-spark` and record exact command + output artifact path in wave evidence.
@@ -275,9 +358,24 @@ python -m pytest -q [targeted_test]
   with zero rows on both sides, or where another route served the query, tests nothing: assert the
   expected row count and the serving route.
 - **Sweep the siblings.** A change to one engine, lane or shape is checked on every sibling before it
-  is landable: pandas, cuDF, polars, polars-gpu, and each specialization of the same shape
+  is landable: pandas, cuDF, polars, polars-gpu, lazy Parquet, and each specialization of the same shape
   (`chain_specializations/`, `gfql/lazy/engine/polars/chain_specializations/`, the indexed bindings
-  kernel, the row pipeline). Report the siblings that were probed and what each did.
+  kernel, the row pipeline). Report the siblings that were probed and what each did, and list any
+  out-of-scope sister-engine or sibling-column gaps as concrete follow-on issues (`help wanted`,
+  `good first issue`, `ai-friendly`).
+- **Wave-1 Performance Gate (never hand-wave "low risk").** Any PR touching GFQL, compute, layout, or
+  engine execution paths (`lowering.py`, `multihop.py`, `aggregate_bindings.py`, `optional_aggregate_guards.py`,
+  `gfql_fast_paths.py`, `witness.py`, `row/pipeline.py`, `lazy/engine/polars/`, etc.) MUST trigger
+  before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
+  workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
+  the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Time new routes with a resident index too.** A fused or fast-path entry that runs before the
+  index policy is consulted can pre-empt a cheaper index-served path: #3035 was level on plain frames
+  and 3-10x slower once `gfql_index_all()` had been called. Include an indexed arm and compare the
+  served route on both sides.
+- **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
+  per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
+  choke-point or single-pass structure achieves the same invariant with lower overhead.
 - **Engagement is a pin, not a timing.** "The index/fast path is used" is proven by a `gfql_explain`
   assertion (`used_index`, `decision_code`, the seam name) marked `@pytest.mark.route_engaged(...)`
   so `bin/test-routes-off.sh` can replay the parity half with the route disabled. Parity stays an
@@ -287,6 +385,9 @@ python -m pytest -q [targeted_test]
   assertion in pygraphistry tests is a finding.
   A new route also updates the hosted replay matrix and runs `graphistry/tests/compute/gfql/routes/test_replay.py`;
   focused local replay does not check hosted matrix coverage.
+  A new or widened route also gets a `ROUTES` entry with its admission predicate in
+  `routes/test_route_harness.py` and registers its shape table through `routes/registry.py`.
+  Switch registration and engagement pins alone leave it outside the shared corpus.
 - **Perf claims and perf issues live in pyg-bench.** File perf follow-ups found in review in pyg-bench, not pygraphistry.
   This routing applies only to people with access to the benchmark, TCK and evals repositories; outside contributors have no access, so they file in pygraphistry and a maintainer moves the issue.
   A number in a PR body or CHANGELOG needs a pyg-bench measurement
@@ -339,7 +440,7 @@ GFQL is vectorization-first and pure-functional. The row pipeline runs on pandas
 **Engine-polymorphic helpers** (use these instead of pandas-only APIs in compute paths):
 - `graphistry.Engine.df_cons(engine)`, `df_concat(engine)`, `df_to_engine(df, engine)`, `safe_merge`, `resolve_engine(arg, df)`
 - `graphistry.compute.dataframe_utils.template_df_cons(template_df, data)`
-- Type DataFrame params as `DataFrameT` (`graphistry.compute.typing`), not `pd.DataFrame`.
+- Type DataFrame params as `DataFrameT` and Series helpers/params as `SeriesT` (`graphistry.compute.typing`), and parameterize array operations via `xp` (`numpy` / `cupy`) instead of hardcoding `pd.DataFrame`, `pd.Series`, `numpy`, or `cupy`.
 
 **Vectorization** — flag (BLOCKER on hot rows / IMPORTANT elsewhere unless noted):
 
@@ -394,6 +495,8 @@ For cuDF, cudf_polars, or cuGraph changes, also check the hazards in the [rapids
 
 **Index engagement**: for property-index changes, verify an actual candidate gather through representative public queries and specialized execution paths that bypass canonical filters. Row parity alone can pass while every query still scans; explain receipts must describe the gather that really occurred. When adding shared-helper traces, check existing consumer-owned receipt fields and counts; preserve those contracts without hiding new gathers.
 
+**Shared `DataFrameT` / `SeriesT` / `xp` parity across pandas and cuDF (both directions — flag IMPORTANT in Wave 1):** whenever a PR adds a fast path, specialization, or compute helper in a shared pandas/cuDF module (`compute/chain_specializations/`, `compute/chain.py`, `compute/hop.py`, `compute/filter_by_dict.py`, `compute/gfql/row/`) gated only to `Engine.CUDF` **or** only to `Engine.PANDAS`, verify whether its core operations (`filter_by_dict`, `endpoint_isin`, `df_concat(engine)`, `.assign`, `.dropna`, `.notna`, and array ops via `xp` instead of hardcoded `numpy`/`cupy`) are already engine-polymorphic. Require one shared `DataFrameT` / `SeriesT` / `xp` helper parameterized by `engine` (for example `_<name>_pandas_cudf`) unless a concrete backend-only constraint exists (such as a cuDF-only CUDA/RMM kernel or a documented unresolvable dtype/semantic divergence) and is stated explicitly in the PR summary. Avoid engine-specific silos that duplicate maintenance or force synthetic CPU mock coverage tests when real pandas execution can exercise the same code.
+
 **Paired cuDF coverage required** for changes in `compute/gfql/row/`, `compute/gfql/cypher/`, `compute/gfql_unified.py`, `compute/chain.py`, `compute/hop.py`, `compute/materialize_nodes.py`. Sibling pattern: `pytest.importorskip("cudf")` + engine-parametrized fixture. New DataFrame-touching helpers also need cuDF smoke if on a hot path.
 
 **Flag wording**:
@@ -440,6 +543,8 @@ Each wave writes `wave-report.md` with:
 - finding resolution ledger (`FIXED`, `UNFIXED`, `DEFERRED`)
 - convergence signal
 
+When a contributor should lead a substantial revision, follow the [first-pass feedback guidance](../external-pr-disposition/SKILL.md#when-the-author-should-lead-the-next-revision). Communicate known blockers together, name remaining review areas and keep the review open.
+
 ## Phase 3: Convergence Report
 
 ### Requirement-to-evidence closure
@@ -459,6 +564,8 @@ Write `plans/<task>/final-report.md` with:
 - per-wave table (new findings + advance signal)
 - resolution matrix (status of non-rejected findings)
 - sections: `Blockers`, `Important`, `Suggestions`, `Rejected/False Positives`, `Methodology`
+
+When drafting public feedback, use the [maintainer reply attribution](../external-pr-disposition/SKILL.md#maintainer-reply-attribution) rules. Keep an autonomous first pass distinct from a human review of the current diff.
 
 ## Phase 4: Output Behavior
 

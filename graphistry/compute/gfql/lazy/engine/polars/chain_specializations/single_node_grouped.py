@@ -20,9 +20,13 @@ def _suffix_plan(
     plan: "pl.LazyFrame", ops: Sequence[ASTObject], outputs: Sequence[str],
 ) -> Optional["pl.LazyFrame"]:
     import polars as pl
+    from graphistry.compute.gfql_fast_paths import _reordered_outputs
 
     saw_skip = saw_limit = False
     for op in ops:
+        reordered = _reordered_outputs(op, outputs) if op is ops[-1] else None
+        if reordered is not None:
+            return plan.select(reordered)
         if not isinstance(op, ASTCall) or op.function not in {"order_by", "skip", "limit"}:
             return None
         if op.function == "order_by":
@@ -90,6 +94,7 @@ def try_execute_single_node_grouped_aggregate(
         return None
 
     import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
     from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import lower_select_items
@@ -106,6 +111,8 @@ def try_execute_single_node_grouped_aggregate(
     ops = list(compiled_query.chain.chain)
     if len(ops) < 5 or not isinstance(ops[0], ASTNode):
         return None
+    if isinstance(ops[4], ASTCall) and ops[4].function == "select":
+        return None  # nothing orders or pages the groups before the projection
     node_op = ops[0]
     rows_op, projection_op, group_op = ops[1:4]
     if not (
@@ -128,7 +135,7 @@ def try_execute_single_node_grouped_aggregate(
     items = projection_op.params.get("items")
     if not isinstance(items, list):
         return None
-    source_plan = filter_by_dict_polars(nodes, node_op.filter_dict).lazy()
+    source_plan = filter_by_dict_polars(_pl_nan_to_null(nodes.lazy()), node_op.filter_dict).lazy()
     lower_columns = list(node_schema.names()) + [alias]
     lowered = lower_select_items(items, lower_columns)
     if lowered is None:

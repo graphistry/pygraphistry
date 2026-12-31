@@ -7,6 +7,7 @@ import pandas.util as putil
 import platform as p
 import random
 import string
+import sys
 import uuid
 import warnings
 from functools import lru_cache
@@ -30,25 +31,34 @@ def get_handler(short=False):
 def setup_logger(name='', verbose=VERBOSE, fullpath=TRACE):
     logger = logging.getLogger(name)
 
+    env_level_used = None
     if verbose is not None:
+        # Explicit 'verbose' argument takes precedence over environment variables
         if verbose:
             logger.setLevel(logging.DEBUG)
         else:
             logger.setLevel(logging.ERROR)
-    elif os.environ.get('LOG_LEVEL', None) is not None:
-        # logging.Logger.setLevel() only accepts uppercase level names (INFO, DEBUG, ...)
-        # or ints; normalize the env value so a common lowercase LOG_LEVEL=info does not
-        # raise "ValueError: Unknown level: 'info'" at import time.
-        level = os.environ['LOG_LEVEL'].upper()
-        if level == 'TRACE':
-            logger.setLevel(logging.DEBUG)
-        else:
-            logger.setLevel(level)
+        env_level_used = None
+    else:
+        # GRAPHISTRY_LOG_LEVEL takes precedence over LOG_LEVEL; empty strings are treated as unset
+        env_level = os.environ.get('GRAPHISTRY_LOG_LEVEL', None)
+        if not env_level:
+            env_level = os.environ.get('LOG_LEVEL', None)
+        if not env_level:
+            env_level = None
+        env_level_used = env_level
+        if env_level is not None:
+            # setLevel() requires an uppercase level name or int; uppercase a common lowercase value
+            level = env_level.upper()
+            if level == 'TRACE':
+                logger.setLevel(logging.DEBUG)
+            else:
+                logger.setLevel(level)
 
     if (
         not bool(logging.getLogger().handlers)
-        and not logger.handlers  # don't double-attach
-        and (verbose is not None or os.environ.get('LOG_LEVEL'))
+        and not logger.hasHandlers()  # don't double-attach (checks parent loggers too)
+        and (verbose is not None or env_level_used)
     ):
         logger.addHandler(get_handler(short=False))
 
@@ -85,14 +95,55 @@ class WeakValueWrapper:
         self.v = v
 
 
-def hash_pdf(df: pd.DataFrame) -> str:
+def _hash_pdf_values(df: pd.DataFrame, *, index: bool = True) -> str:
     # can be 20% faster via to_parquet (see lmeyerov issue in pandas gh), but unclear if always available
-    return (
-        hashlib.sha256(
-            putil.hash_pandas_object(df, index=True).to_numpy().tobytes()
-        ).hexdigest()
-        + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
-    )
+    return hashlib.sha256(putil.hash_pandas_object(df, index=index).to_numpy().tobytes()).hexdigest()
+
+
+def hash_pdf(df: pd.DataFrame) -> str:
+    return _hash_pdf_values(df) + hashlib.sha256(str(df.columns).encode("utf-8")).hexdigest()
+
+
+def hash_pdf_for_arrow(df: pd.DataFrame) -> str:
+    """Include the schema information omitted by pandas row hashes and truncated Index displays."""
+    schema = []
+    encoded_positions = set()
+    for pos, (name, column) in enumerate(df.items()):
+        dtype = column.dtype
+        if isinstance(dtype, pd.CategoricalDtype):
+            # Arrow preserves even unused dictionary entries and their order.
+            categories = dtype.categories
+            short = categories.tolist() if len(categories) <= 256 and categories.inferred_type == "string" else None
+            if short is not None and sum(map(len, short)) <= 2048:
+                detail = repr((dtype.ordered, categories.dtype, "strings", tuple(short)))
+            else:
+                hashes = putil.hash_pandas_object(categories, categorize=False)
+                dictionary = hashlib.sha256(hashes.to_numpy().tobytes()).hexdigest()
+                detail = repr((dtype.ordered, categories.dtype, categories.inferred_type, dictionary))
+            # The ordered dictionary plus row codes fully determine a categorical column.
+            detail += hashlib.sha256(column.cat.codes.to_numpy(copy=False).tobytes()).hexdigest()
+            encoded_positions.add(pos)
+        elif pd.api.types.is_object_dtype(dtype):
+            # pandas can hash [1, "x"] and ["1", "x"] identically.
+            kind = pd.api.types.infer_dtype(column, skipna=True)
+            detail = f"object:{kind}"
+            if kind in ("string", "bytes"):
+                # Hash repeated text once per distinct value, retaining nulls and row order via codes.
+                codes, labels = pd.factorize(column.to_numpy(copy=False))
+                label_hashes = putil.hash_array(labels, categorize=False)
+                detail += hashlib.sha256(codes.tobytes()).hexdigest()
+                detail += hashlib.sha256(label_hashes.tobytes()).hexdigest()
+                encoded_positions.add(pos)
+        else:
+            detail = repr(dtype)
+        schema.append((name, detail))
+    # Arrow discards the index. pandas needs it to hash frames with no columns.
+    if encoded_positions:
+        other = [i for i in range(len(schema)) if i not in encoded_positions]
+        values = _hash_pdf_values(df.iloc[:, other], index=False) if other else ""
+    else:
+        values = _hash_pdf_values(df, index=not schema)
+    return values + hashlib.sha256(repr(schema).encode("utf-8")).hexdigest()
 
 
 def hash_memoize_helper(v: Any) -> str:
@@ -209,21 +260,18 @@ def random_string(length):
     return "".join(gibberish)
 
 
-def in_ipython():
-    try:
-        if hasattr(__builtins__, "__IPYTHON__"):
-            return True
-    except NameError:
-        pass
+def in_ipython() -> bool:
+    # Constraint: a running kernel has already imported IPython; importing it here is slow on the first call.
+    if "IPython" not in sys.modules:
+        return False
     try:
         from IPython import get_ipython
 
-        cfg = get_ipython()
-        if not (cfg is None) and ("IPKernelApp" in get_ipython().config):
-            return True
-    except ImportError:
-        pass
-    return False
+        shell = get_ipython()
+        return shell is not None and "IPKernelApp" in shell.config
+    except Exception:  # a broken or mismatched IPython install must not break graphistry
+        setup_logger(__name__).debug("IPython is imported but unusable; treating this as no notebook", exc_info=True)
+        return False
 
 
 def in_databricks():

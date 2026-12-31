@@ -1,4 +1,4 @@
-"""L1-231 late aggregate: the ROW_FINISH collect may carry a count-by-key suffix.
+"""Fused aggregate: the ROW_FINISH collect may carry a count-by-key suffix.
 
 The fused route reads the shared suffix descriptor (``row_finish_suffix``), the same
 parse the plan-order predicate consumes. It fuses only when the final ORDER BY covers
@@ -321,6 +321,7 @@ def test_suffix_descriptor_accepts_the_covering_count_shape():
     ({"agg": ("total", "sum", "r1.ArrTime")}, "is not count"),
     ({"second_agg": True}, "ops after the group_by are not a plain projection or final ORDER BY"),
     ({"with_items": (("month", "r1.Month + 1"),)}, "with_ aliases a non-column expression"),
+    ({"with_items": (("month", "r1.Month"), ("month", "r1.ArrTime"))}, "with_ reuses an output alias"),
     ({"projection": (("month", "month"), ("n", "n"), ("n", "n"))}, "projection reuses an output alias"),
     ({"order": (("month + 1", "asc"),)}, "order_by key is not a plain column"),
     ({"order": (("month", "down"),)}, "order_by item is not a plain column with a direction"),
@@ -561,3 +562,92 @@ def test_reentry_carried_value_column_in_the_residual_where_matches_the_per_op_p
              "WHERE %s WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month" % shape)
     assert _outcome(query) == _outcome(query, off=True)
 
+
+
+# Endpoints-only edge table, anonymous ends: the binding table may have nothing to carry but the walk position.
+_ENDPOINTS_BY_END = "MATCH ()-[]->(b) WITH b.id AS k, count(*) AS n RETURN k, n ORDER BY k"
+_ENDPOINTS_TWO_HOP = "MATCH (a)-[]->()-[]->() WITH a.id AS k, count(*) AS n RETURN k, n ORDER BY k"
+_ENDPOINTS_CONSTANT_KEY = "MATCH ()-[r]->() WITH 1 AS k, count(*) AS n RETURN k, n ORDER BY k"
+
+
+def _endpoints_only(engine, edges):
+    frame = pd.DataFrame({"s": pd.Series([0, 1, 2, 3][:edges], dtype="int64"), "d": pd.Series([1, 2, 3, 4][:edges], dtype="int64")})
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3, 4]})
+    if engine == "polars":
+        import polars as pl
+        nodes, frame = pl.from_pandas(nodes), pl.from_pandas(frame)
+    return graphistry.nodes(nodes, "id").edges(frame, "s", "d")
+
+
+@pytest.mark.parametrize("edges,query,expected", [
+    (4, _ENDPOINTS_BY_END, [(1, 1), (2, 1), (3, 1), (4, 1)]),
+    (4, _ENDPOINTS_TWO_HOP, [(0, 1), (1, 1), (2, 1)]),
+    (4, _ENDPOINTS_CONSTANT_KEY, [(1, 4)]),
+    (0, _ENDPOINTS_BY_END, []),
+    (0, _ENDPOINTS_CONSTANT_KEY, []),
+])
+def test_endpoints_only_edges_count_every_match(edges, query, expected):
+    for engine in ("pandas", "polars"):
+        table = _endpoints_only(engine, edges).gfql(query, engine=engine)._nodes
+        records = table.to_dicts() if engine == "polars" else table.to_dict("records")
+        assert [(int(r["k"]), int(r["n"])) for r in records] == expected, engine
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_endpoints_only_count_fuses_only_with_a_key_column():
+    """The fused plan groups by a binding column, so its table is never empty of columns."""
+    graph = _endpoints_only("polars", 4)
+    for query in (_ENDPOINTS_BY_END, _ENDPOINTS_TWO_HOP):
+        assert_fast_path(graph, query, SEAM, served=True, engine="polars")
+    assert_fast_path(graph, _ENDPOINTS_CONSTANT_KEY, SEAM, served=False, engine="polars")
+
+
+def _with_extra_calls(extra, ordered=True):
+    from graphistry.compute.ast import group_by, order_by, rows, with_
+    calls = [
+        rows(binding_ops=serialize_binding_ops([n(), e_forward(name="r"), n()])),
+        with_([("k", "r.s"), extra], extend=True),
+        group_by(["k"], [("n", "count")]),
+    ]
+    return calls + [order_by([("k", "asc")])] if ordered else calls
+
+
+def _single_edge():
+    return graphistry.edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_with_alias_of_a_missing_property_raises_under_strict(ordered):
+    from graphistry.compute.exceptions import GFQLSchemaError
+    with pytest.raises(GFQLSchemaError):
+        _single_edge().gfql(_with_extra_calls(("unused", "r.missing"), ordered), engine="polars", strict=True)
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_with_alias_of_a_missing_property_warns_by_default(ordered):
+    with pytest.warns(UserWarning, match=r"r\.missing"):
+        out = _single_edge().gfql(_with_extra_calls(("unused", "r.missing"), ordered), engine="polars")
+    assert out._nodes.rows() == [(1, 1)]
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_with_reusing_an_output_alias_raises(ordered):
+    from graphistry.compute.exceptions import GFQLTypeError
+    with pytest.raises(GFQLTypeError):
+        _single_edge().gfql(_with_extra_calls(("k", "r.d"), ordered), engine="polars", strict=True)
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_ordered_with_alias_route_selection():
+    graph = _single_edge()
+    valid = _with_extra_calls(("other", "r.d"))
+    missing = _with_extra_calls(("unused", "r.missing"))
+    assert_fast_path(graph, valid, SEAM, served=True, engine="polars")
+    with pytest.warns(UserWarning, match=r"r\.missing"):
+        assert_fast_path(graph, missing, SEAM, served=False, engine="polars")
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_valid_distinct_with_aliases_preserve_rows(ordered):
+    query = _with_extra_calls(("other", "r.d"), ordered)
+    assert _single_edge().gfql(query, engine="polars", strict=True)._nodes.rows() == [(1, 1)]

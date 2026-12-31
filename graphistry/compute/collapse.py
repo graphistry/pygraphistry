@@ -1,5 +1,4 @@
 from typing import Union
-import copy
 import logging
 import pandas as pd
 import numpy as np
@@ -349,14 +348,14 @@ def check_default_columns_present_and_coerce_to_string(g: Plottable):
     if COLLAPSE_NODE not in ndf.columns:
         ndf[COLLAPSE_NODE] = DEFAULT_VAL
         ndf[node] = ndf[node].astype(str)
-        logger.info(f"Converted ndf to type({type(ndf[node].values[0])})")
+        logger.info("Converted node IDs to dtype %s", ndf[node].dtype)
         g._nodes = ndf
     if COLLAPSE_SRC not in edf.columns:
         edf[COLLAPSE_SRC] = DEFAULT_VAL
         edf[COLLAPSE_DST] = DEFAULT_VAL
         edf[src] = edf[src].astype(str)
         edf[dst] = edf[dst].astype(str)
-        logger.info(f"Converted edf to type({type(edf[src].values[0])})")
+        logger.info("Converted edge endpoints to dtype %s", edf[src].dtype)
         g._edges = edf
     return g
 
@@ -391,15 +390,15 @@ def collapse_algo(
     :returns: graphistry instance with collapsed nodes.
     """
 
-    compute_key = f"{parent} {child}"
+    compute_key = (parent, child)
     
     if compute_key in seen:  # it has already traversed this path, skip
         return g
     else:
         if has_property(g, parent, attribute, column):  # if (T, *)
             # add start node to super node index
-            tkey = f"{parent} {parent}"  # it will reduce this to `parent` but can add to `seen`
-            if tkey not in compute_key:  # its love!
+            tkey = (parent, parent)  # it will reduce this to `parent` but can add to `seen`
+            if tkey != compute_key:  # its love!
                 seen[tkey] = 1
                 collapse_nodes_and_edges(g, parent, parent)
             if has_property(g, child, attribute, column):  # if (T, T)
@@ -421,17 +420,13 @@ def collapse_algo(
                     )  # now child is the parent, and the edges are the start node
         # else do nothing collapse-y to parent, move on to child
         else:  # if (F, *)
+            seen[compute_key] = 1
             #  do nothing to child, parent is child, and child is edge and recurse
             for e in get_edges_of_node(g, child, outgoing_edges=True, hops=1).values:
                 if VERBOSE:
                     logger.info(
                         f" -- Parent {parent} does not have property, looking at node <[ {e} from {child} ]>"
                     )
-
-                if (e == child) and (parent == child):
-                    # get it unstuck
-                    return g
-                
                 collapse_algo(
                     g, e, child, attribute, column, seen
                 )  # now child is the parent, and the edges are the start node
@@ -533,15 +528,29 @@ def collapse_by(
     :returns graphistry instance with collapsed and normalized nodes.
     """
     from time import time
-    
-    
-    g = copy.deepcopy(self.bind())
+    from graphistry.Engine import Engine
+    from .gfql.index import EDGE_OUT_ADJ, EMPTY_REGISTRY, drop_index, get_registry, set_registry
+
+    # Collapse rewrites both frames in place, but live client handles cannot be copied.
+    g = drop_index(self.nodes(self._nodes.copy()).edges(self._edges.copy()))
     g = check_default_columns_present_and_coerce_to_string(g)
 
+    # Traversal writes scratch columns only. Normalization changes the endpoint bindings.
+    if self._source is not None and self._destination is not None:
+        cols = (self._source, self._destination)
+        adj = get_registry(self).get_valid(EDGE_OUT_ADJ, self._edges, cols, Engine.PANDAS)
+        if (
+            adj is not None
+            and adj.source_ref is not None
+            and all(self._edges[c].equals(g._edges[c]) for c in cols)
+        ):
+            registry = EMPTY_REGISTRY.with_index(EDGE_OUT_ADJ, adj)
+            g = set_registry(g, registry.rebind_edges(g._edges, self._edges))
+
     n_edges = len(g._edges)
-    complexity_min = int(n_edges * np.log(n_edges))
-    complexity_max = int(n_edges ** (3 / 2))
     if (VERBOSE or verbose) and n_edges > 5000:
+        complexity_min = int(n_edges * np.log(n_edges))
+        complexity_max = int(n_edges ** (3 / 2))
         logger.info("-" * 108)
         logger.info(
             "This Algorithm runs approximately between n_edges*log(n_edges) and n_edges**(3/2) in un-normalized units"
@@ -557,7 +566,8 @@ def collapse_by(
         logger.info("*" * 100)
     t = time()
     
-    collapse_algo(g, parent, start_node, attribute, column, seen)
+    # node ids are now strings, so the start node must be one too or its edges are never found
+    collapse_algo(g, str(parent), str(start_node), attribute, column, seen)
     
     t2 = time()
     delta_mins = (t2 - t) / 60
@@ -567,5 +577,5 @@ def collapse_by(
             f"Total Collapse took {delta_mins:.2f} minutes or {n_edges / delta_mins:.2f} edges per minute"
         )
     return normalize_graph(
-        g, self_edges=self_edges, unwrap=unwrap
+        drop_index(g), self_edges=self_edges, unwrap=unwrap
     )

@@ -8,7 +8,7 @@ import inspect
 import threading
 import time
 import warnings
-from typing import Dict, Any, cast, Optional, TYPE_CHECKING, Set, Tuple
+from typing import Any, Callable, Dict, Optional, Set, TYPE_CHECKING, Tuple, TypeVar, cast
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.lazy import call_mode
@@ -27,9 +27,14 @@ from graphistry.graph_bridge import get_native_polars_method
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
     from graphistry.compute.gfql.policy.stats import GraphStats
+    from graphistry.compute.gfql.policy.types import PolicyDict, PolicyFunction
 
 # Thread-local storage for policy context
-_thread_local = threading.local()
+class _PolicyState(threading.local):
+    policy: Optional[Dict[str, 'PolicyFunction']] = None
+
+
+_thread_local = _PolicyState()
 
 
 def _is_plottable_like(obj: object) -> bool:
@@ -40,6 +45,9 @@ def _is_plottable_like(obj: object) -> bool:
     optional dependency paths on some Python versions).
     """
     return all(hasattr(obj, attr) for attr in ("_nodes", "_edges", "bind"))
+
+
+_T = TypeVar('_T')
 
 
 def _run_policy_hook(handler: Any, policy_context: 'PolicyContext', data_size: Optional['GraphStats']) -> Optional[PolicyException]:
@@ -210,31 +218,7 @@ def execute_call(g: Plottable, function: str, params: Dict[str, Any], engine: En
 
     final_params = params
 
-    if policy and 'precall' in policy:
-        stats = extract_graph_stats(g)
-
-        current_path = context.operation_path
-        # Build path that includes this call (even though we haven't pushed yet)
-        call_path = f"{current_path}.call:{function}"
-
-        policy_context: 'PolicyContext' = {
-            'phase': 'precall',
-            'hook': 'precall',
-            'query': None,  # Not available in call context
-            'current_ast': None,  # Calls don't have AST object
-            'call_op': function,
-            'call_params': params,
-            'plottable': g,  # INPUT graph
-            'graph_stats': stats,  # INPUT stats
-            'execution_depth': context.execution_depth,  # Add execution depth
-            'operation_path': call_path,  # Include call in path
-            'parent_operation': current_path,  # Parent is the current level
-            '_policy_depth': 0
-        }
-
-        policy_error = _run_policy_hook(policy['precall'], policy_context, stats)
-        if policy_error is not None:
-            raise policy_error
+    _fire_precall(policy, g, function, params, context)
 
     result = None
     error = None
@@ -286,34 +270,7 @@ def execute_call(g: Plottable, function: str, params: Dict[str, Any], engine: En
         context.pop_path()
 
         # Postcall policy phase - ALWAYS fires (even on error)
-        policy_error = None
-        if policy and 'postcall' in policy:
-            graph_for_stats, result_stats = _postcall_graph_and_stats(g, result, success)
-
-            current_path = context.operation_path
-            postcall_context: 'PolicyContext' = {
-                'phase': 'postcall',
-                'hook': 'postcall',
-                'query': None,  # Not available in call context
-                'current_ast': None,  # Calls don't have AST object
-                'call_op': function,
-                'call_params': params,  # Original parameters for reference
-                'plottable': graph_for_stats,  # RESULT graph (if success) or INPUT graph (if error)
-                'graph_stats': result_stats,
-                'execution_time': execution_time,
-                'success': success,  # True if successful, False if error
-                'execution_depth': context.execution_depth,  # Add execution depth
-                'operation_path': current_path,  # Add operation path
-                'parent_operation': current_path.rsplit('.', 1)[0] if '.' in current_path else 'query',
-                '_policy_depth': 0
-            }
-
-            # Add error information if execution failed
-            if error is not None:
-                postcall_context['error'] = str(error)
-                postcall_context['error_type'] = type(error).__name__
-
-            policy_error = _run_policy_hook(policy['postcall'], postcall_context, result_stats)
+        policy_error = _fire_postcall(policy, g, result, success, error, function, params, context, execution_time)
 
     if policy_error is not None:
         if error is not None:
@@ -363,3 +320,116 @@ def execute_call(g: Plottable, function: str, params: Dict[str, Any], engine: En
 
     # Cast: At this point, all error paths have been handled, so result is guaranteed to be a Plottable
     return cast(Plottable, result)
+
+
+def _fire_precall(policy: Optional['PolicyDict'], g: Plottable, function: str, params: Dict[str, object],
+                  context: 'ExecutionContext') -> None:
+    if policy and 'precall' in policy:
+        stats = extract_graph_stats(g)
+
+        current_path = context.operation_path
+        # Build path that includes this call (even though we haven't pushed yet)
+        call_path = f"{current_path}.call:{function}"
+
+        policy_context: 'PolicyContext' = {
+            'phase': 'precall',
+            'hook': 'precall',
+            'query': None,  # Not available in call context
+            'current_ast': None,  # Calls don't have AST object
+            'call_op': function,
+            'call_params': params,
+            'plottable': g,  # INPUT graph
+            'graph_stats': stats,  # INPUT stats
+            'execution_depth': context.execution_depth,  # Add execution depth
+            'operation_path': call_path,  # Include call in path
+            'parent_operation': current_path,  # Parent is the current level
+            '_policy_depth': 0
+        }
+
+        policy_error = _run_policy_hook(policy['precall'], policy_context, stats)
+        if policy_error is not None:
+            raise policy_error
+
+
+def _fire_postcall(policy: Optional['PolicyDict'], g: Plottable, result: Optional[Plottable], success: bool, error: Optional[Exception],
+                   function: str, params: Dict[str, object], context: 'ExecutionContext',
+                   execution_time: float) -> Optional[PolicyException]:
+    # Postcall policy phase - ALWAYS fires (even on error)
+    policy_error = None
+    if policy and 'postcall' in policy:
+        graph_for_stats, result_stats = _postcall_graph_and_stats(g, result, success)
+
+        current_path = context.operation_path
+        postcall_context: 'PolicyContext' = {
+            'phase': 'postcall',
+            'hook': 'postcall',
+            'query': None,  # Not available in call context
+            'current_ast': None,  # Calls don't have AST object
+            'call_op': function,
+            'call_params': params,  # Original parameters for reference
+            'plottable': graph_for_stats,  # RESULT graph (if success) or INPUT graph (if error)
+            'graph_stats': result_stats,
+            'execution_time': execution_time,
+            'success': success,  # True if successful, False if error
+            'execution_depth': context.execution_depth,  # Add execution depth
+            'operation_path': current_path,  # Add operation path
+            'parent_operation': current_path.rsplit('.', 1)[0] if '.' in current_path else 'query',
+            '_policy_depth': 0
+        }
+
+        # Add error information if execution failed
+        if error is not None:
+            postcall_context['error'] = str(error)
+            postcall_context['error_type'] = type(error).__name__
+
+        policy_error = _run_policy_hook(policy['postcall'], postcall_context, result_stats)
+    return policy_error
+
+
+def call_with_policy_hooks(g: Plottable, function: str, params: Dict[str, object], run: Callable[[], _T],
+                           result_of: Callable[[_T], Optional[Plottable]]) -> _T:
+    """precall/postcall around a call that does not go through ``execute_call`` (a native polars row op).
+
+    ``result_of`` returning None means the op declined, which postcall sees as a failure.
+    """
+    policy = _attached_policy()
+    if not policy:
+        return run()
+    from graphistry.compute.execution_context import ExecutionContext
+    context = ExecutionContext()
+    _fire_precall(policy, g, function, params, context)
+    context.push_depth()
+    context.push_path(f"call:{function}")
+    start_time = time.perf_counter()
+    error: Optional[Exception] = None
+    outcome: Optional[_T] = None
+    result: Optional[Plottable] = None
+    try:
+        outcome = run()
+        result = result_of(outcome)
+    except Exception as e:
+        error = e
+    finally:
+        context.pop_depth()
+        context.pop_path()
+    failure = error if error is not None or result is not None else NotImplementedError(f"{function} declined")
+    policy_error = _fire_postcall(policy, g, result, failure is None, failure, function, params, context,
+                                  time.perf_counter() - start_time)
+    if policy_error is not None:
+        if failure is not None:
+            raise policy_error from failure
+        raise policy_error
+    if error is not None:
+        raise error
+    assert outcome is not None
+    return outcome
+
+
+def call_hooks_active() -> bool:
+    """Whether a policy is attached to the running query, so calls must stay one op at a time."""
+    return bool(_attached_policy())
+
+
+def _attached_policy() -> Optional['PolicyDict']:
+    """The policy of the query running on this thread, if any."""
+    return _thread_local.policy  # type: ignore[return-value]
