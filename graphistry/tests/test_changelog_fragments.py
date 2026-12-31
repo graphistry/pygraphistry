@@ -112,8 +112,10 @@ def test_deterministic_order_headings_attribution_and_byte_identical_real_change
     assert out1.endswith(orig_tail)
 
     # The fixture version may already be published. Exclude the exact preserved suffix.
-    rel_block = out1[:len(out1) - len(orig_tail)].decode("utf-8")
-    assert "## [0.63.4] - 2026-12-31" in rel_block
+    head = out1[:len(out1) - len(orig_tail)].decode("utf-8")
+    assert "## [0.63.4] - 2026-12-31" in head
+    # Only the new release: [Development] above it may hold its own headings, such as "### Fixed".
+    rel_block = head[head.index("## [0.63.4] - 2026-12-31"):]
     assert "### Performance" in rel_block
     assert "### Fixed" in rel_block
     assert "### Docs" in rel_block
