@@ -27,27 +27,50 @@ Both columns refer to the ``id`` column in the nodes table.
    import gfql
    import pandas as pd
 
-   nodes = pd.DataFrame({"id": ["a", "b", "c"]})
-   edges = pd.DataFrame({"src": ["a", "a"], "dst": ["b", "c"]})
+   nodes = pd.DataFrame({"id": ["a", "b", "c", "d"]})
+   edges = pd.DataFrame({"src": ["a", "a", "c"], "dst": ["b", "c", "d"]})
    graph = gfql.Graph(nodes=nodes, edges=edges, node="id",
                       source="src", destination="dst")
 
    targets = graph.gfql("MATCH (a {id: 'a'})-[]->(b) RETURN b.id AS target")
    print(targets.nodes)
 
-The Cypher query returns a table with one column, ``target``, containing
-``b`` and ``c``. To keep the edges for visualization, follow the same
-outgoing links with a Python chain.
+The Cypher ``RETURN`` clause produces a table with one column, ``target``,
+containing ``b`` and ``c``. Node ``d`` is two hops from ``a``.
+
+Return a graph with Cypher
+--------------------------
+
+Wrap the pattern in ``GRAPH { ... }`` to keep the matched nodes and edges
+together. You can query the result again, run an algorithm, or draw it.
 
 .. code-block:: python
 
-   result = graph.gfql([gfql.n({"id": "a"}), gfql.e_forward(), gfql.n()])
-   print(result.edges)
-   print(result.get_degrees().nodes)
+   result = graph.gfql("GRAPH { MATCH (a {id: 'a'})-[e]->(b) }")
+   print(result.nodes["id"].tolist())
+   print(result.edges[["src", "dst"]])
 
-The result contains the edges ``a → b`` and ``a → c``. Node ``a`` has degree
-two. Nodes ``b`` and ``c`` each have degree one. Keep ``result`` for
-:ref:`gfql-draw-result`, or try another backend first.
+The graph contains ``a → b`` and ``a → c``. It leaves out ``c → d``.
+Keep ``result`` for :ref:`gfql-draw-result`.
+
+Express the same traversal in Python
+-------------------------------------
+
+If you prefer to build queries from Python objects, pass a list of steps
+to ``gfql()`` or give the chain a name and reuse it.
+
+.. code-block:: python
+
+   neighbors = gfql.Chain([
+       gfql.n({"id": "a"}),
+       gfql.e_forward(),
+       gfql.n(),
+   ])
+   matches = graph.gfql(neighbors)
+   print(matches.edges[["src", "dst"]])
+
+Both queries select the same nodes and edges. Cypher also marks the
+matches for each named variable with a boolean column.
 
 Other install options
 ---------------------
@@ -153,30 +176,37 @@ For GPU graph algorithms via ``CALL graphistry.cugraph.*``, add RAPIDS
 
    pip install --extra-index-url=https://pypi.nvidia.com cugraph-cu12
 
-With ``gfql[igraph]`` installed, compute PageRank for a three-node cycle.
+Enrich a graph in stages
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``gfql[igraph]`` installed, use the pandas ``graph`` from the first
+example. Name the matched graph ``links``, then use it as input to the
+degree calculation. Pass that enriched graph to PageRank.
 
 .. doc-test: skip
 
 .. code-block:: python
 
-   import pandas as pd
-   from gfql import Graph
+   scored = graph.gfql("""
+       GRAPH links = GRAPH { MATCH (a {id: 'a'})-[e]->(b) }
+       GRAPH degrees = GRAPH { USE links CALL graphistry.degree.write() }
+       GRAPH { USE degrees CALL graphistry.igraph.pagerank.write() }
+   """)
+   print(scored.nodes[["id", "degree", "pagerank"]])
+   print(scored.edges[["src", "dst"]])
 
-   nodes = pd.DataFrame({"id": ["a", "b", "c"]})
-   edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
-   g = Graph(nodes=nodes, edges=edges, node="id", source="src", destination="dst")
-
-   scores = g.gfql(
-       "CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank"
-   )
-   print(scores.nodes)
+Each ``.write()`` adds columns to the graph it returns and preserves the
+edges for the next step. Both algorithms run on the two matched edges.
+Node ``a`` has degree two. Nodes ``b`` and ``c`` each have degree one and
+tie for the highest PageRank.
 
 .. _gfql-draw-result:
 
-Draw the result locally
------------------------
+Draw a small graph as a static image
+------------------------------------
 
-Use the pandas ``result`` from the first example. Install
+For a small graph in a notebook or report, render the pandas ``result``
+locally. Install
 `Graphviz <https://graphviz.org/download/>`_ and its development headers,
 then install the Python bindings.
 
@@ -204,10 +234,11 @@ inline in a notebook. The data stays on your machine.
        a -> c;
    }
 
-Explore the result on Graphistry Hub
-------------------------------------
+Explore and share larger graphs on Graphistry Hub
+-------------------------------------------------
 
-For interactive GPU visualization, sign up or sign in at
+For larger results, use GPU visualization to zoom, filter, and inspect
+connections interactively. Sign up or sign in at
 `Graphistry Hub <https://hub.graphistry.com/>`_. Register a client and
 bind the result tables to it. Calling ``plot()`` uploads those tables to
 Hub, so only use data you can share with the service.
@@ -217,13 +248,16 @@ Hub, so only use data you can share with the service.
    from getpass import getpass
    import graphistry
 
-   hub = graphistry.register(
+   graphistry.register(
        api=3,
        server="hub.graphistry.com",
        username=input("Graphistry username: "),
        password=getpass("Graphistry password: "),
    )
-   hub.edges(result.edges, "src", "dst").nodes(result.nodes, "id").plot()
+   g = graphistry.edges(result.edges, "src", "dst").nodes(result.nodes, "id")
+   url = g.plot(render=False)
+   print(url)
 
-Zoom in on node ``a`` and select it to inspect its two outgoing edges.
+Open the URL to explore the graph. Check the graph’s sharing settings
+before sending the link to collaborators who have access.
 For more queries, continue with :doc:`about` or :doc:`translate`.

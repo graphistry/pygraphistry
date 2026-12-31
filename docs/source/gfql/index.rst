@@ -18,7 +18,8 @@ Where to start
 --------------
 
 - :doc:`quickstart` builds a graph from two dataframes, runs a query, and
-  shows how to draw the result locally or explore it on Graphistry Hub.
+  shows how to draw a small graph locally or explore and share larger
+  results on Graphistry Hub.
 - :doc:`about` shows how to use ``import gfql`` or ``import graphistry`` to
   follow paths and filter a graph. Then read the :doc:`overview` or the
   :doc:`speedup case study <benchmark_filter_pagerank>`.
