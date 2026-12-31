@@ -35,12 +35,20 @@ if TYPE_CHECKING:
 compute_algs = COMPUTE_ALGS
 
 
-def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, directed: bool = True) -> np.ndarray:
+def _pagerank(
+    adjacency: gb.Matrix,
+    damping: float,
+    max_iter: int,
+    tol: float,
+    directed: bool = True,
+    *,
+    _skip_weight_check: bool = False,
+) -> np.ndarray:
     gb = _graphblas()
     n = adjacency.nrows
     if n == 0:
         return np.asarray([], dtype=np.float64)
-    if adjacency.nvals:
+    if not _skip_weight_check and adjacency.nvals:
         low = adjacency.reduce_scalar(gb.monoid.min).value
         total = adjacency.reduce_scalar(gb.monoid.plus).value
         # a finite sum proves every weight finite; only a non-finite sum needs the entries themselves
@@ -49,41 +57,34 @@ def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, d
                 "GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank."
             )
     out_degree = adjacency.reduce_rowwise(gb.monoid.plus).new()
-    active = out_degree.dup(mask=out_degree.V)  # a node whose weights sum to zero is dangling too
-    dangling_mask = gb.Vector(gb.dtypes.FP64, n)
-    dangling_mask(~active.S).update(1.0)
-    inverse = active.apply(gb.unary.minv).new()
-    ids = np.arange(n)
-    rank = gb.Vector.from_coo(ids, np.full(n, 1.0 / n), size=n, dtype=gb.dtypes.FP64)
-    uniform = gb.Vector.from_coo(ids, np.full(n, 1.0 / n), size=n, dtype=gb.dtypes.FP64)
+    degree = np.asarray(out_degree.to_dense(fill_value=0.0), dtype=np.float64)
+    active = degree > 0.0
+    inverse_scaled = np.zeros(n, dtype=np.float64)
+    inverse_scaled[active] = damping / degree[active]
+    dangling_vec = gb.Vector.from_dense((~active).astype(np.float64))
+    inv_vec = gb.Vector.from_dense(inverse_scaled)
+    rank = gb.Vector.from_dense(np.full(n, 1.0 / n, dtype=np.float64))
+    weighted = gb.Vector.from_dense(np.zeros(n, dtype=np.float64))
+    delta_vec = gb.Vector.from_dense(np.zeros(n, dtype=np.float64))
     incoming = adjacency.T.new() if directed else adjacency
-    weighted = gb.Vector(gb.dtypes.FP64, n)
-    candidate = gb.Vector(gb.dtypes.FP64, n)
-    delta_vec = gb.Vector(gb.dtypes.FP64, n)
+    has_dangling = bool((~active).any())
     for _ in range(max_iter):
         dangling_mass = 0.0
-        if dangling_mask.nvals:
-            dangling_sum = rank.ewise_mult(dangling_mask, gb.binary.times).reduce(gb.monoid.plus)
+        if has_dangling:
+            dangling_sum = rank.ewise_mult(dangling_vec, gb.binary.times).reduce(gb.monoid.plus)
             dangling_mass = float(dangling_sum.value or 0.0)
-        weighted.clear()
-        weighted.update(rank * inverse)
-        candidate.clear()
-        candidate.update(incoming.mxv(weighted, op=gb.semiring.plus_times))
-        candidate.update(damping * candidate)
-        candidate.update(candidate + (1.0 - damping + damping * dangling_mass) * uniform)
-        delta_vec.clear()
+        weighted.update(rank.ewise_mult(inv_vec, gb.binary.times))
+        candidate = incoming.mxv(weighted, op=gb.semiring.plus_times).new()
+        if candidate.ss.format != "full":
+            candidate = gb.Vector.from_dense(candidate.to_dense(fill_value=0.0))
+        shift = (1.0 - damping + damping * dangling_mass) / n
+        candidate.update(candidate + shift)
         delta_vec.update((candidate - rank).apply(gb.unary.abs))
         delta = delta_vec.reduce(gb.monoid.plus)
-        rank.clear()
-        rank.update(candidate)
+        rank = candidate
         if float(delta.value or 0.0) <= tol:
             break
-    if hasattr(rank, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose dense conversion.
-        return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
-    indices, entries = rank.to_coo()
-    result = np.zeros(n, dtype=np.float64)
-    result[np.asarray(indices, dtype=np.intp)] = np.asarray(entries, dtype=np.float64)
-    return result
+    return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
 
 
 def _triangle_counts(adjacency: gb.Matrix) -> np.ndarray:
@@ -182,7 +183,14 @@ def compute_graphblas(
     output = resolve_output_column(out_col, alg)
     guard_output_columns(data.graph, output, context=f"GraphBLAS {alg}")
     values = (
-        _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed)
+        _pagerank(
+            adjacency,
+            float(damping),
+            max_iter,
+            float(tol),
+            directed=directed,
+            _skip_weight_check=weights is None,
+        )
         if alg == "pagerank"
         else _triangle_counts(adjacency)
     )
