@@ -464,8 +464,11 @@ def test_twitter_process_ranges_are_descriptive(payload):
 
 
 def test_pagerank_notebook_matches_charts(payload):
-    notebook = os.path.join(DOCS_DIR, '..', 'demos', 'gfql',
-                            'benchmark_filter_pagerank_cpu_gpu.ipynb')
+    # The docs image copies demos into the Sphinx source directory.
+    relative = os.path.join('demos', 'gfql', 'benchmark_filter_pagerank_cpu_gpu.ipynb')
+    notebook = os.path.join(DOCS_DIR, '..', relative)
+    if not os.path.isfile(notebook):
+        notebook = os.path.join(SOURCE_DIR, relative)
     with open(notebook, encoding='utf-8') as stream:
         cells = json.load(stream)['cells']
     table = ''.join(cells[0]['source'])
