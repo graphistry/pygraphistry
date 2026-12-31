@@ -178,8 +178,22 @@ def _has_label_duplicate_guard(
     return has_duplicate_ids
 
 
-def _node_ids_duplicated(nodes: "pl.DataFrame", node_col: str) -> bool:
-    return bool(nodes.get_column(node_col).is_duplicated().any())
+def _needs_has_label_duplicate_check(
+    edge_op: ASTEdge, next_op: ASTNode, frames: _PolarsFrames,
+) -> bool:
+    return (
+        edge_op.direction == "forward"
+        and not _has_label_filter(next_op)
+        and _has_label_destination_col(edge_op, frames.node_cols) is not None
+    )
+
+
+def _node_ids_duplicated(
+    nodes: "pl.DataFrame", node_col: str, *, base_graph: Optional[Plottable] = None,
+) -> bool:
+    from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
+
+    return node_ids_have_duplicates(nodes, node_col, engine=Engine.POLARS, base_graph=base_graph)
 
 
 def _attached_columns_covered(
@@ -360,10 +374,10 @@ def _prepare_distinct_frames(
     used = frames.node_cols | frames.edge_cols | {shape.out_alias}
     if any(name in used for name in _DISTINCT_INTERNAL_NAMES):
         return None
-    has_duplicate_ids = _node_ids_duplicated(frames.nodes, frames.node_col)
-    if _has_label_duplicate_guard(shape.e1, shape.n1, frames, has_duplicate_ids):
-        return None
-    if _has_label_duplicate_guard(shape.e2, shape.n2, frames, has_duplicate_ids):
+    if (
+        _needs_has_label_duplicate_check(shape.e1, shape.n1, frames)
+        or _needs_has_label_duplicate_check(shape.e2, shape.n2, frames)
+    ) and _node_ids_duplicated(frames.nodes, frames.node_col, base_graph=base_graph):
         return None
     return frames
 
@@ -630,10 +644,10 @@ def _prepare_grouped_frames(
         prop_dtype = frames.nodes.schema[prop]
         if is_stringlike(prop_dtype) and prop_dtype != pl.String:
             return None
-    has_duplicate_ids = _node_ids_duplicated(frames.nodes, frames.node_col)
-    if _has_label_duplicate_guard(shape.e1, shape.n1, frames, has_duplicate_ids):
-        return None
-    if _has_label_duplicate_guard(shape.e2, shape.n2, frames, has_duplicate_ids):
+    if (
+        _needs_has_label_duplicate_check(shape.e1, shape.n1, frames)
+        or _needs_has_label_duplicate_check(shape.e2, shape.n2, frames)
+    ) and _node_ids_duplicated(frames.nodes, frames.node_col, base_graph=base_graph):
         return None
     return frames
 

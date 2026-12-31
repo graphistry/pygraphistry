@@ -11,6 +11,7 @@ from graphistry.compute.gfql.expr_parser import (
     GFQLExprParseError, Identifier, PropertyAccessExpr, parse_expr,
 )
 from graphistry.compute.gfql.index.api import drop_index, with_index_policy
+from graphistry.compute.gfql.index.node_uniqueness import node_ids_unique_and_non_null
 from graphistry.compute.gfql.index.bindings import (
     IndexedBindingsState, _INTERNAL, _policy_is_active, _with_marker,
 )
@@ -62,7 +63,7 @@ def try_limited_bindings_state(
             or src not in edges.columns or dst not in edges.columns
             or set(aliases).intersection((node, src, dst))
             or _INTERNAL.intersection(nodes.columns) or _INTERNAL.intersection(edges.columns)
-            or bool(nodes[node].isna().any()) or bool(nodes[node].duplicated().any())):
+            or not node_ids_unique_and_non_null(nodes, node, engine=engine, base_graph=g)):
         return None
     if edge._name is None and set(edges.columns).difference((src, dst)).intersection(aliases):
         return None

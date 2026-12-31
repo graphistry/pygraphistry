@@ -5807,19 +5807,23 @@ class RowPipelineMixin:
                 self._gfql_bindings_error(
                     "Cypher multi-alias row bindings currently require node steps in even positions"
                 )
+            from graphistry.compute.gfql.index.node_uniqueness import node_ids_have_duplicates
+
+            has_label_probe = (
+                not sem.is_multihop
+                and edge_op.direction == "forward"
+                and RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, base_nodes.columns) is not None
+            )
+            base_has_duplicate_ids = (
+                has_label_probe
+                and node_ids_have_duplicates(base_nodes, str(node_id_col), engine=engine, base_graph=base_graph)
+            )
             # Continue from base nodes when edge_result._nodes cannot fully
             # represent the next alias row domain: multihop zero-hop rows, and
             # duplicate-id graphs needing HAS_<Label> endpoint disambiguation.
             candidate_source = (
                 base_nodes
-                if (
-                    sem.is_multihop
-                    or (
-                        edge_op.direction == "forward"
-                        and RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, base_nodes.columns) is not None
-                        and bool(base_nodes[node_id_col].duplicated(keep=False).any())
-                    )
-                )
+                if (sem.is_multihop or base_has_duplicate_ids)
                 else (
                     step_nodes
                     if step_nodes is not None and node_id_col in step_nodes.columns and len(step_nodes) > 0
@@ -5827,7 +5831,7 @@ class RowPipelineMixin:
                 )
             )
             candidate_nodes = candidate_source[candidate_source[node_id_col].isin(state_df[WALK_CURRENT_COL])].copy()
-            if not sem.is_multihop and edge_op.direction == "forward":
+            if base_has_duplicate_ids:
                 candidate_nodes = self._gfql_disambiguate_has_edge_destination_nodes(
                     candidate_nodes,
                     node_id_col=str(node_id_col),
