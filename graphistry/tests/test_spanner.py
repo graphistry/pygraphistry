@@ -1,5 +1,9 @@
+from contextlib import contextmanager
 import os
+import sys
 import tempfile
+import types
+from typing import Iterator
 import pytest
 import pandas as pd
 from unittest.mock import Mock, patch
@@ -154,3 +158,111 @@ class TestSpannerMocked:
         assert isinstance(df, pd.DataFrame)
         assert len(df) == 1
         assert 'test_col' in df.columns
+
+    def test_init_spanner_client_project_id_argument_order(self) -> None:
+        """Test init_spanner_client forwards (instance_id, database_id, project=project_id)."""
+        from graphistry.plugins.spanner import init_spanner_client
+        from graphistry.plugins_types.spanner_types import SpannerConfig
+
+        with _patch_spanner_connect() as mock_connect:
+            mock_connection = Mock()
+            mock_connect.return_value = mock_connection
+
+            cfg = SpannerConfig(
+                project_id="my-project",
+                instance_id="my-instance",
+                database_id="my-database",
+            )
+            conn = init_spanner_client(cfg)
+
+            mock_connect.assert_called_once_with(
+                "my-instance",
+                "my-database",
+                project="my-project",
+            )
+            assert conn is mock_connection
+            assert conn.read_only is True
+
+    def test_init_spanner_client_credentials_file_with_project_id(self) -> None:
+        """Test init_spanner_client forwards project alongside credentials_file."""
+        from graphistry.plugins.spanner import init_spanner_client
+        from graphistry.plugins_types.spanner_types import SpannerConfig
+
+        with _patch_spanner_connect() as mock_connect:
+            mock_connection = Mock()
+            mock_connect.return_value = mock_connection
+
+            cfg = SpannerConfig(
+                project_id="override-project",
+                instance_id="my-instance",
+                database_id="my-database",
+                credentials_file="/tmp/fake-creds.json",
+            )
+            conn = init_spanner_client(cfg)
+
+            mock_connect.assert_called_once_with(
+                "my-instance",
+                "my-database",
+                project="override-project",
+                credentials="/tmp/fake-creds.json",
+            )
+            assert conn is mock_connection
+            assert conn.read_only is True
+
+    def test_init_spanner_client_credentials_file_without_project_id(self) -> None:
+        """Test init_spanner_client passes project=None when only credentials_file is given."""
+        from graphistry.plugins.spanner import init_spanner_client
+        from graphistry.plugins_types.spanner_types import SpannerConfig
+
+        with _patch_spanner_connect() as mock_connect:
+            mock_connection = Mock()
+            mock_connect.return_value = mock_connection
+
+            cfg = SpannerConfig(
+                instance_id="my-instance",
+                database_id="my-database",
+                credentials_file="/tmp/fake-creds.json",
+            )
+            conn = init_spanner_client(cfg)
+
+            mock_connect.assert_called_once_with(
+                "my-instance",
+                "my-database",
+                project=None,
+                credentials="/tmp/fake-creds.json",
+            )
+            assert conn is mock_connection
+            assert conn.read_only is True
+
+
+class _StubConnectionModule(types.ModuleType):
+    connect: Mock
+
+    def __init__(self, mock_connect: Mock) -> None:
+        super().__init__("google.cloud.spanner_dbapi.connection")
+        self.connect = mock_connect
+
+
+@contextmanager
+def _patch_spanner_connect() -> Iterator[Mock]:
+    """Patch spanner_dbapi.connection.connect with or without google-cloud-spanner installed."""
+    if HAS_GOOGLE_MODULE:
+        with patch("google.cloud.spanner_dbapi.connection.connect") as mock_connect:
+            yield mock_connect
+        return
+
+    mock_connect = Mock()
+    google_mod = sys.modules.get("google") or types.ModuleType("google")
+    cloud_mod = sys.modules.get("google.cloud") or types.ModuleType("google.cloud")
+    dbapi_mod = types.ModuleType("google.cloud.spanner_dbapi")
+    conn_mod = _StubConnectionModule(mock_connect)
+    with patch.dict(
+        sys.modules,
+        {
+            "google": google_mod,
+            "google.cloud": cloud_mod,
+            "google.cloud.spanner_dbapi": dbapi_mod,
+            "google.cloud.spanner_dbapi.connection": conn_mod,
+        },
+    ):
+        yield mock_connect

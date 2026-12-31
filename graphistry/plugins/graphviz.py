@@ -120,6 +120,10 @@ def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
         x, y = float(pos[0]), float(pos[1])
         node_positions.append({key_col: str(node), 'x': x, 'y': y})
 
+    # Drop earlier positions, else the merge suffixes both sets into x_x/x_y and y_x/y_y
+    earlier_positions = [c for c in ('x', 'y') if c != node_col]
+    g_nodes_pdf = g_nodes_pdf.drop(columns=earlier_positions, errors='ignore')
+
     if not node_positions:
         positions_df = pd.DataFrame({
             node_col: pd.Series(dtype=g_nodes_pdf[node_col].dtype),
@@ -135,11 +139,19 @@ def g_with_pgv_layout(g: Plottable, graph: AGraph) -> Plottable:
     unmatched = nodes_df[node_col].isna() & ~nodes_df[key_col].isin(g_nodes_keyed[key_col])
     if unmatched.any():
         fallback = nodes_df.loc[unmatched, key_col]
-        try:
-            fallback = fallback.astype(g_nodes_pdf[node_col].dtype)
-        except (TypeError, ValueError):
+        dtype = g_nodes_pdf[node_col].dtype
+        # category silently turns unseen labels into NaN, and bool treats any
+        # non-empty string (including "False") as True. Keep those edge-only
+        # ids as the strings graphviz returned.
+        if isinstance(dtype, pd.CategoricalDtype) or pd.api.types.is_bool_dtype(dtype):
             nodes_df[node_col] = nodes_df[node_col].astype(object)
-        nodes_df.loc[unmatched, node_col] = fallback
+            nodes_df.loc[unmatched, node_col] = fallback.to_numpy()
+        else:
+            try:
+                fallback = fallback.astype(dtype)
+            except (TypeError, ValueError):
+                nodes_df[node_col] = nodes_df[node_col].astype(object)
+            nodes_df.loc[unmatched, node_col] = fallback
     nodes_df = nodes_df.drop(columns=[key_col])
     other_cols = [c for c in nodes_df.columns if c not in (node_col, 'x', 'y')]
     pos_cols = [c for c in ('x', 'y') if c in nodes_df.columns]
