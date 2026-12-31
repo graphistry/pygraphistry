@@ -449,7 +449,8 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
         if 'polars' in type_module:
             import polars as pl
             if isinstance(df, pl.LazyFrame):
-                return _polars_to_pandas_exact(df.collect())
+                from graphistry.compute.gfql.lazy import _collect_default
+                return _polars_to_pandas_exact(_collect_default(df, "to-pandas"))
             if isinstance(df, pl.DataFrame):
                 return _polars_to_pandas_exact(df)
         raise ValueError(f'Cannot convert type {type(df)} to pandas')

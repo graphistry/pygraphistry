@@ -580,7 +580,7 @@ def collect(
     recorder = _RECORDER.get()
     try:
         if recorder is not None and recorder.owns_context():
-            with recorder.measure("collect", [lf], eng) as entry:
+            with recorder.measure("collect", [lf], eng, site.value) as entry:
                 result = lf.collect(engine=eng) if eng is not None else lf.collect()
                 entry["output_shape"] = result.shape
                 return result
@@ -603,6 +603,17 @@ def collect_active(
     return collect(lf, site=site, engine=engine)
 
 
+def _collect_default(lf: pl.LazyFrame, site: Literal["columns", "to-pandas"]) -> pl.DataFrame:
+    """Trace an existing bare collect without applying GFQL's engine selection policy."""
+    recorder = _RECORDER.get()
+    if recorder is None or recorder.summary is None or not recorder.owns_context():
+        return lf.collect()
+    with recorder.measure("collect", [lf], None, site) as entry:
+        result = lf.collect()
+        entry["output_shape"] = result.shape
+        return result
+
+
 def collect_cpu(
     lf: "pl.LazyFrame",
     *,
@@ -619,7 +630,7 @@ def collect_cpu(
     accepted = _accepted_engine(ExecutionTarget.CPU, eng)
     recorder = _RECORDER.get()
     if recorder is not None and recorder.owns_context():
-        with recorder.measure("collect", [lf], accepted) as entry:
+        with recorder.measure("collect", [lf], accepted, site.value) as entry:
             result = lf.collect(engine=accepted) if accepted is not None else lf.collect()
             entry["output_shape"] = result.shape
             return result
@@ -643,7 +654,7 @@ def collect_all(
     recorder = _RECORDER.get()
     try:
         if recorder is not None and recorder.owns_context():
-            with recorder.measure("collect_all", lfs, eng) as entry:
+            with recorder.measure("collect_all", lfs, eng, site.value) as entry:
                 results = pl.collect_all(lfs, engine=eng) if eng is not None else pl.collect_all(lfs)
                 entry["output_shape"] = [df.shape for df in results]
                 return results

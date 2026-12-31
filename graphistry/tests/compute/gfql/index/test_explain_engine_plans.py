@@ -5,19 +5,21 @@ import importlib.util
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from pathlib import Path
 from typing import List
 
 import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.compute.ast import e_forward, n
+from graphistry.compute.ast import call, e_forward, let, n
 from graphistry.compute.gfql import lazy
 from graphistry.compute.gfql.lazy._plan_trace import (
     _extract_lazyframe_plan,
     _polars_plan_trace,
     _engine_name,
     _RECORDER,
+    _scan_info,
 )
 
 
@@ -38,6 +40,7 @@ def test_default_gfql_explain_unchanged_pandas() -> None:
     g = graphistry.edges(edges_pd, "s", "d").nodes(nodes_pd, "id")
     report = g.gfql_explain([n({"type": "a"}), e_forward(), n()], engine="pandas")
     assert report["error"] is None
+    assert "lazy_summary" not in report
     assert "engine_plans" not in report
     assert "total_ms" not in report
     assert "collect_ms" not in report
@@ -54,6 +57,7 @@ def test_default_gfql_explain_unchanged_polars() -> None:
 
     report = g.gfql_explain([n({"type": "a"}), e_forward(), n()], engine="polars")
     assert report["error"] is None
+    assert "lazy_summary" not in report
     assert "engine_plans" not in report
     assert "total_ms" not in report
     assert "collect_ms" not in report
@@ -119,6 +123,8 @@ def test_polars_eager_captures_collect_and_collect_all() -> None:
         include_engine_plans=True,
     )
     assert report_agg["error"] is None
+    assert not report_agg["lazy_summary"]["nodes_lazy"]
+    assert not report_agg["lazy_summary"]["edges_lazy"]
     agg_plans = report_agg["engine_plans"]
     assert any(e["op"] == "collect" for e in agg_plans)
     for entry in agg_plans:
@@ -135,14 +141,117 @@ def test_polars_eager_captures_collect_and_collect_all() -> None:
     )
     assert report_2hop["error"] is None
     hop_plans = report_2hop["engine_plans"]
+    assert report_2hop["lazy_summary"]["collect_count"] == len(hop_plans)
+    assert report_2hop["lazy_summary"]["engines"] == list(dict.fromkeys(e["engine"] for e in hop_plans))
     collect_all_entries = [e for e in hop_plans if e["op"] == "collect_all"]
     assert len(collect_all_entries) >= 1
     for entry in collect_all_entries:
+        assert entry["scans"] == []
         assert entry["elapsed_ms"] >= 0.0
         assert isinstance(entry["plan"], str) and len(entry["plan"]) > 0
         assert isinstance(entry["output_shape"], list)
         assert all(isinstance(s, tuple) and len(s) == 2 for s in entry["output_shape"])
     assert report_2hop["total_ms"] >= report_2hop["collect_ms"] >= 0.0
+
+
+def test_parquet_pushdown_and_unused_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pl = pytest.importorskip("polars")
+    monkeypatch.setattr(lazy, "_cpu_streaming_override", True)
+    path = tmp_path / "edges.parquet"
+    pl.DataFrame({"s": [1, 2, 3], "d": [2, 3, 1], "cost": [1, 2, 3], "unused": [0, 0, 1]}).write_parquet(path)
+    edges = pl.scan_parquet(path).filter(pl.col("cost") > 1).select("s", "d")
+    g = graphistry.edges(edges, "s", "d").nodes(pl.DataFrame({"id": [1, 2, 3]}), "id")
+
+    report = g.gfql_explain([n(), e_forward(), n()], engine="polars", include_engine_plans=True)
+    assert report["error"] is None
+    summary = report["lazy_summary"]
+    assert summary["edges_lazy"] and not summary["nodes_lazy"]
+    assert summary["engines"] == ["streaming"]
+    assert summary["collect_count"] == len(report["engine_plans"]) == 1
+    entry = report["engine_plans"][0]
+    assert entry["site"] == "chain"
+    assert entry["output_shape"] == (2, 2)
+    assert entry["scans"] == [{
+        "source": "parquet", "projected_columns": 3, "total_columns": 4, "has_selection": True,
+    }]
+
+    # The node-only query must not touch the edge file, even with tracing enabled.
+    path.unlink()
+    nodes = g.gfql_explain([n()], engine="polars", include_engine_plans=True)
+    assert nodes["error"] is None
+    assert nodes["lazy_summary"]["edges_lazy"]
+    assert nodes["lazy_summary"]["collect_count"] == 0
+    assert nodes["engine_plans"] == []
+
+
+def test_scan_annotations_stay_with_their_scan() -> None:
+    plan = """FILTER col("x") > 0
+FROM
+  Parquet SCAN [one.parquet]
+  PROJECT */3 COLUMNS
+---
+  Csv SCAN [two.csv]
+  PROJECT 1/2 COLUMNS
+  SELECTION: col("x") > 0
+---
+  Parquet SCAN [three.parquet]
+  UNKNOWN
+  SELECTION: col("y") > 0"""
+    assert _scan_info(plan) == [
+        {"source": "parquet", "projected_columns": 3, "total_columns": 3, "has_selection": False},
+        {"source": "csv", "projected_columns": 1, "total_columns": 2, "has_selection": True},
+        {"source": "parquet", "projected_columns": None, "total_columns": None, "has_selection": False},
+    ]
+
+
+def test_off_engine_call_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.gfql.call import executor
+
+    pl = pytest.importorskip("polars")
+    # Each report needs the switch even when the process already warned about it.
+    monkeypatch.setattr(executor, "_OFFENGINE_BRIDGE_WARNED", {"prune_self_edges"})
+    monkeypatch.setattr(lazy, "_call_mode_override", "auto")
+    edges, nodes = _sample_frames()
+    g = graphistry.edges(pl.from_pandas(edges), "s", "d").nodes(pl.from_pandas(nodes).lazy(), "id")
+    query = [call("prune_self_edges")]
+    report = g.gfql_explain(query, engine="polars", include_engine_plans=True)
+    assert report["error"] is None
+    summary = report["lazy_summary"]
+    assert summary["nodes_lazy"] and not summary["edges_lazy"]
+    assert summary["off_engine_calls"] == [{
+        "function": "prune_self_edges", "engine": "pandas", "after_collects": 1,
+    }]
+
+    monkeypatch.setattr(lazy, "_call_mode_override", "strict")
+    rejected = g.gfql_explain(query, engine="polars", include_engine_plans=True)
+    assert rejected["error"] is not None
+    assert rejected["lazy_summary"]["off_engine_calls"] == []
+
+
+@pytest.mark.parametrize("with_nodes", [True, False])
+def test_lazy_let_call_traces_pandas_conversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_nodes: bool,
+) -> None:
+    from graphistry.compute.gfql.call import executor
+
+    pl = pytest.importorskip("polars")
+    monkeypatch.setattr(executor, "_OFFENGINE_BRIDGE_WARNED", {"prune_self_edges"})
+    monkeypatch.setattr(lazy, "_call_mode_override", "auto")
+    path = tmp_path / "edges.parquet"
+    pl.DataFrame({"s": [1, 2, 3], "d": [2, 3, 3], "w": [3, 4, 5]}).write_parquet(path)
+    g = graphistry.edges(pl.scan_parquet(path), "s", "d")
+    if with_nodes:
+        g = g.nodes(pl.DataFrame({"id": [1, 2, 3]}), "id")
+
+    query = let({"a": call("prune_self_edges")})
+    report = g.gfql_explain(query, engine="polars", include_engine_plans=True)
+    assert report["error"] is None
+    plans = report["engine_plans"]
+    assert [p["site"] for p in plans] == (["to-pandas"] if with_nodes else ["columns", "to-pandas"])
+    assert [p["output_shape"] for p in plans] == ([(3, 3)] if with_nodes else [(3, 2), (3, 3)])
+    assert report["lazy_summary"]["engines"] == ["auto"]
+    assert all(p["scans"][0]["source"] == "parquet" for p in plans)
+    assert report["lazy_summary"]["off_engine_calls"][0]["after_collects"] == len(plans)
 
 
 def test_recorder_reset_on_query_exception() -> None:
@@ -287,6 +396,7 @@ def test_pandas_engine_include_engine_plans_clean() -> None:
     )
     assert report["error"] is None
     assert report["engine"] == "pandas"
+    assert "lazy_summary" not in report
     assert report["engine_plans"] == []
     assert report["total_ms"] >= 0.0
     assert report["collect_ms"] == 0.0
