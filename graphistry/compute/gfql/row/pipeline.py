@@ -2647,13 +2647,15 @@ class RowPipelineMixin:
                     return False, None
                 if length is not None and (not isinstance(length, int) or isinstance(length, bool)):
                     return False, None
-                if start < 0 or (length is not None and length < 0):
+                if start < 0 or start > 2147483647 or (
+                    length is not None and (length < 0 or length > 2147483647)
+                ):
                     raise GFQLTypeError(
                         ErrorCode.E203,
-                        "Cypher substring() start and length must be non-negative",
+                        "Cypher substring() start and length must be non-negative and no greater than 2147483647",
                         field="expression",
                         value="substring",
-                        suggestion="Use a start and length of zero or more.",
+                        suggestion="Use a start and length in the inclusive range 0 through 2147483647.",
                     )
                 stop = None if length is None else start + length
                 if hasattr(inner, "str") and hasattr(inner.str, "slice"):
