@@ -3811,7 +3811,7 @@ def _binding_rows_polars_outcome(
                         trail_cols_in=trail_cols_pl,
                         ident_col=_ident_col,
                     )
-                    trail_cols_pl = trail_cols_pl + _fp_trail_cols
+                    trail_cols_pl.extend(_fp_trail_cols)
                 elif sem.is_undirected:
                     # One row per orientation (a self-loop just one); a relationship binds once per
                     # path, so a same-edge backtrack dies while a PARALLEL-edge return trip is legal.
