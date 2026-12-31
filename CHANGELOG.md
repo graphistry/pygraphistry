@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Cypher relationship type alternatives in `WHERE`** (#3179): `WHERE type(r) IN ['R', 'S']`, `WHERE type(r) = 'R' OR type(r) = 'S'`, `WHERE r:R OR r:S`, `WHERE r.type = 'R' OR r.type = 'S'`, and single `r.type = 'R'`/`type(r) = 'R'` conjuncts beside other filters now fold onto fixed-length relationship patterns on pandas and Polars (eager and lazy). For text `type` columns, this removes the two-alias `RETURN` `GFQLValidationError` and single-return `type(r)` errors (`GFQLCallExecutionError` on pandas / `NotImplementedError` on Polars), while preserving rows for `r.type = ... OR ...` and `r:R OR r:S` that already worked on text tables. On `label__*` flag tables without a `type` column, those folded forms now match the flag union (consistent with `WHERE r.type = 'R'` and `WHERE r.type IN [...]`), while `RETURN r.type` remains null and `r.type IS NULL`/`<>` semantics are unchanged. String `is_in` filters on numeric `type` columns now raise `GFQLSchemaError` (E302) consistently across pandas and Polars instead of raw Polars `InvalidOperationError`. Pattern-typed and variable-length relationships keep their prior behavior after the Blocker-1 fix, and `r.type IN [...]` beside a second type condition continues working.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance

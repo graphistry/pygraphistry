@@ -1062,6 +1062,21 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                 )
                 exprs.append(expr)
                 continue
+            if (
+                isinstance(resolved_val, IsIn)
+                and _dtype_numeric(resolved_dtype)
+                and resolved_val.options
+                and all(isinstance(opt, str) for opt in resolved_val.options)
+            ):
+                from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+                raise GFQLSchemaError(
+                    ErrorCode.E302,
+                    f'Type mismatch: column "{resolved_col}" is numeric but filter value is string',
+                    field=col,
+                    value=f"{resolved_val.__class__.__name__}(...)",
+                    column_type=str(resolved_dtype),
+                    suggestion=f'Use numeric values like {col}=123',
+                )
             expr = predicate_to_expr(resolved_col, resolved_val, _dtype_of(resolved_col))
             if expr is None:
                 # decline (NIE): no native lowering for this predicate; no pandas bridge.

@@ -8,11 +8,13 @@ holding null keep their three-valued evaluation; OR, NOT and nested lists stay i
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Sequence, Tuple, Union
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
-from graphistry.compute.gfql.expr_parser import BinaryOp, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr
+from graphistry.compute.gfql.expr_parser import (
+    BinaryOp, ExprNode, FunctionCall, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr, SubscriptExpr,
+    iter_expr_children)
 from graphistry.compute.predicates.is_in import is_in
 
 if TYPE_CHECKING:
@@ -21,12 +23,64 @@ if TYPE_CHECKING:
 Scalar = Union[str, int, float]
 
 
+def _relationship_type_test(node: ExprNode) -> Optional[Tuple[str, List[str]]]:
+    """``type(r)`` / ``r.type`` ``=``/``IN`` text literals, or an OR of them over one ``r``; else None."""
+    if not isinstance(node, BinaryOp):
+        return None
+    if node.op == "or":
+        left, right = _relationship_type_test(node.left), _relationship_type_test(node.right)
+        if left is None or right is None or left[0] != right[0]:
+            return None
+        return left[0], left[1] + [value for value in right[1] if value not in left[1]]
+    if node.op not in {"=", "in"}:
+        return None
+    subject = node.left
+    if isinstance(subject, FunctionCall) and subject.name == "type" and len(subject.args) == 1:
+        subject = subject.args[0]
+    elif isinstance(subject, PropertyAccessExpr) and subject.property == "type":
+        subject = subject.value
+    else:
+        return None
+    if not isinstance(subject, Identifier):
+        return None
+    if node.op == "=":
+        items: List[ExprNode] = [node.right]
+    elif isinstance(node.right, ListLiteral):
+        items = list(node.right.items)
+    else:
+        return None
+    values = [item.value for item in items if isinstance(item, ExprLiteral) and isinstance(item.value, str)]
+    if not values or len(values) != len(items):
+        return None
+    return subject.name, values
+
+
+def _foldable_edge(target: Optional[ASTObject]) -> bool:
+    """A fixed-length relationship with no type filter yet: two filters on one key cannot be merged for flags."""
+    return (isinstance(target, ASTEdge) and "type" not in (target.edge_match or {})
+            and target.min_hops is None and target.max_hops is None and not target.to_fixed_point)
+
+
+def _tests_type(node: ExprNode, alias: str) -> bool:
+    """``type(alias)``, ``alias.type``, ``alias[...]`` or ``properties(alias)`` anywhere in a parsed expression."""
+    if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier) and node.value.name == alias:
+        return True
+    if isinstance(node, FunctionCall) and node.name.lower() in {"type", "properties"} and any(
+        isinstance(arg, Identifier) and arg.name == alias for arg in node.args
+    ):
+        return True
+    if isinstance(node, PropertyAccessExpr) and node.property == "type" and isinstance(node.value, Identifier) and node.value.name == alias:
+        return True
+    return any(_tests_type(child, alias) for child in iter_expr_children(node))
+
+
 def _literal_membership_seed(
     text: str,
     *,
     span: "SourceSpan",
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- Cypher params are heterogeneous JSON scalars
+    other_conjuncts: Sequence[str] = (),
 ) -> Optional[Tuple["PropertyRef", List[Scalar]]]:
     """``alias.prop IN [scalar literals]`` as (property, values), else None."""
     from graphistry.compute.gfql.cypher.ast import PropertyRef
@@ -38,6 +92,22 @@ def _literal_membership_seed(
         )
     except GFQLValidationError:
         return None  # the row evaluator reports it, with its own wording
+    types = _relationship_type_test(node)
+    # a WHERE that is exactly one `type(r) = 'x'` is folded later, as a scalar
+    folds_later = (
+        isinstance(node, BinaryOp) and node.op == "=" and not other_conjuncts and isinstance(node.left, FunctionCall)
+    )
+    if types is not None and not folds_later and _foldable_edge(alias_targets.get(types[0])):
+        try:
+            others = [
+                _parse_row_expr(other, params=params, alias_targets=alias_targets, field="where", line=span.line, column=span.column)
+                for other in other_conjuncts
+            ]
+        except GFQLValidationError:
+            others = None
+        # a second type condition on the same relationship skips this fold, not the property path below
+        if others is not None and not any(_tests_type(other, types[0]) for other in others):
+            return PropertyRef(alias=types[0], property="type", span=span), list(types[1])
     if not isinstance(node, BinaryOp) or node.op != "in":
         return None
     if not (isinstance(node.left, PropertyAccessExpr) and isinstance(node.left.value, Identifier)):
@@ -115,8 +185,10 @@ def peel_literal_membership_where(
 
     conjuncts = _flatten_and_conjuncts(expr.text)
     kept: List[str] = []
-    for text in conjuncts:
-        seed = _literal_membership_seed(text, span=expr.span, alias_targets=alias_targets, params=params)
+    for position, text in enumerate(conjuncts):
+        seed = _literal_membership_seed(
+            text, span=expr.span, alias_targets=alias_targets, params=params,
+            other_conjuncts=conjuncts[:position] + conjuncts[position + 1:])
         if seed is None:
             kept.append(text)
             continue

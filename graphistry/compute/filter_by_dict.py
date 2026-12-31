@@ -441,6 +441,21 @@ def _prepare_filter_dict(
                     suggestion='Use string predicates like contains() or startswith() for string columns'
                 )
 
+            if (
+                isinstance(resolved_val, IsIn)
+                and _is_numeric_dtype_safe(col_dtype)
+                and resolved_val.options
+                and all(isinstance(opt, str) for opt in resolved_val.options)
+            ):
+                raise GFQLSchemaError(
+                    ErrorCode.E302,
+                    f'Type mismatch: column "{resolved_col}" is numeric but filter value is string',
+                    field=col,
+                    value=f"{resolved_val.__class__.__name__}(...)",
+                    column_type=str(col_dtype),
+                    suggestion=f'Use numeric values like {col}=123',
+                )
+
             # A native string predicate on a non-string column is a typed error; Cypher-lowered ones are null (nonstring='null').
             if string_predicate_raises_on_nonstring(resolved_val) and not _is_string_dtype_safe(col_dtype):
                 raise GFQLSchemaError(
