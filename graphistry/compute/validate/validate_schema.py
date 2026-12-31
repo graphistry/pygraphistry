@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
 from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError, GFQLValidationError
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
+from graphistry.compute.predicates.is_in import IsIn
 from graphistry.compute.predicates.numeric import NumericASTPredicate, Between
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Startswith, Endswith, Match, Fullmatch, string_predicate_raises_on_nonstring
 
@@ -328,6 +329,25 @@ def _validate_filter_dict(
                         raise error
 
                 if isinstance(resolved_val, AlwaysNull):
+                    continue
+                if (
+                    isinstance(resolved_val, IsIn)
+                    and _is_numeric_dtype_safe(col_dtype)
+                    and resolved_val.options
+                    and all(isinstance(opt, str) for opt in resolved_val.options)
+                ):
+                    error = GFQLSchemaError(
+                        ErrorCode.E302,
+                        f'Type mismatch: {context} column "{resolved_col}" is numeric but filter value is string',
+                        field=col,
+                        value=f"{resolved_val.__class__.__name__}(...)",
+                        column_type=str(col_dtype),
+                        suggestion=f'Use numeric values like {col}=123',
+                    )
+                    if collect_all:
+                        errors.append(error)
+                    else:
+                        raise error
                     continue
                 if string_predicate_raises_on_nonstring(resolved_val) and not _is_string_dtype_safe(col_dtype):
                     error = GFQLSchemaError(

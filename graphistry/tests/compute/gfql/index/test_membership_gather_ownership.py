@@ -7,6 +7,7 @@ import pytest
 import graphistry
 from graphistry import e_forward, e_reverse, is_in, n
 from graphistry.Engine import Engine
+from graphistry.compute.exceptions import GFQLSchemaError
 from graphistry.compute.gfql.index.api import get_registry, with_index_policy
 from graphistry.compute.gfql.index.engine_arrays import _take_index_rows, take_rows
 from graphistry.compute.gfql.index.registry import NODE_ID
@@ -44,7 +45,7 @@ def test_public_membership_keeps_scan_behavior_and_source(engine, direction, pol
     original_nodes, original_edges = bare._nodes.copy(deep=True), bare._edges.copy(deep=True)
     try:
         expected = bare.gfql(query, engine=engine, index_policy="off")
-    except (OverflowError, TypeError, ValueError) as error:
+    except (GFQLSchemaError, OverflowError, TypeError, ValueError) as error:
         with pytest.raises(type(error)) as actual:
             indexed.gfql(query, engine=engine, index_policy=policy)
         assert getattr(actual.value, "code", None) == getattr(error, "code", None)
@@ -102,7 +103,7 @@ def test_unsigned_membership_preserves_large_exact_keys(engine, policy, members)
     query = [n({"v": is_in(members)}), e_forward(), n()]
     try:
         expected = bare.gfql(query, engine=engine, index_policy="off")
-    except (OverflowError, TypeError, ValueError) as error:
+    except (GFQLSchemaError, OverflowError, TypeError, ValueError) as error:
         with pytest.raises(type(error)):
             indexed.gfql(query, engine=engine, index_policy=policy)
     else:
