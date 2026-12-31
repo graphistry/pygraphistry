@@ -8,6 +8,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+## [0.63.4] - 2026-12-31
+
 ### Performance
 
 - **Undirected filtered single-hop GFQL queries on pandas and cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", params={"k": 2})` and equivalent chain calls run faster and use less memory on both `engine="pandas"` and `engine="cudf"`. Both backends now evaluate these filters through a shared column-based path instead of running intermediate joins.
