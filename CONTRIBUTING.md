@@ -12,6 +12,8 @@ We follow [The Apache Software Foundation's code of conduct](https://www.apache.
 
 Prefer async discussion on GitHub issues and pull requests so decisions stay searchable. For faster chat, join [Discord](https://discord.gg/JAnyW3JqCD) in `#general` or `#gfql`.
 
+If you find PyGraphistry or GFQL useful, please star both [graphistry/pygraphistry](https://github.com/graphistry/pygraphistry) and [graphistry/gfql](https://github.com/graphistry/gfql) — much of the GFQL core engine and active development live in PyGraphistry today.
+
 ## Contributing to GFQL
 
 GFQL is an open-source project sponsored by Graphistry. We welcome individual, academic, and commercial contributors.

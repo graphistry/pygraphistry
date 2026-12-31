@@ -274,6 +274,18 @@ git show origin/<base>:<file>
     - *Tier 4 — process-global memos (`cache_registry.py`):* allowed for pure AST/query caches, content-hashed indexes (`datetime_search_index`), and schema/immutable-only memos (must pass `test_clear_caches_covers_every_cache.py`). **Flag as `[BLOCKER]`** any cross-query process-global memo caching data-value predicates/stats on mutable frames (pandas/cuDF) keyed only by `id(df)` + `(height, dtype)`, because same-shape in-place edits silently break the pinned recoveries in `test_index.py::test_documented_recovery_from_in_place_mutation` (`g.drop_index()` and `graphistry.nodes(mutated_df)`).
     - *Required stateful pos/neg + reset tests* for any caching/memo/index-fact PR: (a) positive hit assertions (spy-verified 0 rescan on indexed graphs; single-scan + exception-safe reset if per-query), (b) negative same-shape in-place value edits (`df.loc[...] = ...` on pandas, `replace_column(...)` on Polars) verifying all three documented recoveries (`g.nodes(fresh_copy)`, `g.drop_index()`, `graphistry.nodes(mutated_df)`) without calling `gfql_clear_caches()`, (c) explicit `gfql_clear_caches()` coverage leaving graph-keyed index state untouched, and (d) shape/dtype/rebind misses.
   - **Cross-version Polars & Python compatibility:** keep Polars code working across `1.21+` / `1.29+` / `2.x` (no unconditional `engine='streaming'` or Polars-2-only kwargs; respect `CpuCollectSite` policy) and test `routes_off` parity so fast paths cannot silently diverge from the general pipeline.
+
+### GFQL vs PyGraphistry repository boundary
+
+Audit PRs touching `graphistry/gfql` or cross-repo GFQL packaging/docs for placement before approving:
+
+| Repo | Owns | Rule |
+| --- | --- | --- |
+| `graphistry/gfql` | Thin `Graph` wrapper & `py.typed` API, `graphistry==V` / forwarded extras packaging, installed/plugin/GPU smoke tests, lean front-door docs (`README.md`, `docs/quickstart.rst`, `DEVELOP.md`, `MAINTAINERS.md`, `CHANGELOG.md`) | Delegate without leaking server/viz APIs; pass `bin/check_paired_distributions.py`; link `docs.gfql.org` instead of duplicating guides. |
+| `graphistry/pygraphistry` | Query semantics, Cypher/chain/hop engines (`pandas`, `Polars`, `cuDF`, `polars-gpu`), indexes, algorithm plugins, `Plottable`/viz/server APIs, shared GFQL guides/notebooks (`docs/source/gfql/**`) | **`[BLOCKER]`** if implemented, worked around, or forked in `gfql`; land upstream in `pygraphistry`, then bump pin/rev or add a thin test in `gfql`. |
+
+Cross-repo changes require a linked `pygraphistry` PR/commit and paired-distribution evidence.
+
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.
