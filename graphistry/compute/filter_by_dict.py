@@ -1,17 +1,17 @@
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type, Union, cast
+from typing import Any, Container, Dict, Iterable, List, Mapping, Optional, Tuple, Type, Union, cast
 from importlib import import_module
 from functools import lru_cache
 
 import numpy as np
 import pandas as pd
 
-from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_cons, df_to_engine, resolve_engine, s_cons
+from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_cons, df_to_engine, is_cudf_series, resolve_engine, s_cons
 from graphistry.util import setup_logger
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.node_dtypes_memo import memo_get, memo_put
 from .predicates.ASTPredicate import ASTPredicate
-from .predicates.is_in import integer_column_isin_options
+from .predicates.is_in import IsIn, integer_column_isin_options
 from .typing import DataFrameT, DType, FilterDict, FilterValue, NodeDtypes, SeriesT
 
 
@@ -276,6 +276,67 @@ def resolve_filter_column_or_absent(
         raise
 
 
+def type_flag_columns(
+    columns: Container[str],
+    value: Optional[FilterValue],
+    *,
+    context: Optional[str] = None,
+) -> List[str]:
+    """Resolve string membership through the same label flags as scalar type equality."""
+    if not isinstance(value, IsIn) or "type" in columns:
+        return []
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+    from graphistry.compute.gfql.strictness import absent_filter_key_is_lenient, name_is_schema_typo
+
+    options: List[str] = []
+    names: List[str] = []
+    for option in value.options:
+        if not isinstance(option, str):
+            return []
+        options.append(option)
+        names.append(f"label__{option}")
+    flags = [name for name in names if name in columns]
+    if not flags:
+        for option, name in zip(options, names):
+            if name_is_schema_typo(option):
+                where = f" in {context}" if context else ""
+                raise GFQLSchemaError(
+                    ErrorCode.E301,
+                    f'Label "{option}" (column "{name}") does not exist{where}',
+                    field=name,
+                    value=True,
+                    suggestion=f'Check that label "{option}" is declared in the graph schema',
+                )
+        return []  # no flag column at all: the ordinary absent-column path reports it once
+    for option, name in zip(options, names):
+        if name not in columns and not absent_filter_key_is_lenient(name, True, context=context):
+            where = f" in {context}" if context else ""
+            raise GFQLSchemaError(
+                ErrorCode.E301,
+                f'Label "{option}" (column "{name}") does not exist{where}',
+                field=name,
+                value=True,
+                suggestion=f'Check that label "{option}" is present in this graph',
+            )
+    return flags
+
+
+def _flag_series_is_true(series: SeriesT, *, engine: Optional[Engine] = None) -> SeriesT:
+    """Boolean truth mask for a label flag column across pandas and cuDF (bool and 0/1 numeric)."""
+    dtype = series.dtype
+    if dtype == np.bool_:
+        if engine == Engine.PANDAS or isinstance(series, pd.Series):
+            return series
+        if (engine == Engine.CUDF or is_cudf_series(series)) and series.null_count == 0:
+            return series
+        return series.fillna(False)
+    if pd.api.types.is_bool_dtype(dtype):
+        return series.fillna(False).astype(bool)
+    if pd.api.types.is_numeric_dtype(dtype):
+        return series.eq(1).fillna(False).astype(bool)
+    return series.eq(True).fillna(False).astype(bool)
+
+
 def filter_by_dict(df: DataFrameT, filter_dict: Optional[dict] = None, engine: Union[EngineAbstract, str] = EngineAbstract.AUTO) -> DataFrameT:
     """
     return df where rows match all values in filter_dict
@@ -311,6 +372,8 @@ def _prepare_filter_dict(
     concrete_filters: Dict[str, Tuple[str, Any]] = {}
     absent_never_matches = False
     for col, val in filter_dict.items():
+        if col == "type" and type_flag_columns(df.columns, val):
+            continue
         resolved = resolve_filter_column_or_absent(df, col, val)
         if resolved is None:
             absent_never_matches = absent_never_matches or not absent_column_matches(val)
@@ -401,10 +464,24 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
     gather it directly (``df.loc[mask, cols]``) without materializing the
     full-width filtered frame.
     """
-    predicates, concrete_filters, absent_never_matches = _prepare_filter_dict(df, filter_dict)
-
     engine = resolve_engine(EngineAbstract.AUTO, df) if engine is None else engine
     native_pandas = engine == Engine.PANDAS and type(df) is pd.DataFrame
+    flags = type_flag_columns(df.columns, filter_dict.get("type")) if "type" in filter_dict else []
+    if flags:
+        if native_pandas and all(df[name].dtype == np.bool_ for name in flags):
+            acc = df[flags[0]].to_numpy(dtype=np.bool_, copy=True)
+            for name in flags[1:]:
+                np.logical_or(acc, df[name].to_numpy(dtype=np.bool_, copy=False), out=acc)
+            any_type: SeriesT = pd.Series(acc, index=df.index, dtype=bool)
+        else:
+            any_type = _flag_series_is_true(df[flags[0]], engine=engine)
+            for name in flags[1:]:
+                any_type = any_type | _flag_series_is_true(df[name], engine=engine)
+            if any_type.dtype != np.bool_:
+                any_type = any_type.astype(bool)
+        rest = {k: v for k, v in filter_dict.items() if k != "type"}
+        return any_type & filter_mask_by_dict(df, rest, engine=engine) if rest else any_type
+    predicates, concrete_filters, absent_never_matches = _prepare_filter_dict(df, filter_dict)
     def initial_mask(value: bool) -> SeriesT:
         if native_pandas or engine == Engine.CUDF:
             return s_cons(engine)(value, index=df.index, name="x", dtype="bool")

@@ -26,7 +26,7 @@ from graphistry.compute.predicates.numeric import (
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.predicates.is_in import IsIn
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
-from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
+from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent, type_flag_columns
 from graphistry.compute.gfql.strictness import absent_column_matches
 from .dtypes import is_int as _dtype_integer, is_lazy, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
 from .membership import _integer_bounds, is_in_values
@@ -352,18 +352,16 @@ def _temporal_str_cmp_expr(
     parsed = _parse_temporal_filter_scalar(val, dtype)
     if parsed is None:
         _raise_temporal_str_mismatch(col, dtype, val)
-    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and op is operator.eq:
+    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns":
         import datetime as _dt
 
         if not isinstance(parsed, _dt.datetime):
-            return pl.lit(False)
+            return pl.lit(False) if op is operator.eq else op(col_expr, pl.lit(parsed))
         ticks = _temporal_ns_tick_count(parsed)
         if ticks is None:
-            return pl.lit(False)
-        literal = pl.lit(ticks).cast(pl.Int64).cast(dtype)
-    else:
-        literal = pl.lit(parsed)
-    return op(col_expr, literal)
+            return pl.lit(False) if op is operator.eq else op(col_expr, pl.lit(parsed))
+        return op(col_expr.cast(pl.Int64), pl.lit(ticks, dtype=pl.Int64))
+    return op(col_expr, pl.lit(parsed))
 
 
 def _raise_numeric_temporal_mismatch(
@@ -430,12 +428,15 @@ def _cmp_expr(
             count = _utc_timestamp_count(ts, dtype.time_unit)
             if count is None:
                 return None
-            bound = pl.lit(count).cast(pl.Int64).cast(pl.Datetime(dtype.time_unit))
             if dtype.time_zone is None:
                 col_utc = col_expr.dt.replace_time_zone("UTC")
             else:
                 col_utc = col_expr.dt.convert_time_zone("UTC")
-            return op(col_utc.dt.replace_time_zone(None), bound)
+            col_naive_utc = col_utc.dt.replace_time_zone(None)
+            if dtype.time_unit == "ns":
+                return op(col_naive_utc.cast(pl.Int64), pl.lit(count, dtype=pl.Int64))
+            bound = pl.lit(count).cast(pl.Int64).cast(pl.Datetime(dtype.time_unit))
+            return op(col_naive_utc, bound)
         # Date/Time/Duration columns cannot compare a datetime instant -> decline
         return None
 
@@ -974,13 +975,35 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
     exprs: "List[pl.Expr]" = []
     _schema_memo: "List[pl.Schema]" = []
 
-    def _dtype_of(name: str) -> "Optional[pl.DataType]":
+    def _filter_schema() -> "pl.Schema":
         if not _schema_memo:
             _schema_memo.append(df.collect_schema() if isinstance(df, pl.LazyFrame) else df.schema)
-        return _schema_memo[0].get(name)
+        return _schema_memo[0]
+
+    def _dtype_of(name: str) -> "Optional[pl.DataType]":
+        return _filter_schema().get(name)
 
     for col, val in filter_dict.items():
-        resolved = resolve_filter_column_or_absent(df, col, val)
+        if col == "type" and isinstance(val, IsIn):
+            schema = _filter_schema()
+            if "type" in schema:
+                resolved: Optional[Tuple[str, Any]] = ("type", val)
+            else:
+                flags = type_flag_columns(schema, val)
+                if flags:
+                    flag_exprs = [
+                        (
+                            pl.col(name).fill_null(False)
+                            if schema.get(name) == pl.Boolean
+                            else pl.col(name).eq(True).fill_null(False)
+                        )
+                        for name in flags
+                    ]
+                    exprs.append(pl.any_horizontal(flag_exprs) if len(flag_exprs) > 1 else flag_exprs[0])
+                    continue
+                resolved = resolve_filter_column_or_absent(df, col, val)
+        else:
+            resolved = resolve_filter_column_or_absent(df, col, val)
         if resolved is None:
             if not absent_column_matches(val):
                 return pl.lit(False)  # absent column is all-null; 3VL never matches (#1916)
