@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
+### Tests
+
+- **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance
