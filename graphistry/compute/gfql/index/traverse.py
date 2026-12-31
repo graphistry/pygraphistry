@@ -14,11 +14,11 @@ missing node table.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple, cast
+from typing import Dict, Iterable, List, Optional, Tuple, cast
 
 from typing_extensions import TypeGuard
 
-from graphistry.Engine import Engine, df_cons
+from graphistry.Engine import Engine
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.Plottable import Plottable
 from .engine_arrays import (
@@ -338,23 +338,50 @@ def _node_match_allowed_ids(
 
 
 def _seeds_not_rediscovered(
-    src_vals: ArrayLike, dst_vals: ArrayLike, seed: ArrayLike, engine: Engine, xp: ArrayNamespace,
+    src_vals: ArrayLike, dst_vals: ArrayLike, reached_ids: ArrayLike, seed: ArrayLike,
+    steps: Iterable[ArrayLike], xp: ArrayNamespace,
 ) -> ArrayLike:
-    """Seeds that an undirected wavefront over these edges re-encounters only by reusing an edge."""
-    # Integer codes keep the rule's joins exact for every id dtype and clear of user column names.
-    ids = sorted_unique(xp, xp.concatenate([src_vals, dst_vals, seed]))
-    frame = df_cons(engine)
-    edges = frame({"src": xp.searchsorted(ids, src_vals), "dst": xp.searchsorted(ids, dst_vals)})
-    seeds = frame({"id": xp.searchsorted(ids, seed)})
-    if engine in (Engine.POLARS, Engine.POLARS_GPU):
-        from graphistry.compute.gfql.lazy.engine.polars.seed_rediscovery import (
-            rediscovered_seed_ids as rediscovered_seed_ids_polars,
-        )
-        kept = ids[rediscovered_seed_ids_polars(edges, "src", "dst", seeds, "id").get_column("id").to_numpy()]
-    else:
-        from graphistry.compute.gfql.seed_rediscovery import rediscovered_seed_ids
-        kept = ids[col_to_array(rediscovered_seed_ids(edges, "src", "dst", seeds, "id"), "id", engine)]
-    return set_difference(seed, kept, xp)
+    """Seeds that an undirected wavefront over these edges re-encounters only by reusing an edge.
+
+    ``steps`` are the edges in the order they were walked. Each node takes over, from the node
+    before it, the edge by which the walk first left its seed. An edge whose two ends differ on
+    that closes a way back to both of their seeds, and so does an edge between two seeds.
+    """
+    ids = sorted_unique(xp, xp.concatenate([reached_ids, seed]))
+    starts = xp.searchsorted(ids, seed)
+    is_seed = xp.zeros(ids.shape[0], dtype=bool)
+    is_seed[starts] = True
+    reached = is_seed.copy()
+    first_edge = xp.zeros(ids.shape[0], dtype=starts.dtype)
+    kept = xp.zeros(ids.shape[0], dtype=bool)
+
+    def keep_closed(walked: List[Tuple[ArrayLike, ArrayLike, ArrayLike]]) -> bool:
+        edge, u, v = (xp.concatenate(part) for part in zip(*walked))
+        u_edge, v_edge = (xp.where(is_seed[end], edge, first_edge[end]) for end in (u, v))
+        closes = u_edge != v_edge
+        both_seeds = is_seed[u] & is_seed[v]
+        for found in (u_edge[closes], v_edge[closes], edge[both_seeds]):
+            for vals in (src_vals, dst_vals):
+                kept[xp.searchsorted(ids, vals[found])] = True
+        return bool(kept[starts].all())
+
+    walked: List[Tuple[ArrayLike, ArrayLike, ArrayLike]] = []
+    for count, step in enumerate(steps, 1):
+        u, v = (xp.searchsorted(ids, vals[step]) for vals in (src_vals, dst_vals))
+        for near, far in ((u, v), (v, u)):
+            new = reached[near] & ~reached[far]
+            near, far = near[new], far[new]
+            first_edge[far] = xp.where(is_seed[near], step[new], first_edge[near])
+            reached[far] = True
+        walked.append((step, u, v))
+        # Most walks close every seed early, so look after steps 1, 2, 4, 8, ...
+        if count & (count - 1) == 0:
+            if keep_closed(walked):
+                return seed[:0]
+            walked = []
+    if walked:
+        keep_closed(walked)
+    return seed[~kept[starts]]
 
 
 def index_seeded_hop(
@@ -548,7 +575,7 @@ def index_seeded_hop(
     out_edges = take_rows(edges, all_rows, engine)
 
     needed = visited
-    # Same rule as the scan: keep a seed only on edge-disjoint reach; min_hops=0 keeps every seed.
+    # Keep a seed only on edge-disjoint reach; min_hops=0 keeps every seed.
     if direction == "undirected" and return_as_wave_front and min_hops != 0 and hop_count > 1:
         src_vals = col_to_array(out_edges, src, engine)
         dst_vals = col_to_array(out_edges, dst, engine)
@@ -556,7 +583,8 @@ def index_seeded_hop(
         if aligned is None:
             return None
         needed, src_vals, dst_vals, seed = aligned
-        needed = set_difference(needed, _seeds_not_rediscovered(src_vals, dst_vals, seed, engine, xp), xp)
+        steps = (xp.searchsorted(all_rows, part) for part in edge_rows_parts)
+        needed = set_difference(needed, _seeds_not_rediscovered(src_vals, dst_vals, needed, seed, steps, xp), xp)
     materialize_endpoints = not return_as_wave_front  # nodes is non-None here (guarded above)
     if materialize_endpoints and int(all_rows.shape[0]) > 0:
         src_vals = col_to_array(out_edges, src, engine)

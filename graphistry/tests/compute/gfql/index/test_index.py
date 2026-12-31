@@ -2552,6 +2552,7 @@ _WAVEFRONT_PATH = [(0, 1), (1, 2), (2, 3)]
     pytest.param([(1, 0), (1, 2), (3, 2)], [0], [1, 2, 3], id="path_mixed_arrows"),
     pytest.param(_WAVEFRONT_PATH, [0, 2], [0, 1, 2, 3], id="two_seeds_on_path"),
     pytest.param([(0, 1), (1, 2), (2, 0)], [0], [0, 1, 2], id="cycle"),
+    pytest.param([(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)], [0], [0, 1, 2, 3, 4], id="long_cycle"),
     pytest.param([(0, 0), (0, 1)], [0], [0, 1], id="self_loop"),
     pytest.param([(0, 1), (0, 1), (1, 2)], [0], [0, 1, 2], id="parallel_edges"),
     pytest.param(_WAVEFRONT_PATH, [4], [], id="isolated_seed"),
@@ -2605,6 +2606,58 @@ def test_index_undirected_wavefront_seed_ignores_cycle_closed_by_unmatched_edge(
 
     assert sorted(_nodeset(indexed.hop(**kwargs))["id"]) == [0, 1, 2]
     assert sorted(_nodeset(indexed.hop(edge_match={"kind": "a"}, **kwargs))["id"]) == [1, 2]
+
+
+def _seeds_found_without_reusing_an_edge(pairs, seeds):
+    """Exhaustive search over every walk that uses each edge at most once."""
+    found = set()
+    stack = [(seed, frozenset()) for seed in seeds]
+    done = set(stack)
+    while stack:
+        at, used = stack.pop()
+        for i, (s, d) in enumerate(pairs):
+            if i in used or at not in (s, d):
+                continue
+            state = (d if at == s else s, used | {i})
+            found.update({state[0]} & set(seeds))
+            if state not in done:
+                done.add(state)
+                stack.append(state)
+    return found
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_wavefront_drops_seed_on_bridge_between_cycles(engine):
+    pairs = [(3, 2), (2, 3), (1, 5), (2, 1), (4, 5), (5, 4)]
+    assert _seeds_found_without_reusing_an_edge(pairs, [1]) == set()
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5]})
+    indexed = _force(graphistry.nodes(nodes, "id").edges(pd.DataFrame(pairs, columns=["s", "d"]), "s", "d"), engine)
+    out = indexed.hop(
+        nodes=nodes[:1], to_fixed_point=True, direction="undirected", return_as_wave_front=True, engine=engine)
+    assert sorted(_nodeset(out)["id"]) == [2, 3, 4, 5]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("reach", [dict(hops=2), dict(to_fixed_point=True)], ids=["hops2", "fixed_point"])
+def test_index_undirected_wavefront_seeds_match_exhaustive_search(engine, reach):
+    rng = np.random.default_rng(0)
+    kept = dropped = 0
+    for _ in range(60):
+        size = int(rng.integers(2, 8))
+        nodes = pd.DataFrame({"id": range(size)})
+        edges = pd.DataFrame(rng.integers(0, size, (int(rng.integers(2, 9)), 2)), columns=["src", "dst"])
+        seeds = set(rng.integers(0, size, int(rng.integers(1, 3))).tolist())
+        out = _force(graphistry.nodes(nodes, "id").edges(edges, "src", "dst"), engine).hop(
+            nodes=nodes[nodes["id"].isin(seeds)], direction="undirected",
+            return_as_wave_front=True, engine=engine, **reach)
+        reached, walked = _sig(out)
+        found = _seeds_found_without_reusing_an_edge(walked, seeds)
+        assert reached == sorted({end for pair in walked for end in pair} - (seeds - found)), (walked, seeds)
+        kept += bool(found)
+        dropped += bool(walked) and found != seeds
+    assert kept > 10 and dropped > 10
 
 
 @pytest.mark.route_engaged("index-hop")
