@@ -8,7 +8,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Fixed
+### Changed
 
 - **`ring_continuous_layout` axis rings match node radii** (#2939): with `v_step` or `ring_step` not dividing the value range, with `num_rings` plus a step, or with `normalize_ring_col=False`, ring labels did not correspond to their radii, and `v_step` above the range raised `ZeroDivisionError`. Rings now follow the node formula. The outermost ring can now lie inside `max_r`, or beyond it when `num_rings` asks for more rings than the range holds.
 
