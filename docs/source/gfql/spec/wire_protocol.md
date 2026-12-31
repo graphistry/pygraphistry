@@ -486,6 +486,8 @@ Expected error: parameter validation failure (non-empty keys and valid aggregati
 }
 ```
 
+`IsNotIn`, from `is_not_in()`, has the same fields.
+
 ### String Predicates
 
 **Basic forms** (defaults: `case=true`, `na=null`, `flags=0`):

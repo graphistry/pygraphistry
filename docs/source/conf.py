@@ -106,6 +106,7 @@ nitpick_ignore = [
     ('py:class', "graphistry.compute.predicates.ASTPredicate.ASTPredicate"),
     ('py:class', 'graphistry.compute.predicates.categorical.Duplicated'),
     ('py:class', 'graphistry.compute.predicates.is_in.IsIn'),
+    ('py:class', 'graphistry.compute.predicates.is_in.IsNotIn'),
     ('py:class', 'graphistry.compute.predicates.numeric.Between'),
     ('py:class', 'graphistry.compute.predicates.numeric.EQ'),
     ('py:class', 'graphistry.compute.predicates.numeric.GE'),

@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **GFQL `is_not_in()` predicate** (#966): `g.gfql([n({"type": is_not_in(["bot", "spam"])})])` keeps the nodes whose `type` is not in the list, on pandas, cuDF and Polars. Null values do not match, as with `ne()`, unless the list is empty.
+
 ### Tests
 
 - **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.

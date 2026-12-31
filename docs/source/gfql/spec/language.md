@@ -237,7 +237,7 @@ edge_match_params ::= filter_dict | edge_query_param
 predicate ::= comparison | membership | range | null_check | string_pred | temporal_pred
 
 comparison ::= ("gt" | "lt" | "ge" | "le" | "eq" | "ne") "(" value ")"
-membership ::= "is_in(" "[" value ("," value)* "]" ")"
+membership ::= ("is_in" | "is_not_in") "(" "[" value ("," value)* "]" ")"
 range ::= "between(" value "," value ("," "inclusive=" boolean)? ")"
 null_check ::= "isnull()" | "notnull()" | "isna()" | "notna()"
 string_pred ::= string_match | string_check
@@ -406,6 +406,7 @@ ne(value)    # Not equal
 <!-- doc-test: skip -->
 ```python
 is_in([value1, value2, ...])  # Value in list
+is_not_in([value1, value2, ...])  # Value not in list; null does not match unless the list is empty
 ```
 
 ### Range Predicate

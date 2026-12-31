@@ -1,4 +1,4 @@
-from typing import Any, List, Union
+from typing import Any, Dict, List, Union
 from datetime import date, datetime, time
 import numpy as np
 import pandas as pd
@@ -9,7 +9,7 @@ from graphistry.models.gfql.coercions.temporal import to_native
 from graphistry.models.gfql.types.guards import is_any_temporal, is_basic_scalar
 from graphistry.models.gfql.types.predicates import IsInElementInput
 from graphistry.models.gfql.types.temporal import DateTimeWire, DateWire, TemporalWire, TimeWire
-from graphistry.utils.json import assert_json_serializable
+from graphistry.utils.json import JSONVal, assert_json_serializable
 from .ASTPredicate import ASTPredicate
 from .types import NormalizedIsInElement, NormalizedNumeric, NormalizedScalar
 
@@ -212,3 +212,29 @@ class IsIn(ASTPredicate):
 
 def is_in(options: List[IsInElementInput]) -> IsIn:
     return IsIn(options)
+
+
+class IsNotIn(ASTPredicate):
+    """Value is not in the list. A null cell never matches, as in ``ne()``, unless the list is empty.
+
+    Not a subclass of IsIn: engines take any IsIn as the list of values to keep.
+    """
+
+    def __init__(self, options: List[IsInElementInput]) -> None:
+        self._excluded = IsIn(options)
+        self.options = self._excluded.options
+
+    def __call__(self, s: SeriesT) -> SeriesT:
+        mask = ~self._excluded(s)
+        return mask & s.notna() if self.options else mask
+
+    def _validate_fields(self) -> None:
+        self._excluded._validate_fields()
+
+    def to_json(self, validate: bool = True) -> Dict[str, JSONVal]:
+        return {**self._excluded.to_json(validate), 'type': self.__class__.__name__}
+
+
+def is_not_in(options: List[IsInElementInput]) -> IsNotIn:
+    """Keep values that are not in the list, e.g. ``n({"type": is_not_in(["bot", "spam"])})``."""
+    return IsNotIn(options)

@@ -418,13 +418,13 @@ def _prepare_filter_dict(
         else:
             # Validate predicates for appropriate column types
             from .predicates.numeric import NumericASTPredicate, Between
-            from .predicates.is_in import IsIn
+            from .predicates.is_in import IsIn, IsNotIn
             from .predicates.str import Contains, Startswith, Endswith, Match, string_predicate_raises_on_nonstring
 
             col_dtype = df[resolved_col].dtype
 
-            if isinstance(resolved_val, IsIn) and _is_temporal_dtype(col_dtype):
-                resolved_val = IsIn(
+            if isinstance(resolved_val, (IsIn, IsNotIn)) and _is_temporal_dtype(col_dtype):
+                resolved_val = type(resolved_val)(
                     _coerce_temporal_filter_members(
                         resolved_val.options, col_dtype, field=col
                     )

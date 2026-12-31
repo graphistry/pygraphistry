@@ -263,8 +263,9 @@ def absent_filter_key_is_lenient(
 def absent_column_matches(value: Any) -> bool:  # hygiene-ok: explicit-any -- filter values are heterogeneous by contract
     """3VL verdict for a filter against an all-null (absent) column.
 
-    Every comparison against null is null (no match); only ``IS NULL`` is true.
+    Every comparison against null is null (no match); only ``IS NULL`` and ``NOT IN []`` are true.
     """
     from graphistry.compute.predicates.comparison import IsNA
+    from graphistry.compute.predicates.is_in import IsNotIn
 
-    return isinstance(value, IsNA)
+    return isinstance(value, IsNA) or (isinstance(value, IsNotIn) and not value.options)
