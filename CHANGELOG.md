@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- The GFQL PageRank benchmark now runs both filters and PageRank in one call on CPU and GPU. It reports the total call time instead of separate stage times.
 - **GFQL Cypher graph-local `nodeQuantile(...)` filter**: `GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }` now computes the percentile threshold once from the resolved target graph's node series before the chain runs (pandas and cuDF) and applies it as the standard scalar `>=` node filter. Supported only for a single node alias and the same real integer or standard float node property on pandas and cuDF; extended-precision floats, boolean, object, and other unsupported dtypes or shapes fail closed.
 
 ### Fixed
