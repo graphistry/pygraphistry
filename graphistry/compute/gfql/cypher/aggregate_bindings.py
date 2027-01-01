@@ -12,15 +12,34 @@ force-bindings block still vets each spec before actually engaging.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.compute.gfql.language_defs import GFQL_PERCENTILES
 from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.ast import CypherQuery, ReturnClause, ReturnItem
-    from graphistry.compute.gfql.cypher.lowering import _AggregateSpec
+    from graphistry.compute.gfql.call.support import AggSpec
+
+
+@dataclass(frozen=True)
+class AggregateSpec:
+    source_text: str
+    output_name: str
+    func: str
+    expr_text: Optional[str]
+    distinct: bool
+    span_line: int
+    span_column: int
+    percentile: Optional[float] = None
+
+    def column_spec(self, func: str, column: str) -> "AggSpec":
+        if self.percentile is not None:
+            return self.output_name, func, column, self.percentile
+        return self.output_name, func, column
 
 
 AggregateRuntimeKind = Literal["count", "distinct", "other"]
@@ -36,8 +55,8 @@ def aggregate_runtime_kind(runtime_func: str) -> AggregateRuntimeKind:
     return _AGGREGATE_RUNTIME_KINDS.get(runtime_func, "other")
 
 
-def is_multiplicity_sensitive_aggregate(agg_spec: "_AggregateSpec") -> bool:
-    if agg_spec.func in {"sum", "avg"}:
+def is_multiplicity_sensitive_aggregate(agg_spec: "AggregateSpec") -> bool:
+    if agg_spec.func in ({"sum", "avg"} | GFQL_PERCENTILES):
         return True
     if agg_spec.func == "collect":
         return True
@@ -48,7 +67,7 @@ def is_multiplicity_sensitive_aggregate(agg_spec: "_AggregateSpec") -> bool:
 
 def requires_relationship_multiplicity_bindings(
     *,
-    aggregate_specs: Sequence["_AggregateSpec"],
+    aggregate_specs: Sequence["AggregateSpec"],
     relationship_count: int,
 ) -> bool:
     return relationship_count > 0 and any(
@@ -85,7 +104,7 @@ def _clause_spans_multiple_match_aliases(
 
 def requires_aggregate_bindings(
     *,
-    aggregate_specs: Sequence["_AggregateSpec"],
+    aggregate_specs: Sequence["AggregateSpec"],
     relationship_count: int,
     clause: "ReturnClause",
     alias_targets: Mapping[str, ASTObject],
@@ -109,7 +128,7 @@ def requires_aggregate_bindings(
 def per_path_aggregate_bindings_apply(
     query: "CypherQuery",
     *,
-    aggregate_specs: Sequence["_AggregateSpec"],
+    aggregate_specs: Sequence["AggregateSpec"],
     non_aggregate_items: Sequence["ReturnItem"],
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- untyped Cypher query-params mapping
@@ -155,7 +174,7 @@ def per_path_aggregate_bindings_apply(
     return not _clause_mixes_group_and_aggregate_refs(query, alias_targets=alias_targets, params=params)
 
 
-def is_anonymous_endpoint_count(query: "CypherQuery", specs: Sequence["_AggregateSpec"]) -> bool:
+def is_anonymous_endpoint_count(query: "CypherQuery", specs: Sequence["AggregateSpec"]) -> bool:
     """A required single hop binds one non-null relationship per match, so count(r) equals count(*)."""
     if len(specs) != 1 or len(query.return_.items) != 1 or len(query.matches) != 1 or query.unwinds or query.reentry_matches:
         return False
@@ -227,7 +246,7 @@ def _clause_mixes_group_and_aggregate_refs(
 
 
 def distinct_aggregate_expr_text(
-    agg_spec: "_AggregateSpec",
+    agg_spec: "AggregateSpec",
     *,
     alias_targets: Mapping[str, ASTObject],
     binding_rows: bool = False,
@@ -257,7 +276,7 @@ def distinct_aggregate_expr_text(
 
 
 def aggregate_runtime_spec(
-    agg_spec: "_AggregateSpec",
+    agg_spec: "AggregateSpec",
     *,
     alias_targets: Mapping[str, ASTObject],
     binding_rows: bool = False,

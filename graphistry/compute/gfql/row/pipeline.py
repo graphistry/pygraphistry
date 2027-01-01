@@ -27,6 +27,7 @@ from graphistry.Engine import (
     safe_map_series,
     ShortestPathBackend,
 )
+from graphistry.compute.gfql.language_defs import GFQL_PERCENTILES, valid_percentile
 from graphistry.compute.exceptions import (
     ErrorCode,
     GFQLTypeError,
@@ -630,6 +631,30 @@ def _rows_where(frame: DataFrameT, mask: SeriesT) -> DataFrameT:
     view of ``frame`` may carry a fresh RangeIndex while ``frame`` keeps the labels of an
     earlier filter, so label alignment (``.loc``) is not the contract here."""
     return frame[mask.values]
+
+
+def _percentile(series: pd.Series, func: str, q: float) -> Optional[Union[int, float]]:
+    values = series.dropna().tolist()
+    if not values:
+        return None
+    if any(isinstance(v, (bool, np.bool_)) or not isinstance(v, numbers.Real) for v in values):
+        raise GFQLTypeError(
+            ErrorCode.E302, f"{func} requires numeric values", field="group_by", value=func,
+        )
+    values.sort()
+    if func == "percentiledisc":
+        # Choose the first cumulative fraction >= q, including q=0.
+        rank = max(1, int(q * len(values)))
+        if rank / len(values) < q:
+            rank += 1
+        return values[rank - 1]
+    index = q * (len(values) - 1)
+    lower = int(index)
+    weight = index - lower
+    if weight == 0:
+        return float(values[lower])
+    return float(values[lower]) * (1 - weight) + float(values[lower + 1]) * weight
+
 
 class RowPipelineMixin:
     # Mirrors the GFQL execution-context fields declared on Plottable: this mixin
@@ -7380,14 +7405,24 @@ class RowPipelineMixin:
         out_df = base[key_cols + [group_order_col]].copy()
 
         for agg in aggregations:
-            if not isinstance(agg, (list, tuple)) or len(agg) not in {2, 3}:
+            if not isinstance(agg, (list, tuple)) or len(agg) not in {2, 3, 4}:
                 raise ValueError(
                     "group_by aggregations must be tuples/lists of "
-                    "(alias, func) or (alias, func, expr)"
+                    "(alias, func), (alias, func, expr) or (alias, percentile function, expr, q)"
                 )
             alias = str(agg[0])
             func = str(agg[1]).lower()
-            expr = agg[2] if len(agg) == 3 else None
+            expr = agg[2] if len(agg) >= 3 else None
+            percentile = agg[3] if len(agg) == 4 else None
+            if func in GFQL_PERCENTILES:
+                if not valid_percentile(percentile):
+                    raise ValueError(f"{func} requires a numeric percentile in [0, 1]")
+                if engine != Engine.PANDAS:
+                    raise GFQLUnsupportedError(
+                        ErrorCode.E110, f"{func} requires the pandas engine", field="function", value=func,
+                    )
+            elif len(agg) == 4:
+                raise ValueError(f"{func} does not accept a percentile")
 
             if func == "count" and (expr is None or expr == "*"):
                 grouped = _make_grouped(table_df)
@@ -7420,7 +7455,13 @@ class RowPipelineMixin:
                     # sees the string column cypher says it is.
                     table_df = table_df.assign(**{expr_col: table_df[expr_col].astype("string")})
                 grouped = _make_grouped(table_df, [expr_col])
-                if func in {"collect", "collect_distinct"}:
+                if valid_percentile(percentile):
+                    q = float(percentile)
+                    results = [_percentile(values, func, q) for _, values in grouped[expr_col]]
+                    # Preserve discrete integer results even beside null groups.
+                    result = pd.Series(results, index=grouped.size().index, dtype="object")
+                    agg_df = result.reset_index(name=alias)
+                elif func in {"collect", "collect_distinct"}:
                     # collect() ignores null entries; compute collection on
                     # non-null rows and merge against full key space below.
                     grouped_df = grouped.obj

@@ -2843,6 +2843,17 @@ def group_by_polars(
     whole-entity expansion: every ``<prefix>*`` column of the row table joins the key set (the
     entity's columns are functionally dependent on its identity key, so this only carries them
     through — group sizes are unchanged)."""
+    from graphistry.compute.gfql.language_defs import GFQL_PERCENTILES
+    from graphistry.compute.exceptions import ErrorCode, GFQLUnsupportedError
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    for spec_item in aggregations:
+        if len(spec_item) >= 2 and str(spec_item[1]).lower() in GFQL_PERCENTILES:
+            raise GFQLUnsupportedError(
+                ErrorCode.E110, f"{spec_item[1]} requires the pandas engine",
+                field="function", value=spec_item[1],
+                engine="polars-gpu" if active_target() == ExecutionTarget.GPU else "polars",
+            )
     table = _active_table(g)
     cols = list(table.columns)
     key_cols = [str(k) for k in keys]

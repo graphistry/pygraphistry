@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import operator
-from typing import Any, Callable, Final, Literal, get_args
+from typing import Any, Callable, Final, Literal, Union, get_args
+from typing_extensions import TypeGuard
 
 
 GFQL_COMPARISON_BINARY_OPS: Final[dict[str, Callable[[Any, Any], Any]]] = {
@@ -91,11 +92,18 @@ GFQL_GROUPBY_AGG_METHODS: Final[dict[str, str]] = {
     "mean": "mean",
 }
 
+GFQL_PERCENTILES: Final[frozenset[str]] = frozenset({"percentilecont", "percentiledisc"})
+
+
+def valid_percentile(q: Union[int, float, str, None]) -> TypeGuard[Union[int, float]]:
+    return isinstance(q, (int, float)) and not isinstance(q, bool) and 0 <= q <= 1
+
+
 GFQL_AGGREGATION_FUNCTIONS: Final[frozenset[str]] = frozenset(
-    set(GFQL_GROUPBY_AGG_METHODS) | {"collect", "collect_distinct"}
+    set(GFQL_GROUPBY_AGG_METHODS) | GFQL_PERCENTILES | {"collect", "collect_distinct"}
 )
 GFQL_ORDER_AGG_ALIAS_FUNCTIONS: Final[frozenset[str]] = frozenset(
-    {"count", "sum", "min", "max", "avg", "mean", "collect"}
+    {"count", "sum", "min", "max", "avg", "mean", "collect"} | GFQL_PERCENTILES
 )
 
 GFQL_COMPARISON_GRAMMAR_ALTS: Final[str] = " | ".join(
