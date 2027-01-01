@@ -1,0 +1,1 @@
+- Document independent Lean validation and assumption checks for GFQL proof reviews (#3460).

@@ -24,6 +24,7 @@ side effects and failure handling. Provide a failing example and a successful co
 2. **Branch** from `develop`: `git fetch origin && git switch -c fix/<issue>-<topic> origin/develop` (on a fork, sync the fork first or fetch the main repository). Pull requests target `develop`; GitHub's default base is `master`, so set the base explicitly.
 3. **Small**: keep core code changes focused, usually about 400 changed lines or 10 files at most. Tests, infrastructure, and documentation may be much larger when the work needs it. Some changes should be bigger or split into a stack of pull requests; explain the shape in the proposal.
 4. **Test first**: write the test that fails before your change and passes after it. Include proof of the before-state failure in the pull request and name the test.
+   - For [standalone Lean proofs](https://github.com/graphistry/pygraphistry/issues/3460), personally review and run every proof. Report files, Lean version, commands, results and warnings instead of red-first and runtime evidence below. State assumptions and limits. Optional self-review is welcome. Keep branch, credit and release-note rules.
 5. **Check, cheapest first** (the cost ladder):
    1. while editing: `./bin/pytest.sh <your test file>`
    2. fast loop for GFQL: `./bin/check-gfql.sh --changed` (lint, types, your changed test files on pandas, the Polars lane)

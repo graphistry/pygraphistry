@@ -338,6 +338,8 @@ messages, permissions and review limits.
 
 ## Output Rules (Strict)
 
+For [Lean proofs](../review/SKILL.md#lean-proofs), report independent file coverage, SHA, version, commands, results and axiom findings. Explain the theorem, GFQL correspondence, regression links, open assumptions and potential reuse. For proof-only work, substitute this for red-first evidence and mark runtime checks inapplicable. Preserve normal evidence for mixed changes. Separate blockers from optional improvements.
+
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
   groups, or cross-references. A maintainer must be able to read a single PR's block and
   decide without opening any other file.
