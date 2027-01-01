@@ -142,3 +142,23 @@ def test_min_max_nonnull_numeric_and_float_categorical():
     ]:
         rows = _run(values, "MATCH (a)-[]->(b) RETURN min(b.v) AS lo, max(b.v) AS hi", "pandas")
         assert rows == [{"lo": expected_lo, "hi": expected_hi}]
+
+
+@pytest.mark.parametrize("reject_kwargs", [{"observed"}, {"observed", "dropna"}])
+def test_grouped_min_max_groupby_typeerror_fallback(monkeypatch, reject_kwargs):
+    orig_groupby = pd.DataFrame.groupby
+
+    def _compat_groupby(self, *args, **kwargs):
+        for key in reject_kwargs:
+            if key in kwargs:
+                raise TypeError(f"unexpected keyword argument '{key}'")
+        return orig_groupby(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "groupby", _compat_groupby)
+    pd_rows = _run(
+        _make_values("text_cat_unordered"),
+        "MATCH (a)-[]->(b) RETURN a.id AS k, min(b.v) AS lo, max(b.v) AS hi",
+        "pandas",
+    )
+    pd_rows.sort(key=lambda r: r["k"])
+    assert pd_rows == _EXPECTED_GROUPED_TEXT
