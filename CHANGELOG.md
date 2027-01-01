@@ -8,21 +8,49 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
+
+### Tests
+
+- **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
+
+### Fixed
+
+- GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
+
+## [0.63.4] - 2026-12-31
+
 ### Performance
+
+- **Undirected filtered single-hop GFQL queries on pandas and cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", params={"k": 2})` and equivalent chain calls run faster and use less memory on both `engine="pandas"` and `engine="cudf"`. Both backends now evaluate these filters through a shared column-based path instead of running intermediate joins.
 
 - GraphBLAS `pagerank` no longer copies the adjacency matrix out to NumPy, which lowers its peak memory.
 - **GFQL Cypher `CALL` on Polars**: native-Polars CPU graph backends (`graphblas`, `igraph`, `scipy`, `networkit`, and `compute_pagerank`) preserve Polars frames during node materialization instead of round-tripping through pandas.
 - **CPU graph conversion for GraphBLAS**: `prepare_dense_graph_input` and `to_graphblas` batch Arrow endpoint lookups in a single pass with chunked-Arrow support, avoid redundant `2E` COO concatenation for undirected unweighted and lightest-parallel-edge builds, and keep `DenseGraphInput.pairs` and `node_ids` lazy with zero-copy `uint64` views across pandas and Polars inputs.
+- **GFQL Polars filtered undirected one-hop chains** (#3390): serve alias-collision chains (such as chained stage-3 Cypher filters carrying prior node/edge aliases) on the single-pass Polars responder with shadow-restore parity, guard duplicate/null bound edge IDs via `n_unique`/`null_count`, and fuse crowded undirected endpoint masks into one pass.
 
 ### Added
 
+- **Local Cloud Spanner Emulator Docker harness (`test/db/spanner/`)** (#3383): added a pinned `Dockerfile` (`gcr.io/cloud-spanner-emulator/emulator:1.5.63`) and `README.md` with build/run/teardown steps, sample `FinGraph` seeding, and locally verified `spanner_gql` / `spanner_gql_to_df` examples for e2e testing of `graphistry/plugins/spanner.py`.
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
 ### Docs
 
+- **Local TigerGraph harness (`test/db/tigergraph/`)** (#3379): a Dockerfile pinned to `tigergraph/community:4.3.1` and a README with build, run, seed and teardown commands, and `g.gsql_endpoint(...)` examples with their verified output.
+- **Local Kusto emulator harness (`test/db/kusto/`)** (#3381): a Dockerfile pinned to Microsoft's `kustainer-linux` emulator and a README with build, run and teardown commands, a sample table, and `g.kql(...)` and `g.kusto_graph(...)` examples with their verified output.
+
 - **Local Gremlin Server harness (`test/db/gremlin/`)** (#3380): a Dockerfile pinned to `tinkerpop/gremlin-server:3.8.3` and a README with build, run and teardown commands, a seed graph, and `g.gremlin(...)` examples with their verified output.
 
 ### Fixed
+- **GFQL Polars one-hop queries beside an index that cannot serve them**: with index policy `use`, a one-hop pattern such as `MATCH (a {id: 0})-[e]-(b) RETURN count(DISTINCT b.id)` on a graph holding only a forward adjacency index left the single-pass lane and ran the full chain, 2-4x slower than with no index. The lane now steps aside only when the resident adjacency indexes cover the hop's direction or a property or type-segment index is resident; `auto`, `force` and `off` are unchanged, and results are unchanged (#3224).
+
+- Cypher `MATCH (a)-[:R|S]->(b) RETURN b.id`, node type membership filters (`MATCH (a) WHERE a.type IN ['P', 'Q']`, `n({"type": is_in(['P', 'Q'])})`), and direct helpers (`filter_nodes_by_dict`, `filter_edges_by_dict`, eager `hop(edge_match=...)`) now match label-flag unions on tables with `label__*` columns across pandas, Polars (eager/lazy), and cuDF (boolean and 0/1 integer flags). A row with multiple matching labels matches once, a `type` column still takes precedence, strict mode and bound-schema checks name the missing label, and plain-list `{"type": [...]}` / `{"labels": is_in(...)}` / `RETURN type(r)` behavior is unchanged.
+
+- **Spanner `configure_spanner(project_id=..., instance_id=..., database_id=...)` argument order** (#3408): `init_spanner_client()` now calls `spanner_dbapi.connection.connect(cfg.instance_id, cfg.database_id, project=cfg.project_id)` (and forwards `project=cfg.project_id` when `credentials_file` is also set) instead of passing `(cfg.project_id, cfg.instance_id, cfg.database_id)` positionally, which previously failed with `404 Instance not found`.
+
+- **GFQL `GfqlIndexRegistry.is_empty()` and `without("node_type_segment")`** (#3382): `is_empty()` now accounts for `degrees`, `categories`, `endpoint_rows`, and `temporal_text` sidecars, and `without("node_type_segment")` clears `node_type_segments` instead of acting as a no-op. Also clarified the bound-frame immutability/recovery contract in `nan_clean.py` and `node_dtypes_memo.py` with stateful in-place mutation and recovery tests.
 
 - **Kusto `kql()` unwrapping of dynamic/nested columns**: with pandas 2, `_unwrap_nested()` called `df.fillna(value=None)`, which raises `ValueError`, so `kql(..., unwrap_nested=True)` failed and default `kql()` calls fell back to unflattened columns. Missing values are now normalized with `df.where(pd.notna(df), None)`. With any pandas version, a query that returns no rows now keeps its dynamic columns instead of dropping them.
 

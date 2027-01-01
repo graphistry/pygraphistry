@@ -61,6 +61,12 @@ def _metadata(
             "Provides-Extra: polars",
             'Requires-Dist: polars>=1.29; extra == "polars"',
         ]
+        if requires is not None:
+            lines = [line for line in lines if not line.startswith('Requires-Dist: polars>=1.29; extra == "polars"')]
+            lines.extend(f"Requires-Dist: {req}" for req in requires)
+        if provides is not None:
+            lines = [line for line in lines if not line.startswith("Provides-Extra:")]
+            lines.extend(f"Provides-Extra: {extra}" for extra in provides)
     else:
         lines = [
             "Metadata-Version: 2.4",
@@ -471,6 +477,418 @@ class PairedDistributionValidatorTests(unittest.TestCase):
             "gfql", VERSION, license_entry=f"gfql-{VERSION}/src/gfql/LICENSE"
         )
         self.assertIn("missing_declared_license_file", _codes(self._validate(files)))
+
+    def test_forwarded_plugin_extras_validated_against_graphistry(self) -> None:
+        extras = ("polars", "graphblas", "igraph", "networkx", "networkit")
+        graphistry_requires = (
+            'polars>=1.29; extra == "polars"',
+            'python-graphblas>=2022.12; extra == "graphblas"',
+            'graphblas-algorithms>=2023.10.0,<2024; python_version >= "3.9" and extra == "graphblas"',
+            'igraph; extra == "igraph"',
+            'networkx>=2.5,<4; extra == "networkx"',
+            'networkit>=11.0; extra == "networkit"',
+        )
+        g_meta = _metadata("graphistry", VERSION, requires=graphistry_requires, provides=extras)
+        q_meta = _metadata(
+            "gfql",
+            VERSION,
+            requires=[
+                f"graphistry=={VERSION}",
+                *(f'graphistry[{name}]=={VERSION}; extra == "{name}"' for name in extras),
+            ],
+            provides=(*extras, "test"),
+        )
+        files = {
+            f"graphistry-{VERSION}-py3-none-any.whl": _wheel_bytes("graphistry", VERSION, metadata_text=g_meta),
+            f"graphistry-{VERSION}.tar.gz": _sdist_bytes("graphistry", VERSION, metadata_text=g_meta),
+            f"gfql-{VERSION}-py3-none-any.whl": _wheel_bytes("gfql", VERSION, metadata_text=q_meta),
+            f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=q_meta),
+        }
+        record = self._validate(files)
+        self.assertTrue(record["valid"], record["errors"])
+
+        g_missing = _metadata(
+            "graphistry",
+            VERSION,
+            requires=('polars>=1.29; extra == "polars"', 'igraph; extra == "igraph"'),
+            provides=("polars", "igraph"),
+        )
+        files[f"graphistry-{VERSION}-py3-none-any.whl"] = _wheel_bytes("graphistry", VERSION, metadata_text=g_missing)
+        files[f"graphistry-{VERSION}.tar.gz"] = _sdist_bytes("graphistry", VERSION, metadata_text=g_missing)
+        self.assertEqual(_codes(self._validate(files)), {"missing_graphistry_forwarded_extra"})
+
+        g_empty = _metadata(
+            "graphistry",
+            VERSION,
+            requires=('polars>=1.29; extra == "polars"',),
+            provides=extras,
+        )
+        files[f"graphistry-{VERSION}-py3-none-any.whl"] = _wheel_bytes("graphistry", VERSION, metadata_text=g_empty)
+        files[f"graphistry-{VERSION}.tar.gz"] = _sdist_bytes("graphistry", VERSION, metadata_text=g_empty)
+        self.assertEqual(_codes(self._validate(files)), {"empty_graphistry_forwarded_extra"})
+
+        g_full = _metadata(
+            "graphistry",
+            VERSION,
+            requires=(*graphistry_requires, 'pytest; extra == "dev"'),
+            provides=(*extras, "dev"),
+        )
+        boundary_cases: Tuple[Tuple[str, Sequence[str], Sequence[str], str], ...] = (
+            (
+                "duplicate_forwarded_extra",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[igraph]=={VERSION}; extra == "igraph"',
+                    f'graphistry[igraph]=={VERSION}; extra == "igraph"',
+                ],
+                ("polars", "igraph", "test"),
+                "duplicate_forwarded_extra_pin",
+            ),
+            (
+                "wrong_forwarded_version",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    'graphistry[igraph]==0.63.3; extra == "igraph"',
+                ],
+                ("polars", "igraph", "test"),
+                "wrong_forwarded_extra_pin_version",
+            ),
+            (
+                "relaxed_forwarded_pin",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[igraph]>={VERSION}; extra == "igraph"',
+                ],
+                ("polars", "igraph", "test"),
+                "relaxed_pin",
+            ),
+            (
+                "marker_mismatch_compound",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[igraph]=={VERSION}; extra == "igraph" or extra == "polars"',
+                ],
+                ("polars", "igraph", "test"),
+                "forwarded_extra_marker_mismatch",
+            ),
+            (
+                "marker_missing",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f"graphistry[igraph]=={VERSION}",
+                ],
+                ("polars", "igraph", "test"),
+                "forwarded_extra_marker_mismatch",
+            ),
+            (
+                "marker_noncanonical_case",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "POLARS"',
+                ],
+                ("polars", "test"),
+                "polars_marker_mismatch",
+            ),
+            (
+                "missing_gfql_polars_provides_extra",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                ],
+                ("test",),
+                "missing_polars_provides_extra",
+            ),
+            (
+                "missing_gfql_provides_extra",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[igraph]=={VERSION}; extra == "igraph"',
+                ],
+                ("polars", "test"),
+                "missing_forwarded_provides_extra",
+            ),
+            (
+                "orphan_gfql_provides_extra",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                ],
+                ("polars", "igraph", "test"),
+                "orphan_gfql_provides_extra",
+            ),
+            (
+                "noncanonical_provides_extra",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                ],
+                ("POLARS", "test"),
+                "noncanonical_provides_extra",
+            ),
+            (
+                "disallowed_internal_extra",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[dev]=={VERSION}; extra == "dev"',
+                ],
+                ("polars", "dev", "test"),
+                "disallowed_forwarded_extra",
+            ),
+            (
+                "noncanonical_extra_case",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[GraphBLAS]=={VERSION}; extra == "graphblas"',
+                ],
+                ("polars", "graphblas", "test"),
+                "noncanonical_graphistry_extra",
+            ),
+            (
+                "multi_extra_rejected",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[igraph,networkx]=={VERSION}; extra == "igraph"',
+                ],
+                ("polars", "igraph", "test"),
+                "unexpected_graphistry_extra",
+            ),
+            (
+                "unexpected_unconditional_dep",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    "evil-pkg>=0",
+                ],
+                ("polars", "test"),
+                "unexpected_gfql_dependency",
+            ),
+            (
+                "unexpected_forwarded_extra_dep",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    f'graphistry[igraph]=={VERSION}; extra == "igraph"',
+                    'evil-pkg>=0; extra == "igraph"',
+                ],
+                ("polars", "igraph", "test"),
+                "unexpected_gfql_dependency",
+            ),
+            (
+                "unexpected_or_test_dep",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    'evil-pkg>=0; extra == "polars" or extra == "test"',
+                ],
+                ("polars", "test"),
+                "unexpected_gfql_dependency",
+            ),
+            (
+                "unexpected_uppercase_test_dep",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    'evil-pkg>=0; extra == "TEST"',
+                ],
+                ("polars", "test"),
+                "unexpected_gfql_dependency",
+            ),
+            (
+                "unicode_escape_polars_marker",
+                [
+                    f"graphistry=={VERSION}",
+                    rf'graphistry[polars]=={VERSION}; extra == "p\u006flars"',
+                ],
+                ("polars", "test"),
+                "polars_marker_mismatch",
+            ),
+            (
+                "unicode_escape_test_dep",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    r'evil-pkg>=0; extra == "t\u0065st"',
+                ],
+                ("polars", "test"),
+                "unexpected_gfql_dependency",
+            ),
+            (
+                "invalid_gfql_requirement",
+                [
+                    f"graphistry=={VERSION}",
+                    f'graphistry[polars]=={VERSION}; extra == "polars"',
+                    "not a valid === requirement !!!",
+                ],
+                ("polars", "test"),
+                "invalid_requirement",
+            ),
+        )
+        for name, q_reqs, q_provides, expected_code in boundary_cases:
+            with self.subTest(case=name):
+                case_q = _metadata("gfql", VERSION, requires=q_reqs, provides=q_provides)
+                case_files = {
+                    f"graphistry-{VERSION}-py3-none-any.whl": _wheel_bytes(
+                        "graphistry", VERSION, metadata_text=g_full
+                    ),
+                    f"graphistry-{VERSION}.tar.gz": _sdist_bytes("graphistry", VERSION, metadata_text=g_full),
+                    f"gfql-{VERSION}-py3-none-any.whl": _wheel_bytes("gfql", VERSION, metadata_text=case_q),
+                    f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=case_q),
+                }
+                self.assertIn(expected_code, _codes(self._validate(case_files)))
+
+    def test_graphistry_marker_ast_is_host_independent_and_rejects_bypasses(self) -> None:
+        host_env_extras = ("polars", "wincolor", "cfg", "grp", "alt", "narrow", "mem", "foo-bar")
+        g_meta = _metadata(
+            "graphistry",
+            VERSION,
+            requires=(
+                'polars>=1.29; extra == "polars" ',
+                'colorama>=0.4; sys_platform == "win32" and extra == "wincolor"\t',
+                'tomli>=2; python_version < "3.11" and extra == "cfg"',
+                'pkg; "dev" in dependency_groups and extra == "grp"',
+                'pkg2; ("linux" not in sys_platform and "alt" == extra) or extra == "alt"',
+                'pkg3; extra == "narrow" and extra != "polars"',
+                'pkg4; extra == "mem" and extra in "MEM polars"',
+                'pkg5; extra == "foo_bar" and extra in "foo_bar"',
+            ),
+            provides=host_env_extras,
+        )
+        q_meta = _metadata(
+            "gfql",
+            VERSION,
+            requires=[
+                f"graphistry=={VERSION}",
+                *(f'graphistry[{name}]=={VERSION}; extra == "{name}"' for name in host_env_extras),
+            ],
+            provides=(*host_env_extras, "test"),
+        )
+        files = {
+            f"graphistry-{VERSION}-py3-none-any.whl": _wheel_bytes("graphistry", VERSION, metadata_text=g_meta),
+            f"graphistry-{VERSION}.tar.gz": _sdist_bytes("graphistry", VERSION, metadata_text=g_meta),
+            f"gfql-{VERSION}-py3-none-any.whl": _wheel_bytes("gfql", VERSION, metadata_text=q_meta),
+            f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=q_meta),
+        }
+        record = self._validate(files)
+        self.assertTrue(record["valid"], record["errors"])
+
+        depth_ok = "(" * 64 + 'extra == "ghost"' + ' or extra == "b")' * 64
+        depth_over = "(" * 65 + 'extra == "ghost"' + ' or extra == "b")' * 65
+        self.assertEqual(VALIDATOR._marker_positive_extras(depth_ok), frozenset({"ghost", "b"}))
+        self.assertEqual(VALIDATOR._marker_positive_extras(depth_over), frozenset())
+
+        for expr, expected_extras in (
+            ('extra == "other-sentinel"', frozenset({"other-sentinel"})),
+            ('extra == "ghost" and extra <= "ghost" and extra >= "ghost"', frozenset({"ghost"})),
+            ('extra == "ghost" and extra > "aaa"', frozenset({"ghost"})),
+            ('extra == "ghost" and extra < "aaa"', frozenset()),
+            ('extra == "ghost" and extra < "Z"', frozenset({"ghost"})),
+            ('extra == "v2" and extra < "v10"', frozenset()),
+            ('extra == "v10" and extra < "v2"', frozenset()),
+            ('extra == "v1" and extra != "1"', frozenset()),
+            ('extra == "a  b" and extra == "a b"', frozenset()),
+        ):
+            with self.subTest(expr=expr):
+                self.assertEqual(VALIDATOR._marker_positive_extras(expr), expected_extras)
+
+        for malformed in (
+            '(extra == "ghost"',
+            '((extra == "ghost"',
+            'extra == "ghost" and ()',
+            'extra == "ghost" and extra',
+            'extra == "ghost" extra == "b"',
+        ):
+            with self.subTest(malformed=malformed):
+                self.assertEqual(VALIDATOR._marker_positive_extras(malformed), frozenset())
+
+        deep_nested = "(" * 350 + 'extra == "ghost"' + ' or extra == "b")' * 350
+        self.assertEqual(VALIDATOR._marker_positive_extras(deep_nested), frozenset())
+
+        class _RecursiveMarker:
+            def __str__(self) -> str:
+                raise RecursionError("simulated marker format recursion")
+
+        fake_req = VALIDATOR.Requirement("decoy")
+        fake_req.marker = _RecursiveMarker()
+        self.assertIsNone(VALIDATOR._marker_text(fake_req))
+
+        bypass_cases = (
+            ("neq_sentinel", 'decoy; extra != "__none__"'),
+            ("or_unconditional", 'decoy; extra == "ghost" or python_version >= "3.0"'),
+            ("or_neq_sentinel", 'decoy; extra == "ghost" or extra != "__none__"'),
+            ("or_tautology", 'decoy; extra == "ghost" or extra != "ghost"'),
+            ("or_lt_broad", 'decoy; extra == "ghost" or extra < "zzzz"'),
+            ("or_gt_broad", 'decoy; extra == "ghost" or extra > "zzzz"'),
+            ("or_not_in", 'decoy; extra == "ghost" or "___" not in extra'),
+            ("or_in_list", 'decoy; extra == "ghost" or extra in "ghost polars"'),
+            ("or_neq_with_and_env", 'decoy; (extra == "ghost" or extra != "polars") and python_version >= "3.0"'),
+            ("or_arbitrary_eq", 'decoy; extra == "ghost" or extra === "polars"'),
+            ("or_empty_extra", 'decoy; extra == "ghost" or extra == ""'),
+            ("and_contradictory_neq_bare", 'decoy; extra == "ghost" or (extra != "ghost" and extra != "")'),
+            ("contradictory_and", 'decoy; extra == "ghost" and extra == "polars"'),
+            ("self_contradictory_neq", 'decoy; extra == "ghost" and extra != "ghost"'),
+            ("dead_or_branch", 'decoy; (extra == "ghost" and extra != "ghost") or extra == "polars"'),
+            ("mixed_ordering_op", 'decoy; extra == "ghost" and extra < "ghost"'),
+            ("mixed_in_contradiction", 'decoy; extra == "ghost" and "g" not in extra'),
+            ("mixed_case_gt_contradiction", 'decoy; extra == "ghost" and extra > "Z"'),
+            ("mixed_case_not_in_contradiction", 'decoy; extra == "ghost" and "GHOST" not in extra'),
+            ("mixed_underscore_lt_contradiction", 'decoy; extra == "foo-bar" and extra < "foo_bar"'),
+            ("unicode_escape_neq_contradiction", r'decoy; extra == "ghost" and extra != "gh\u006fst"'),
+            ("hex_escape_neq_contradiction", r'decoy; extra == "ghost" and extra != "gh\x6fst"'),
+            ("mixed_arbitrary_eq", 'decoy; extra == "ghost" and extra === "ghost"'),
+            ("self_extra_op", 'decoy; extra == "ghost" or extra == extra'),
+        )
+        q_ghost = _metadata(
+            "gfql",
+            VERSION,
+            requires=[
+                f"graphistry=={VERSION}",
+                f'graphistry[polars]=={VERSION}; extra == "polars"',
+                f'graphistry[ghost]=={VERSION}; extra == "ghost"',
+            ],
+            provides=("polars", "ghost", "test"),
+        )
+        for name, bad_req in bypass_cases:
+            with self.subTest(case=name):
+                g_bypass = _metadata(
+                    "graphistry",
+                    VERSION,
+                    requires=('polars>=1.29; extra == "polars"', bad_req),
+                    provides=("polars", "ghost"),
+                )
+                case_files = {
+                    f"graphistry-{VERSION}-py3-none-any.whl": _wheel_bytes(
+                        "graphistry", VERSION, metadata_text=g_bypass
+                    ),
+                    f"graphistry-{VERSION}.tar.gz": _sdist_bytes("graphistry", VERSION, metadata_text=g_bypass),
+                    f"gfql-{VERSION}-py3-none-any.whl": _wheel_bytes("gfql", VERSION, metadata_text=q_ghost),
+                    f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=q_ghost),
+                }
+                self.assertEqual(_codes(self._validate(case_files)), {"empty_graphistry_forwarded_extra"})
+
+        g_deep = _metadata(
+            "graphistry",
+            VERSION,
+            requires=('polars>=1.29; extra == "polars"', f"decoy; {deep_nested}"),
+            provides=("polars", "ghost"),
+        )
+        deep_files = {
+            f"graphistry-{VERSION}-py3-none-any.whl": _wheel_bytes("graphistry", VERSION, metadata_text=g_deep),
+            f"graphistry-{VERSION}.tar.gz": _sdist_bytes("graphistry", VERSION, metadata_text=g_deep),
+            f"gfql-{VERSION}-py3-none-any.whl": _wheel_bytes("gfql", VERSION, metadata_text=q_ghost),
+            f"gfql-{VERSION}.tar.gz": _sdist_bytes("gfql", VERSION, metadata_text=q_ghost),
+        }
+        deep_codes = _codes(self._validate(deep_files))
+        self.assertIn("empty_graphistry_forwarded_extra", deep_codes)
+        self.assertTrue(deep_codes <= {"empty_graphistry_forwarded_extra", "invalid_requirement"})
 
 
 if __name__ == "__main__":
