@@ -259,6 +259,69 @@ def test_node_quantile_rejects_extended_precision_float() -> None:
     assert exc_info.value.code == ErrorCode.E108
 
 
+def test_node_quantile_rejects_sparse_extended_precision_float() -> None:
+    longdouble = np.longdouble
+    high = longdouble(1) + longdouble(2) ** longdouble(-60)
+    values = np.array([longdouble(0), longdouble(1), high], dtype=np.longdouble)
+    scores = pd.Series(values)
+    if not (values[2] > values[1] and scores.max() > longdouble(1) and float(high) == 1.0):
+        pytest.skip("platform has no extended-precision longdouble")
+    sparse_scores = pd.Series(pd.arrays.SparseArray(values, dtype=pd.SparseDtype(longdouble)))
+    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    nodes = pd.DataFrame({"id": list("abc"), "score": sparse_scores})
+    with pytest.raises(GFQLValidationError, match="integer or float") as exc_info:
+        _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 1})
+    assert exc_info.value.code == ErrorCode.E108
+
+    dense = _mk_graph(pd.DataFrame({"id": list("abc"), "score": [0.0, 1.0, 1.5]}), edges)
+    got = dense.gfql(_q_query(), params={"q": 1})
+    assert _selected_ids(got) == {"c"}
+
+    sparse64 = pd.Series(pd.arrays.SparseArray([0.0, 1.0, 1.5], dtype=pd.SparseDtype("float64")))
+    got64 = _mk_graph(pd.DataFrame({"id": list("abc"), "score": sparse64}), edges).gfql(
+        _q_query(), params={"q": 1}
+    )
+    assert _selected_ids(got64) == {"c"}
+
+
+def test_node_quantile_accepts_nullable_float64_and_float32() -> None:
+    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    for dtype in ("Float64", "Float32"):
+        nodes = pd.DataFrame({"id": list("abc"), "score": pd.array([1.0, None, 3.0], dtype=dtype)})
+        got = _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 0.5})
+        want = _mk_graph(nodes, edges).gfql(_scalar_query(), params={"cutoff": 2.0})
+        assert _selected_ids(got) == {"c"}
+        assert _result_sets(got) == _result_sets(want)
+
+
+def test_node_quantile_rejects_nonfinite_interpolated_threshold() -> None:
+    edges = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+    extremes = _mk_graph(pd.DataFrame({"id": ["a", "b"], "score": [-1e308, 1e308]}), edges)
+    with pytest.raises(GFQLValidationError, match="not finite") as exc_info:
+        extremes.gfql(_q_query(), params={"q": 0.5})
+    assert exc_info.value.code == ErrorCode.E108
+
+    finite = _mk_graph(pd.DataFrame({"id": ["a", "b"], "score": [-1e300, 1e300]}), edges)
+    got = finite.gfql(_q_query(), params={"q": 0.5})
+    assert _selected_ids(got) == {"b"}
+
+
+def test_node_quantile_polars_decline_is_structured_for_auto_fallback() -> None:
+    pytest.importorskip("polars")
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="polars") as exc_info:
+        g.gfql(_q_query(), params={"q": 0.5}, engine="polars")
+    assert exc_info.value.code == ErrorCode.E108
+    assert isinstance(exc_info.value, NotImplementedError)
+
+
+def test_node_quantile_auto_default_pandas_matches_pinned_pandas() -> None:
+    g = _graph_with_ties()
+    got = g.gfql(_q_query(), params={"q": 0.5})
+    want = g.gfql(_q_query(), params={"q": 0.5}, engine="pandas")
+    assert _result_sets(got) == _result_sets(want)
+
+
 def test_node_quantile_declines_on_polars() -> None:
     pytest.importorskip("polars")
     g = _graph_with_ties()

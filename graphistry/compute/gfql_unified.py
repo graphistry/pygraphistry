@@ -3,6 +3,7 @@
 
 from collections import OrderedDict
 from dataclasses import replace
+import math
 import numbers
 import numpy as np
 import os
@@ -37,7 +38,7 @@ from graphistry.compute.gfql.same_path_types import (
     normalize_where_entries,
     parse_where_json,
 )
-from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.exceptions import ErrorCode, GFQLUnsupportedError, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.cypher.ast import CypherParams
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
@@ -1207,7 +1208,7 @@ def _apply_graph_residual_filters(
         return base_graph
     concrete_engine = resolve_engine(cast(Any, engine), base_graph)
     if concrete_engine in POLARS_ENGINES:
-        raise GFQLValidationError(
+        raise GFQLUnsupportedError(
             ErrorCode.E108,
             "Cypher GRAPH residual predicates are not yet supported on polars graph execution",
             field="graph_constructor",
@@ -1265,9 +1266,20 @@ def _node_quantile_dtype_kind(
     if pd.api.types.is_integer_dtype(dtype):
         return "integer"
     if pd.api.types.is_float_dtype(dtype):
-        if isinstance(dtype, np.dtype) and dtype.itemsize > 8:
-            return None
-        return "float"
+        if isinstance(dtype, np.dtype):
+            if dtype.itemsize > 8:
+                return None
+            return "float"
+        if isinstance(dtype, pd.SparseDtype):
+            subtype = dtype.subtype
+            if not isinstance(subtype, np.dtype) or subtype.itemsize > 8:
+                return None
+            return "float"
+        if isinstance(dtype, pd.api.extensions.ExtensionDtype):
+            numpy_dtype = dtype.numpy_dtype
+            if isinstance(numpy_dtype, np.dtype) and numpy_dtype.itemsize <= 8:
+                return "float"
+        return None
     return None
 
 
@@ -1288,7 +1300,7 @@ def _resolve_deferred_node_quantiles(
     abstract_engine = engine if isinstance(engine, EngineAbstract) else EngineAbstract(engine)
     concrete_engine = resolve_engine(abstract_engine, base_graph)
     if concrete_engine in POLARS_ENGINES:
-        raise GFQLValidationError(
+        raise GFQLUnsupportedError(
             ErrorCode.E108,
             "Cypher GRAPH nodeQuantile residuals are not yet supported on polars graph execution",
             field="graph_constructor",
@@ -1396,6 +1408,15 @@ def _resolve_deferred_node_quantiles(
         threshold: Union[int, float] = (
             int(threshold_raw) if isinstance(threshold_raw, numbers.Integral) else float(threshold_raw)
         )
+        if isinstance(threshold, float) and not math.isfinite(threshold):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile threshold for '{spec.property}' is not finite",
+                field="graph_constructor",
+                value=spec.property,
+                suggestion="Use finite numeric node scores or a quantile whose interpolation stays finite.",
+                language="cypher",
+            )
         updated = False
         for idx, op in enumerate(ops):
             if isinstance(op, ASTNode) and op._name == spec.alias:

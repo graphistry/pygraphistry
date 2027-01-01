@@ -47,6 +47,19 @@ def _assert_result(result, expected_seeds, expected_nodes, expected_edges):
     assert edges == Counter(expected_edges)
 
 
+def _result_identity(result):
+    host_nodes = result._nodes.to_pandas()
+    host_edges = result._edges.to_pandas()
+    mask = host_nodes["n"].fillna(False).astype(bool)
+    seeds = sorted(int(value) for value in host_nodes.loc[mask, "id"].tolist())
+    nodes = sorted(int(value) for value in host_nodes["id"].tolist())
+    edges = Counter(
+        (int(src), int(dst))
+        for src, dst in zip(host_edges["src"].tolist(), host_edges["dst"].tolist())
+    )
+    return seeds, nodes, edges
+
+
 @unittest.skipUnless(importlib.util.find_spec("cudf") is not None, "cuDF is not installed")
 def test_cudf_node_quantile_high_odd_duplicate_edges() -> None:
     boundary = 2 ** 53
@@ -115,3 +128,35 @@ def test_cudf_node_quantile_float_neighbors() -> None:
     chain = [(0, 1), (1, 2), (2, 3)]
     result = _run_query([0.1, 0.2, 0.3, 0.4], "float64", chain, 0.5)
     _assert_result(result, [2, 3], [1, 2, 3], [(1, 2), (2, 3)])
+
+
+@unittest.skipUnless(importlib.util.find_spec("cudf") is not None, "cuDF is not installed")
+def test_cudf_node_quantile_auto_default_matches_pinned_probe_on_off() -> None:
+    from unittest.mock import patch
+
+    import cudf
+    import graphistry
+    import graphistry.compute.gfql_unified as unified
+
+    scores = [1.0, 2.0, 3.0, 2.0]
+    edges = [(0, 1), (1, 2), (2, 3), (1, 3)]
+    node_ids = list(range(len(scores)))
+    nodes = cudf.DataFrame({
+        "id": cudf.Series(node_ids, dtype="int64"),
+        "score": cudf.Series(scores, dtype="float64"),
+    })
+    edge_frame = cudf.DataFrame({
+        "src": cudf.Series([edge[0] for edge in edges], dtype="int64"),
+        "dst": cudf.Series([edge[1] for edge in edges], dtype="int64"),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edge_frame, "src", "dst")
+
+    pinned = graph.gfql(QUERY, params={"q": 0.5}, engine="cudf")
+    expected = _result_identity(pinned)
+    assert expected[0], "pinned cuDF nodeQuantile must select at least one seed"
+    for probe in (False, True):
+        with patch.object(unified, "_polars_gpu_probe", lambda probe=probe: probe):
+            got = graph.gfql(QUERY, params={"q": 0.5})
+        assert isinstance(got._nodes, cudf.DataFrame)
+        assert isinstance(got._edges, cudf.DataFrame)
+        assert _result_identity(got) == expected
