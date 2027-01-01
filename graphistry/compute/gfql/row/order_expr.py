@@ -16,7 +16,7 @@ from graphistry.compute.gfql.expr_parser import (
     iter_expr_children,
     is_expr_node,
 )
-from graphistry.compute.gfql.language_defs import GFQL_ORDER_AGG_ALIAS_FUNCTIONS
+from graphistry.compute.gfql.language_defs import GFQL_ORDER_AGG_ALIAS_FUNCTIONS, GFQL_PERCENTILES, valid_percentile
 
 _ORDER_UNSUPPORTED_NODE_TYPES: Final[tuple[type, ...]] = (
     QuantifierExpr,
@@ -28,7 +28,11 @@ _ORDER_UNSUPPORTED_NODE_TYPES: Final[tuple[type, ...]] = (
 def is_order_aggregate_alias_ast(node: object) -> bool:
     if not isinstance(node, FunctionCall):
         return False
-    if node.name.lower() not in GFQL_ORDER_AGG_ALIAS_FUNCTIONS or len(node.args) != 1:
+    if node.name.lower() in GFQL_PERCENTILES:
+        if (len(node.args) != 2 or node.distinct or isinstance(node.args[0], Wildcard)
+                or not isinstance(node.args[1], Literal) or not valid_percentile(node.args[1].value)):
+            return False
+    elif node.name.lower() not in GFQL_ORDER_AGG_ALIAS_FUNCTIONS or len(node.args) != 1:
         return False
 
     arg = node.args[0]

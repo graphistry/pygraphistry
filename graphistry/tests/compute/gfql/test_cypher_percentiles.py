@@ -245,3 +245,30 @@ def test_percentile_wire_validation():
         ["p", "count", "x", 0.5], ["p", "sum", "x", 0.5],
     ]:
         assert not is_list_of_agg_specs([spec])
+
+
+def test_sparse_categorical_groups_and_unaliased_order():
+    nodes = pd.DataFrame({
+        "id": [1, 2], "city": pd.Categorical(["NY", "SF"], categories=["NY", "SF", "LA"]),
+        "age": [5, 7],
+    })
+    graph = graphistry.nodes(nodes, "id")
+    rows = graph.gfql(
+        "MATCH (n) RETURN n.city AS city, n.id AS id, percentileDisc(n.age, 0.5) AS p "
+        "ORDER BY id", engine="pandas"
+    )._nodes
+    assert rows.to_dict("records") == [{"city": "NY", "id": 1, "p": 5}, {"city": "SF", "id": 2, "p": 7}]
+    ordered = graph.gfql(
+        "MATCH (n) RETURN n.city AS city, percentileCont(n.age, 0.5) "
+        "ORDER BY percentileCont(n.age, 0.5) DESC", engine="pandas"
+    )._nodes
+    assert ordered["city"].tolist() == ["SF", "NY"]
+
+
+@pytest.mark.parametrize("q,index", [(0.07, 7), (0.29, 29)])
+def test_continuous_exact_rank_avoids_rounding_drift(q, index):
+    nodes = pd.DataFrame({"id": range(101), "v": [-10**18] * index + [0] + [10**18] * (100 - index)})
+    out = graphistry.nodes(nodes, "id").gfql(
+        "MATCH (n) RETURN percentileCont(n.v, $q) AS p", engine="pandas", params={"q": q}
+    )._nodes
+    assert out["p"].tolist() == [0.0]

@@ -649,6 +649,10 @@ def _percentile(series: pd.Series, func: str, q: float) -> Optional[Union[int, f
             rank += 1
         return values[rank - 1]
     index = q * (len(values) - 1)
+    # Recover an exact rank when multiplying the supplied fraction rounded it off the boundary.
+    nearest = round(index)
+    if len(values) == 1 or nearest / (len(values) - 1) == q:
+        return float(values[nearest])
     lower = int(index)
     weight = index - lower
     if weight == 0:
@@ -7370,12 +7374,17 @@ class RowPipelineMixin:
                 elif bool(originals.isna().any()):
                     table_df = table_df.assign(**{col: originals.where(originals.notna(), None)})
 
+        has_percentile = any(len(a) == 4 and str(a[1]).lower() in GFQL_PERCENTILES for a in aggregations)
+
         def _make_grouped(df: Any, value_cols: Any = ()) -> Any:
             # Group over ONLY key + this call's value columns; a spare column trips cuDF's groupby.
             keep_cols = list(dict.fromkeys([*key_cols, *(c for c in value_cols if c in df.columns)]))
             df = df[keep_cols]
 
             def _build_grouped(group_df: Any) -> Any:
+                # On pandas 2, unobserved categories expand size() but are absent from iteration.
+                if has_percentile and engine == Engine.PANDAS:
+                    return group_df.groupby(key_cols, sort=False, dropna=False, observed=True)
                 try:
                     grouped_local = group_df.groupby(key_cols, sort=False, dropna=False)
                 except TypeError:
