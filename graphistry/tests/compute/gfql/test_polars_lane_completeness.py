@@ -64,6 +64,10 @@ NOT_POLARS_GATED: Dict[str, str] = {
         "static AST scan for assert statements; polars appears only in the scanned file paths, "
         "and the polars engine checks run in lazy/engine/polars/test_runtime_binding_checks.py"
     ),
+    "graphistry/tests/test_ci_workflow_deps.py": (
+        "static parser test over .github/workflows/ci.yml job dependencies only; "
+        "it mentions the test-polars job name and never imports or exercises Polars"
+    ),
     "graphistry/tests/test_ci_gpu_gate_audit.py": (
         "static AST audit of environment-switch policy only; it imports no Polars runtime "
         "and exercises no Polars engine"
@@ -84,6 +88,16 @@ NOT_POLARS_GATED: Dict[str, str] = {
         "remote preflight contract only: 'polars' and 'polars-gpu' are plain engine strings "
         "that must be rejected before upload or POST; the module imports no polars runtime "
         "and builds no polars frame, so every test runs in the ordinary core lanes"
+    ),
+    "graphistry/tests/test_hypergraph.py": (
+        "hypergraph() has no Polars engine: 'polars' and 'polars-gpu' are plain engine strings "
+        "that must be rejected before any work; the module imports no polars runtime and builds "
+        "no polars frame, so every test runs in the ordinary core lanes"
+    ),
+    "graphistry/tests/test_check_paired_distributions.py": (
+        "packaging metadata validator only: 'polars' appears strictly as a literal extra name "
+        "in synthetic METADATA/Requires-Dist fixture strings; the module imports no polars "
+        "runtime and runs in the ordinary core lanes"
     ),
     "graphistry/tests/compute/gfql/index/test_index_gpu_edge_match.py": (
         "cudf/GPU-gated (module-level importorskip('cudf') + skipif no GPU), not polars-gated; "
@@ -237,3 +251,4 @@ def test_exemption_reasons_are_substantive(rel: str) -> None:
     """An empty or placeholder reason would re-open the hole under the guard's own cover."""
     reason = NOT_POLARS_GATED[rel]
     assert len(reason) >= 40, f"exemption for {rel} needs a real reason, got {reason!r}"
+

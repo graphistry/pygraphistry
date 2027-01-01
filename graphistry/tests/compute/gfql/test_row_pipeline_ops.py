@@ -2838,3 +2838,34 @@ def test_alias_marker_mask_replaces_null_with_false(engine, values):
     assert actual.tolist() == [value is True for value in values]
     assert not actual.isna().any()
     assert actual.dtype == bool
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) RETURN n.id AS id, substring(n.s, -1) AS v ORDER BY id",
+        "MATCH (n) RETURN n.id AS id, substring(n.s, 0, -1) AS v ORDER BY id",
+        "MATCH (n) WHERE substring(n.s, -1) = 'o' RETURN n.id AS id",
+        "MATCH (n) WHERE substring(n.s, 0, -1) = 'hell' RETURN n.id AS id",
+    ],
+)
+def test_substring_negative_start_or_length_raises(query):
+    nodes = pd.DataFrame({"id": [1, 2], "s": ["hello", "ab"]})
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    g = _mk_graph(nodes, edges)
+    with pytest.raises(GFQLTypeError, match="substring.*non-negative"):
+        g.gfql(query, engine="pandas")
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("MATCH (n) RETURN n.id AS id, substring(n.s, 0) AS v ORDER BY id", ["hello", "ab"]),
+        ("MATCH (n) RETURN n.id AS id, substring(n.s, 1, 2) AS v ORDER BY id", ["el", "b"]),
+    ],
+)
+def test_substring_non_negative_start_and_length_unchanged(query, expected):
+    nodes = pd.DataFrame({"id": [1, 2], "s": ["hello", "ab"]})
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    out = _mk_graph(nodes, edges).gfql(query, engine="pandas")
+    assert out._nodes["v"].tolist() == expected

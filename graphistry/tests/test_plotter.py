@@ -506,6 +506,82 @@ class TestPlotterArrowConversions(NoAuthTestCase):
         arr3 = plotter._table_to_arrow(df2)
         assert not (arr1 is arr3)
 
+    def test_arrow_cache_respects_validate_mode(self):
+        from graphistry.exceptions import ArrowConversionError
+
+        plotter = graphistry.bind()
+        df = pd.DataFrame({"v": [1, "x"]})
+        fixed = plotter._table_to_arrow(df, validate_mode="autofix", emit_warnings=False)
+        assert fixed.column("v").to_pylist() == ["1", "x"]
+        for mode in ("strict", "strict-fast"):
+            with pytest.raises(ArrowConversionError) as exc:
+                plotter._table_to_arrow(df.copy(), validate_mode=mode, emit_warnings=False)
+            assert exc.value.columns == ["v"]
+
+    def test_arrow_cache_respects_dtype(self):
+        plotter = graphistry.bind()
+        for dtype in ("int8", "bool", "int64", "uint64"):
+            df = pd.DataFrame({"v": pd.Series([0, 1], dtype=dtype)})
+            expected = plotter._table_to_arrow(df, memoize=False)
+            actual = plotter._table_to_arrow(df)
+            assert actual.equals(expected)
+            assert plotter._table_to_arrow(df.copy()) is actual
+
+    def test_arrow_cache_respects_categories(self):
+        plotter = graphistry.bind()
+        values = ["a", "b"]
+        for column in (
+            pd.Categorical(values),
+            pd.Categorical(values, categories=["b", "a"]),
+            pd.Categorical(values, categories=["b", "a", "unused"]),
+            pd.Categorical(values, categories=["b", "a", "unused"], ordered=True),
+            values,
+        ):
+            df = pd.DataFrame({"v": column})
+            assert plotter._table_to_arrow(df).equals(plotter._table_to_arrow(df, memoize=False))
+
+    def test_arrow_cache_respects_object_types(self):
+        from graphistry.exceptions import ArrowConversionError
+
+        plotter = graphistry.bind()
+        strings = pd.DataFrame({"v": ["1", "x"]}, dtype=object)
+        mixed = pd.DataFrame({"v": [1, "x"]}, dtype=object)
+        plotter._table_to_arrow(strings, validate_mode="strict")
+        with pytest.raises(ArrowConversionError):
+            plotter._table_to_arrow(mixed, validate_mode="strict")
+
+    def test_arrow_cache_respects_all_column_names(self):
+        plotter = graphistry.bind()
+        df = pd.DataFrame(np.zeros((2, 101)), columns=[f"c{i}" for i in range(101)])
+        renamed = df.rename(columns={"c50": "renamed"})
+        with pd.option_context("display.max_seq_items", 100):
+            plotter._table_to_arrow(df)
+            assert plotter._table_to_arrow(renamed).column_names == list(renamed.columns)
+
+    def test_arrow_cache_respects_empty_frame_schema(self):
+        plotter = graphistry.bind()
+        for dtype in ("int64", "float64"):
+            df = pd.DataFrame({"v": pd.Series([], dtype=dtype)})
+            assert plotter._table_to_arrow(df).equals(plotter._table_to_arrow(df, memoize=False))
+
+    def test_arrow_cache_respects_precision_and_time_units(self):
+        plotter = graphistry.bind()
+        for integer, unit in (("int64", "ms"), ("uint64", "ms"), ("uint64", "ns")):
+            df = pd.DataFrame({
+                "v": np.array([2**53 + 1, 0], dtype=integer),
+                "ts": np.array([0, 1], dtype=f"datetime64[{unit}]"),
+                "n": [np.nan, 1.0],
+            })
+            assert plotter._table_to_arrow(df).equals(plotter._table_to_arrow(df, memoize=False))
+
+    def test_arrow_cache_ignores_discarded_index(self):
+        plotter = graphistry.bind()
+        df = pd.DataFrame({"v": [1, 2]})
+        cached = plotter._table_to_arrow(df)
+        assert plotter._table_to_arrow(df.set_axis(["a", "b"])) is cached
+        empty = df.drop(columns="v")
+        assert plotter._table_to_arrow(empty).equals(plotter._table_to_arrow(empty, memoize=False))
+
     def test_api3_pdf_to_arrow_memoization_forgets(self):
         plotter = graphistry.bind()
         df = pd.DataFrame({"x": [0]})
