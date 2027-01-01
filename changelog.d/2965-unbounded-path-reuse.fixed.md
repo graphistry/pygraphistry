@@ -1,0 +1,1 @@
+- **GFQL Polars unbounded paths after another relationship** (#2965): on `engine="polars"`, an unbounded path such as `[*]` could use a relationship again that an earlier part of the same pattern had already used, so counts were too high. With one relationship, `MATCH (a)--()-[*0..]->() RETURN count(*)` returned 3 and now returns 2, as on pandas.
