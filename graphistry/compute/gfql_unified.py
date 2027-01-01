@@ -1244,11 +1244,28 @@ class _ToPandasScalar(Protocol):
         ...
 
 
-def _is_integer_quantile_series(series: SeriesT, concrete_engine: Engine) -> bool:
+def _node_quantile_dtype_kind(
+    series: SeriesT, concrete_engine: Engine
+) -> Optional[Literal["integer", "float"]]:
+    dtype = series.dtype
     if concrete_engine == Engine.CUDF:
+        from cudf.api.types import is_bool_dtype as is_cudf_bool_dtype
+        from cudf.api.types import is_float_dtype as is_cudf_float_dtype
         from cudf.api.types import is_integer_dtype as is_cudf_integer_dtype
-        return bool(is_cudf_integer_dtype(series.dtype))
-    return bool(pd.api.types.is_integer_dtype(series.dtype))
+        if is_cudf_bool_dtype(dtype):
+            return None
+        if is_cudf_integer_dtype(dtype):
+            return "integer"
+        if is_cudf_float_dtype(dtype):
+            return "float"
+        return None
+    if pd.api.types.is_bool_dtype(dtype):
+        return None
+    if pd.api.types.is_integer_dtype(dtype):
+        return "integer"
+    if pd.api.types.is_float_dtype(dtype):
+        return "float"
+    return None
 
 
 def _resolve_deferred_node_quantiles(
@@ -1309,9 +1326,18 @@ def _resolve_deferred_node_quantiles(
                 language="cypher",
             )
         series = nodes_df[spec.property]
-        integer_series = _is_integer_quantile_series(series, concrete_engine)
+        dtype_kind = _node_quantile_dtype_kind(series, concrete_engine)
+        if dtype_kind is None:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile requires a real integer or float node property for '{spec.property}'",
+                field="graph_constructor",
+                value=spec.property,
+                suggestion="Reference a real integer or float node column on the graph bound by USE.",
+                language="cypher",
+            )
         # Inclusive >= selects the same set at the next order statistic as at exact linear interpolation.
-        use_higher = integer_series and 0.0 < spec.quantile < 1.0
+        use_higher = dtype_kind == "integer" and 0.0 < spec.quantile < 1.0
         try:
             if spec.quantile <= 0.0:
                 threshold_native = series.min()

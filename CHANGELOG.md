@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- **GFQL Cypher graph-local `nodeQuantile(...)` filter**: `GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }` now computes the percentile threshold once from the resolved target graph's node series before the chain runs (pandas and cuDF) and applies it as the standard scalar `>=` node filter. Supported only for a single node alias and the same numeric node property; other shapes fail closed.
+- **GFQL Cypher graph-local `nodeQuantile(...)` filter**: `GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }` now computes the percentile threshold once from the resolved target graph's node series before the chain runs (pandas and cuDF) and applies it as the standard scalar `>=` node filter. Supported only for a single node alias and the same real integer or float node property on pandas and cuDF; boolean, object, and other unsupported dtypes or shapes fail closed.
 
 ### Fixed
 

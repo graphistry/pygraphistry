@@ -117,17 +117,23 @@ def test_node_quantile_nonuniform_degree() -> None:
 
 def test_node_quantile_recomputed_on_changed_graph() -> None:
     g = _graph_with_ties()
-    first = _result_sets(g.gfql(_q_query(), params={"q": 0.5}))
-    assert first == _result_sets(g.gfql(_scalar_query(), params={"cutoff": 0.2}))
+    first = g.gfql(_q_query(), params={"q": 0.5})
+    assert _selected_ids(first) == {"b", "c", "d", "e"}
+    assert _result_sets(first) == _result_sets(g.gfql(_scalar_query(), params={"cutoff": 0.2}))
 
     changed_nodes = pd.DataFrame(
-        {"id": ["a", "b", "c", "d", "e"], "score": [0.1, 0.1, 0.2, 0.4, 0.8]})
+        {"id": ["a", "b", "c", "d", "e"], "score": [0.1, 0.2, 0.4, 0.6, 0.8]})
     g2 = g.nodes(changed_nodes, "id")
-    changed_cutoff = float(pd.Series([0.1, 0.1, 0.2, 0.4, 0.8]).quantile(0.5))
-    second = _result_sets(g2.gfql(_q_query(), params={"q": 0.5}))
+    changed_cutoff = 0.4
+    second = g2.gfql(_q_query(), params={"q": 0.5})
 
-    assert second == _result_sets(g2.gfql(_scalar_query(), params={"cutoff": changed_cutoff}))
-    assert second != first
+    assert _selected_ids(second) == {"c", "d", "e"}
+    assert _result_sets(second) == _result_sets(
+        g2.gfql(_scalar_query(), params={"cutoff": changed_cutoff})
+    )
+    assert _result_sets(second) != _result_sets(
+        g2.gfql(_scalar_query(), params={"cutoff": 0.2})
+    )
 
 
 def test_ordinary_scalar_control_unchanged() -> None:
@@ -219,6 +225,25 @@ def test_node_quantile_rejects_combining_with_same_property_filter() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "scores",
+    [
+        pd.Series([2 ** 53, 2 ** 53, 2 ** 53 + 1, 2 ** 53 + 4], dtype=object),
+        pd.Series([True, False, True, False]),
+        pd.Series([1 + 2j, 2 + 3j, 3 + 4j]),
+    ],
+    ids=["object_int", "bool", "complex"],
+)
+@pytest.mark.parametrize("q", [0, 0.5, 1])
+def test_node_quantile_rejects_unsupported_score_dtypes(scores, q) -> None:
+    ids = list("abcdef")[:len(scores)]
+    nodes = pd.DataFrame({"id": ids, "score": scores.reset_index(drop=True)})
+    edges = pd.DataFrame({"src": ids[:-1], "dst": ids[1:]})
+    with pytest.raises(GFQLValidationError, match="integer or float") as exc_info:
+        _mk_graph(nodes, edges).gfql(_q_query(), params={"q": q})
+    assert exc_info.value.code == ErrorCode.E108
+
+
 def test_node_quantile_declines_on_polars() -> None:
     pytest.importorskip("polars")
     g = _graph_with_ties()
@@ -282,6 +307,7 @@ def test_integer_quantile_high_median_winner_ids() -> None:
     edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
     result = _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 0.5})
     assert _selected_ids(result) == {"b", "c"}
+    assert set(result._nodes["id"].tolist()) == {"a", "b", "c"}
 
 
 def test_nullable_integer_high_quantile_winner_ids() -> None:
@@ -296,25 +322,33 @@ def test_nullable_integer_high_quantile_winner_ids() -> None:
     edges = pd.DataFrame({"src": list("abcde"), "dst": list("bcdef")})
     graph = _mk_graph(nodes, edges)
 
-    assert _selected_ids(graph.gfql(_q_query(), params={"q": 0})) == {"a", "c", "d", "f"}
-    assert _selected_ids(graph.gfql(_q_query(), params={"q": 0.5})) == {"d", "f"}
-    assert _selected_ids(graph.gfql(_q_query(), params={"q": 1})) == {"f"}
+    q0 = graph.gfql(_q_query(), params={"q": 0})
+    q50 = graph.gfql(_q_query(), params={"q": 0.5})
+    q100 = graph.gfql(_q_query(), params={"q": 1})
+
+    assert _selected_ids(q0) == {"a", "c", "d", "f"}
+    assert set(q0._nodes["id"].tolist()) == {"a", "b", "c", "d", "e", "f"}
+    assert _selected_ids(q50) == {"d", "f"}
+    assert set(q50._nodes["id"].tolist()) == {"c", "d", "e", "f"}
+    assert _selected_ids(q100) == {"f"}
+    assert set(q100._nodes["id"].tolist()) == {"e", "f"}
 
 
 @pytest.mark.parametrize(
-    ("scores", "expected"),
+    ("scores", "expected", "expanded"),
     [
-        ([1, 3, 5], {"b", "c"}),
-        ([1, 2, 4, 5], {"c", "d"}),
-        (pd.array([1, None, 2, 2, None, 4], dtype="Int64"), {"c", "d", "f"}),
+        ([1, 3, 5], {"b", "c"}, {"a", "b", "c"}),
+        ([1, 2, 4, 5], {"c", "d"}, {"b", "c", "d"}),
+        (pd.array([1, None, 2, 2, None, 4], dtype="Int64"), {"c", "d", "f"}, {"b", "c", "d", "e", "f"}),
     ],
 )
-def test_integer_quantile_odd_even_ties_nulls_winner_ids(scores, expected) -> None:
+def test_integer_quantile_odd_even_ties_nulls_winner_ids(scores, expected, expanded) -> None:
     ids = list("abcdef")[:len(scores)]
     nodes = pd.DataFrame({"id": ids, "score": scores})
     edges = pd.DataFrame({"src": ids[:-1], "dst": ids[1:]})
     result = _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 0.5})
     assert _selected_ids(result) == expected
+    assert set(result._nodes["id"].tolist()) == expanded
 
 
 def test_integer_quantile_endpoints_and_float_path_winner_ids() -> None:
@@ -326,13 +360,17 @@ def test_integer_quantile_endpoints_and_float_path_winner_ids() -> None:
     int_edges = pd.DataFrame({"src": list("abc"), "dst": list("bcd")})
     int_graph = _mk_graph(int_nodes, int_edges)
 
-    assert _selected_ids(int_graph.gfql(_q_query(), params={"q": 0})) == {"a", "b", "c", "d"}
-    assert _selected_ids(int_graph.gfql(_q_query(), params={"q": 1})) == {"d"}
+    q0 = int_graph.gfql(_q_query(), params={"q": 0})
+    q100 = int_graph.gfql(_q_query(), params={"q": 1})
+    assert _selected_ids(q0) == {"a", "b", "c", "d"}
+    assert set(q0._nodes["id"].tolist()) == {"a", "b", "c", "d"}
+    assert _selected_ids(q100) == {"d"}
+    assert set(q100._nodes["id"].tolist()) == {"c", "d"}
 
     float_graph = _graph_with_ties()
-    assert _selected_ids(float_graph.gfql(_q_query(), params={"q": 0.5})) == {
-        "b", "c", "d", "e",
-    }
+    float_result = float_graph.gfql(_q_query(), params={"q": 0.5})
+    assert _selected_ids(float_result) == {"b", "c", "d", "e"}
+    assert set(float_result._nodes["id"].tolist()) == {"a", "b", "c", "d", "e"}
 
 
 @pytest.mark.parametrize(
