@@ -8,13 +8,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Changed
+### Fixed
 
-- **GFQL Polars ranges from 0 hops** (#3059): `g.gfql([n({"id": 1}), e_forward(min_hops=0, max_hops=2), n(name="end")])` and `hop(..., min_hops=0, return_as_wave_front=True)` keep the start node, as on pandas. Polars left it out of the hop result and of the `end` name.
+- `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
 ### Tests
 
 - **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
+
+### Fixed
+
+- GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
 
 ## [0.63.4] - 2026-12-31
 
