@@ -61,6 +61,15 @@ def _state() -> State:
     return _STATE
 
 
+def _log_stale(state: State, run_id: str) -> None:
+    """Staleness goes to the build log, once per run; pages show the number alone. Info, not warning: docs build with -W."""
+    if run_id in state.stale_runs_logged:
+        return
+    state.stale_runs_logged.add(run_id)
+    logger.info('[gfql-bench] stale run %s, shown without a label: %s; re-measure: %s',
+                run_id, '; '.join(state.staleness_reasons(run_id)), state.remeasure_issue)
+
+
 def _bench_role(diagnostic: bool):
     def role(name: str, rawtext: str, key: str, lineno: int, inliner: Inliner,
              options=None, content=None) -> RoleResult:
@@ -73,17 +82,11 @@ def _bench_role(diagnostic: bool):
         if cell is None:
             return [nodes.strong(rawtext, '[MISSING BENCHMARK NUMBER: {}]'.format(key))], []
         text = format_cell(cell)
-        if diagnostic:
-            text = '{} (diagnostic)'.format(text)
         result: List[nodes.Node] = [nodes.literal(rawtext, text)]
-        if cell is not None and key in state.stale_keys:
-            run = state.run(cell['run'])
-            measured = run.get('measured_at') if run else None
-            label = nodes.strong(rawtext, ' (stale: measured {}; '.format(measured))
-            reference = nodes.reference(rawtext, 're-measure', refuri=state.remeasure_issue)
-            label += reference
-            label += nodes.Text(')')
-            result.append(label)
+        if diagnostic:
+            result = [nodes.abbreviation(rawtext, text, explanation='Diagnostic timing. See Benchmark details.')]
+        if key in state.stale_keys:
+            _log_stale(state, str(cell['run']))
         return result, []
 
     return role
@@ -226,7 +229,7 @@ class BenchBoard(Directive):
             if key.strip():
                 labels[key.strip()] = label.strip()
         before = len(state.problems)
-        table = nodes.table()
+        table = nodes.table(classes=['gfql-bench-board'])
         tgroup = nodes.tgroup(cols=len(columns) + 2)
         table += tgroup
         for _ in range(len(columns) + 2):
@@ -258,13 +261,8 @@ class BenchBoard(Directive):
                     text += ' (diagnostic)'
                 literal = nodes.literal(text, text)
                 para = nodes.paragraph()
-                if cell is not None and cell_key in state.stale_keys:
-                    run = state.run(cell['run'])
-                    measured = run.get('measured_at') if run else None
-                    stale = nodes.strong(text=' (stale: measured {}; '.format(measured))
-                    stale += nodes.reference('', 're-measure', refuri=state.remeasure_issue)
-                    stale += nodes.Text(')')
-                    para += stale
+                if state.staleness_reasons(str(cell['run'])):
+                    _log_stale(state, str(cell['run']))
                 if key == fastest and len(values) > 1:
                     strong = nodes.strong()
                     strong += literal
