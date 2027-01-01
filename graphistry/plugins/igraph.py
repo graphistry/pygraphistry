@@ -375,8 +375,8 @@ def from_igraph(self: Plottable,
 
         g = g.edges(edges_df, src_col, dst_col)
 
-    # frames that were not loaded keep their original (possibly lazy) data, not the probe
-    if not load_nodes:
+    # frames that were not loaded and not read keep their original (possibly lazy) data
+    if not load_nodes and not need_nodes:
         g._nodes = original_nodes
     if not load_edges:
         g._edges = original_edges
