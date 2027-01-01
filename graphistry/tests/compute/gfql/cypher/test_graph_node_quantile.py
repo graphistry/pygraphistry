@@ -6,11 +6,20 @@ before the chain runs; the filter then behaves like the scalar ``>=`` filter.
 """
 from __future__ import annotations
 
+from importlib import metadata
+
 import pandas as pd
 import pytest
 
 import graphistry
 from graphistry.compute.exceptions import GFQLValidationError
+
+
+def _require_python_graphblas() -> None:
+    try:
+        metadata.version("python-graphblas")
+    except metadata.PackageNotFoundError:
+        pytest.skip("GraphBLAS single-query regression requires python-graphblas")
 
 
 def _mk_graph(nodes: pd.DataFrame, edges: pd.DataFrame):
@@ -203,7 +212,7 @@ def test_node_quantile_declines_on_polars() -> None:
 
 
 def test_graphblas_single_full_query_matches_two_step_scalar_reference() -> None:
-    pytest.importorskip("graphblas")
+    _require_python_graphblas()
     nodes = pd.DataFrame({
         "id": ["a", "b", "c", "d", "e", "f"],
         "degree": [1, 2, 2, 2, 1, 1],

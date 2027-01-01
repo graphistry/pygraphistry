@@ -34,6 +34,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/test_device_order.py
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
     graphistry/tests/compute/gfql/cypher/test_where_bool_conformance.py
+    # nodeQuantile polars decline; the pandas cases also run in the core lanes
+    graphistry/tests/compute/gfql/cypher/test_graph_node_quantile.py
     graphistry/tests/compute/gfql/test_date_predicates_date32_and_params.py
     graphistry/tests/compute/gfql/cypher/test_relationship_projection_multiplicity.py
     graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
