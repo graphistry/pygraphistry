@@ -2,6 +2,8 @@
 
 This document provides a comprehensive reference for how temporal predicates serialize to JSON in the GFQL wire protocol. The wire protocol enables interoperability between Python and other systems.
 
+See [Working with Dates and Times](datetime_filtering.md) for the repeated-hour example and reader compatibility.
+
 ## Overview
 
 The wire protocol uses tagged dictionaries to preserve type information during JSON serialization. This enables:
@@ -13,7 +15,10 @@ The wire protocol uses tagged dictionaries to preserve type information during J
 **Key Concept**: Wire protocol dictionaries can be used directly in the Python API:
 
 ```python
-# These are equivalent:
+import pandas as pd
+from graphistry.compute import gt
+
+# A number, a naive timestamp and an explicit UTC instant:
 pred1 = gt(100)
 pred2 = gt(pd.Timestamp("2023-01-01"))
 pred3 = gt({"type": "datetime", "value": "2023-01-01T00:00:00", "timezone": "UTC"})
@@ -93,6 +98,7 @@ value with a required `unit`:
 ```json
 {
   "type": "Edge",
+  "direction": "forward",
   "edge_match": {
     "event_time": {
       "type": "GE",
@@ -145,10 +151,11 @@ filter2 = e_forward(edge_match={
 ```
 
 ### Wire Protocol (JSON)
+GT with datetime
+
 ```json
-// GT with datetime
 {
-    "type": "ASTNode",
+    "type": "Node",
     "filter_dict": {
         "created_at": {
             "type": "GT",
@@ -160,10 +167,14 @@ filter2 = e_forward(edge_match={
         }
     }
 }
+```
 
-// Between with datetime range
+Between with datetime range
+
+```json
 {
-    "type": "ASTNode", 
+    "type": "Edge",
+    "direction": "forward",
     "edge_match": {
         "timestamp": {
             "type": "Between",
@@ -205,7 +216,7 @@ print(json_data)
 # Deserialize from JSON
 from graphistry.compute.predicates.numeric import GT
 pred2 = GT.from_json(json_data)
-# pred2 is functionally equivalent to pred
+# Check the restored bound against the target column before relying on it.
 ```
 
 ## 2. Date-Only Comparisons
@@ -227,10 +238,11 @@ filter2 = n(filter_dict={
 ```
 
 ### Wire Protocol (JSON)
+Date equality
+
 ```json
-// Date equality
 {
-    "type": "ASTNode",
+    "type": "Node",
     "filter_dict": {
         "event_date": {
             "type": "EQ",
@@ -241,10 +253,13 @@ filter2 = n(filter_dict={
         }
     }
 }
+```
 
-// Date greater than or equal
+Date greater than or equal
+
+```json
 {
-    "type": "ASTNode",
+    "type": "Node",
     "filter_dict": {
         "start_date": {
             "type": "GE", 
@@ -284,10 +299,11 @@ filter2 = e_forward(edge_match={
 ```
 
 ### Wire Protocol (JSON)
+IsIn with times
+
 ```json
-// IsIn with times
 {
-    "type": "ASTNode",
+    "type": "Node",
     "filter_dict": {
         "event_time": {
             "type": "IsIn",
@@ -299,10 +315,14 @@ filter2 = e_forward(edge_match={
         }
     }
 }
+```
 
-// Time range
+Time range
+
+```json
 {
-    "type": "ASTNode",
+    "type": "Edge",
+    "direction": "forward",
     "edge_match": {
         "daily_schedule": {
             "type": "Between",
@@ -335,10 +355,11 @@ filter2 = n(filter_dict={
 ```
 
 ### Wire Protocol (JSON)
+Timezone-aware datetime
+
 ```json
-// Timezone-aware datetime
 {
-    "type": "ASTNode",
+    "type": "Node",
     "filter_dict": {
         "timestamp": {
             "type": "GT",
@@ -389,9 +410,11 @@ chain = g.gfql([
 ```json
 {
     "type": "Chain",
-    "queries": [
+    "chain": [
+        {"type": "Node"},
         {
-            "type": "ASTNode",
+            "type": "Edge",
+            "direction": "forward",
             "edge_match": {
                 "timestamp": {
                     "type": "GT",
@@ -408,7 +431,7 @@ chain = g.gfql([
             }
         },
         {
-            "type": "ASTNode",
+            "type": "Node",
             "filter_dict": {
                 "status": {
                     "type": "EQ",
@@ -431,7 +454,7 @@ chain = g.gfql([
             }
         },
         {
-            "type": "ASTEdge",
+            "type": "Edge",
             "direction": "forward",
             "edge_match": {
                 "type": {
@@ -481,21 +504,28 @@ dt_from_json = temporal_value_from_json(json_dt)
 ```
 
 ### Wire Protocol (JSON)
+DateTimeValue serialization
+
 ```json
-// DateTimeValue serialization
 {
     "type": "datetime",
     "value": "2023-06-15T14:30:00",
     "timezone": "Europe/London"
 }
+```
 
-// DateValue serialization
+DateValue serialization
+
+```json
 {
     "type": "date",
     "value": "2023-06-15"
 }
+```
 
-// TimeValue serialization
+TimeValue serialization
+
+```json
 {
     "type": "time",
     "value": "14:30:00"
@@ -504,52 +534,48 @@ dt_from_json = temporal_value_from_json(json_dt)
 
 ## 7. Full Round-Trip Example
 
-<!-- doc-test: xfail -->
+This example uses an explicit UTC instant. For a local timestamp and
+the corresponding IDs before and after JSON, see
+[Working with Dates and Times](datetime_filtering.md).
+
 ```python
-# 1. Create a complex query with temporal predicates
-from graphistry import n, Chain
-from graphistry.compute import gt, between, is_in
-from datetime import datetime, date, time
-import pandas as pd
-
-query = Chain([
-    n(filter_dict={
-        "created": gt(pd.Timestamp("2023-01-01")),
-        "event_date": between(date(2023, 6, 1), date(2023, 6, 30)),
-        "event_time": is_in([time(9, 0), time(12, 0), time(17, 0)])
-    })
-])
-
-# 2. Serialize to JSON
-json_query = query.to_json()
-print(json_query)
-
-# 3. Send over wire (simulated)
 import json
-wire_data = json.dumps(json_query)
-received_data = json.loads(wire_data)
+import pandas as pd
+import graphistry
+from graphistry import n, is_in
+from graphistry.compute.chain import Chain
 
-# 4. Deserialize on receiving end
-from graphistry import Chain
-reconstructed_query = Chain.from_json(received_data)
-
-# 5. Apply to graph data
-result = g.gfql(reconstructed_query.chain)
+instant = pd.Timestamp("2024-11-03T05:30:00Z")
+nodes = pd.DataFrame({"id": [1, 2], "stamp": [instant, instant + pd.Timedelta(hours=1)]})
+edges = pd.DataFrame({"s": [1], "d": [2]})
+graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+query = Chain([n(filter_dict={"stamp": is_in([instant])})])
+payload = json.dumps(query.to_json())
+restored = Chain.from_json(json.loads(payload))
+assert graph.gfql(restored)._nodes["id"].tolist() == [1]
 ```
 
 ## Wire Protocol Structure
 
 ### Temporal Value Types
 
-All temporal values in the wire protocol follow this pattern:
+For older readers use the ISO form. The numeric alternative requires a reader that supports explicit epoch units. Use the ISO form for membership values.
 
 ```typescript
 // DateTime with timezone
-interface DateTimeWire {
+interface IsoDateTimeWire {
     type: "datetime";
     value: string;      // ISO 8601 format
     timezone?: string;  // IANA timezone (default: "UTC")
 }
+
+// Only for readers supporting explicit epoch units.
+type DateTimeWire = IsoDateTimeWire | {
+    type: "datetime";
+    value: number;
+    unit: "s" | "ms";
+    timezone?: never;
+};
 
 // Date only
 interface DateWire {
@@ -583,7 +609,7 @@ interface BetweenPredicate {
 
 interface IsInPredicate {
     type: "IsIn";
-    options: Array<DateTimeWire | DateWire | TimeWire>;
+    options: Array<IsoDateTimeWire | DateWire | TimeWire>;
 }
 ```
 
@@ -591,7 +617,7 @@ interface IsInPredicate {
 
 1. **Type Safety**: Raw strings are rejected in the Python API to avoid ambiguity
 2. **Automatic Conversion**: Python datetime objects are automatically converted to appropriate temporal values
-3. **Timezone Preservation**: Timezone information is preserved through serialization
+3. **Local time**: Check naive membership filters after JSON. An omitted timezone defaults to UTC.
 4. **Tagged Format**: JSON uses tagged dictionaries to preserve type information
 5. **Direct Usage**: Wire protocol dicts can be passed directly to Python predicates
 

@@ -208,16 +208,90 @@ business_hours = g.gfql([
 
 ## Timezone Support
 
+### Two events at 01:30
+
+On 3 November 2024 in New York the clock went back an hour. Event 1
+occurred at 01:30 with offset −04:00 and event 2 at 01:30 with offset
+−05:00. Event 3 has no timestamp. To select just one event, compare
+instants. To find both occurrences of a clock reading, first convert to
+the intended zone and then remove the zone.
+
 ```python
-# Timezone-aware filtering
-tz_aware_filter = g.gfql([
-    n(filter_dict={
-        "timestamp": gt(pd.Timestamp("2023-01-01 12:00:00", tz="US/Eastern"))
-    })
-])
+import json
+import pandas as pd
+import graphistry
+from graphistry import eq, is_in, n
+from graphistry.compute.chain import Chain
+
+utc = pd.to_datetime(["2024-11-03 05:30", "2024-11-03 06:30", None], utc=True)
+events = pd.DataFrame({"id": [1, 2, 3], "stamp": utc.tz_convert("America/New_York")})
+events["local"] = events["stamp"].dt.tz_localize(None)
+edges = pd.DataFrame({"s": [1, 2], "d": [2, 3]})
+graph = graphistry.nodes(events, "id").edges(edges, "s", "d")
+
+def selected(column, predicate):
+    query = Chain([n(filter_dict={column: predicate})])
+    restored = Chain.from_json(json.loads(json.dumps(query.to_json())))
+    return [sorted(graph.gfql(q, engine="pandas")._nodes["id"]) for q in (query, restored)]
+
+clock = pd.Timestamp("2024-11-03 01:30")
+assert selected("local", eq(clock)) == [[1, 2], [1, 2]]
+assert selected("stamp", eq(utc[0])) == [[1], [1]]
+assert selected("stamp", is_in([utc[1]])) == [[2], [2]]
 ```
 
-Comparisons automatically handle timezone conversions.
+Each pair gives IDs before and after JSON. With pandas 3.0.6 and Polars
+2.2.0 on CPU, the three examples agree. The missing event matches none
+of them. On PyGraphistry revision `18dd410`, `is_in([clock])` on
+`local` instead gives IDs 1 and 2 before JSON and no IDs afterwards.
+The writer labels the naive value UTC. See
+[the membership issue](https://github.com/graphistry/pygraphistry/issues/3081)
+before relying on a local timestamp surviving a round trip.
+
+`tz_convert` preserves the instant. Assigning a zone with `tz_localize`
+interprets a wall time and needs an ambiguity choice for this hour.
+Dropping the zone loses the distinction. A missing value has no clock
+reading at all. In Arrow the validity bitmap records that separately
+from the column's timezone. For the same three values, Arrow equality
+against the first instant yields `[True, False, None]` while
+`is_in` with that instant yields `[True, False, False]`. Negating those
+masks gives different results for event 3.
+
+### Choosing a representation
+
+| Meaning | Python predicate input | Cypher constructor | Dataframe and Arrow representation |
+| --- | --- | --- | --- |
+| Calendar day | `date` or `DateValue` | `date()` | Polars Date, Arrow date32 |
+| Clock reading | `time` or `TimeValue` | `localtime()`, `time()` | Polars Time, Arrow time64. Store an offset separately if needed. |
+| Local date and time | Naive `datetime` or `pd.Timestamp` | `localdatetime()` | Naive pandas or Polars datetime, Arrow timestamp without a zone |
+| Instant | Aware `datetime` or `pd.Timestamp` | `datetime()` with an offset | Zoned pandas or Polars datetime, Arrow timestamp with a zone |
+| Elapsed time | Compute bounds with `timedelta` | `duration()` in supported expressions | pandas timedelta, Polars or Arrow duration for fixed units |
+
+These are storage choices. A column has one timezone, so preserve original
+per-row offsets separately if needed. Python datetime has microsecond
+precision. Check the column unit before converting nanosecond values to
+Python objects. Calendar months have no fixed duration.
+
+### What crosses the wire
+
+- A tagged ISO datetime without a `timezone` field defaults to UTC.
+  A string without an offset takes the specified zone. With an offset,
+  the reader converts the instant to the specified zone.
+- An explicit `"timezone": null` for local time is a **proposal**.
+  The reader at `18dd410` rejects it before execution. Check the
+  [reader compatibility examples](https://github.com/graphistry/pygraphistry/issues/3454)
+  before sending a query to a different version. Changing the server's
+  result format cannot recover information lost in the request.
+- For [numeric epochs](wire_protocol_examples.md), specify seconds or
+  milliseconds. Use ISO strings for finer precision and verify adjacent
+  values on the target reader. Avoid rounding nanosecond counts through a
+  JavaScript number.
+- Equality and membership can follow different execution paths.
+  [Cypher CPU results](https://github.com/graphistry/pygraphistry/issues/3453)
+  include a schema error for local membership against a zoned column and
+  unsupported Polars row expressions. Check support for the expression
+  and engine you use. The CPU example above makes no claim about a GPU
+  backend or a deployed server.
 
 ## Advanced Usage
 
@@ -351,12 +425,11 @@ time_filter = g.gfql([
 
 3. **Performance**: Temporal comparisons are optimized for pandas DataFrames. For large datasets, ensure your datetime columns are properly typed.
 
-4. **JSON Serialization**: When serializing queries, temporal values are automatically converted to tagged dictionaries that preserve type and timezone information.
+4. **JSON Serialization**: Check the IDs before and after JSON, especially for naive timestamps in membership filters.
 
-## Unsupported Features
+## Duration and interval queries
 
-### Duration/Interval Support
-Currently, PyGraphistry does not support duration or interval types (e.g., ISO 8601 durations like "P1D" or "PT2H"). For duration-based queries:
+Python temporal predicate dictionaries support dates, times and datetimes. The Cypher frontend supports a subset of duration expressions. For a portable predicate, compute the timestamp bounds first.
 
 ```python
 # Instead of duration literals, calculate explicit timestamps
