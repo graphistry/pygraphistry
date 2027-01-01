@@ -16,7 +16,9 @@ turned the rule into a calendar time bomb for unrelated work. Every rule still l
 renderer.
 """
 
+import base64
 import datetime
+import hashlib
 import importlib
 import json
 import os
@@ -496,10 +498,18 @@ def test_pagerank_notebook_matches_charts(payload):
         assert fragment in query
     assert 'score_cutoff = float(scored._nodes["pagerank"].quantile(0.99))' in example
     assert 'WHERE n.pagerank >= $score_cutoff' in example
-    images = [out['data'] for c in code for out in c['outputs'] if 'image/svg+xml' in out.get('data', {})]
-    assert all(image.get('image/png') for image in images)  # Static notebook viewers
-    saved = [''.join(image['image/svg+xml']) for image in images]
-    assert saved == [charts.render(name, payload) for name in ('twitter_pipeline.svg', 'gplus_pipeline.svg')]
+    # GitHub prefers SVG but strips its stylesheet. Pin each PNG together with
+    # its rendered source so changing either requires checking the new preview.
+    images = [out['data'] for c in code for out in c['outputs'] if 'data' in out]
+    assert len(images) == 2
+    for image, name, digest in zip(images, ('twitter_pipeline.svg', 'gplus_pipeline.svg'), (
+        '34b9067906f62e60688dd199a26d184c231810a2b5e73c4ad8c5c4f71ce4e2be',
+        'b2b08f877309dc8bdc7d5dc242afb1dc1193ebd9c4653beba03c290adb6e2b23',
+    )):
+        assert set(image) == {'image/png'}
+        raster = base64.b64decode(''.join(image['image/png']))
+        source = charts.render(name, payload).encode()
+        assert hashlib.sha256(source + raster).hexdigest() == digest
 
 
 def test_pagerank_navigation_scope():
