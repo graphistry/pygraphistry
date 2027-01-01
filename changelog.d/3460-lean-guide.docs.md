@@ -1,0 +1,1 @@
+- Describe how to validate standalone GFQL proofs and connect them to regression tests (#3460).

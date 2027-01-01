@@ -27,6 +27,8 @@ For GPU work include base and head SHAs, GPU, CUDA and package versions, command
 
 ## Validation
 
+<!-- For standalone Lean proofs, give the Lean version, files, commands, results and warnings here. Explain which runtime checks are inapplicable. Leave unrun boxes unchecked. -->
+
 Paste the commands you ran and the last lines of their output (not just a tick).
 
 - [ ] `./bin/lint.sh` passes
