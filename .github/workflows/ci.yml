@@ -535,6 +535,22 @@ jobs:
 
         echo "docs_only_latest=${docs_only}" >> "$GITHUB_OUTPUT"
 
+    - name: Lint all changelog fragments
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        args=()
+        # Apply PR-only example and history checks when submitting fragments.
+        # Release PRs that only consume fragments must still be able to publish.
+        if [[ -n "$BASE_SHA" ]]; then
+          changed=$(git diff --no-renames --name-only --diff-filter=AM "$BASE_SHA" HEAD -- changelog.d/)
+          if [[ -n "$changed" ]]; then
+            args=(--base "$BASE_SHA" --head HEAD)
+          fi
+        fi
+        python3 -I -S bin/changelog.py check "${args[@]}"
+
   no-plans-in-repo:
     # Reject PRs that add or modify files under plans/ (gitignored working directory).
     # Uses the PR head ref (not merge ref) to avoid false positives from
