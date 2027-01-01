@@ -1,84 +1,82 @@
-Speedup Case Study: Cypher + PageRank, GFQL vs Neo4j + GDS
-===========================================================
+Filter, PageRank and filter with GFQL and Neo4j + GDS
+=====================================================
 
 .. image:: _static/gfql-mascot.png
    :alt: GFQL mascot
    :width: 160px
    :align: right
 
-Find influential accounts by filtering a graph, running PageRank, and filtering
-again. On GPlus, GFQL ran this pipeline in :bench:`pagerank.gplus.gfql_cpu`
-with GraphBLAS on CPU and :bench:`pagerank.gplus.gfql_gpu` with cuGraph on GPU.
-Both selected the same 56,725 accounts.
+Find influential accounts and their neighbors in three steps. Keep the
+edges touching high-degree accounts, run PageRank on that subgraph, then
+keep the edges touching top-ranked accounts.
 
-.. list-table::
+On Twitter, one GFQL call handles all three steps. On GPlus, the
+two-call pipeline computes the score threshold between calls.
+
+.. list-table:: Pipeline time
    :header-rows: 1
-   :widths: 26 18 18 18 20
+   :widths: 14 24 30 32
 
-   * -
-     - Neo4j + GDS (earlier runs)
-     - GFQL CPU (GraphBLAS)
-     - GFQL GPU (cuGraph)
-     - GFQL CPU time / GPU time
-   * - **Twitter** (81,306 nodes / 2.4M edges)
-     - :bench:`pagerank.twitter.neo4j_gds`
-     - :bench:`pagerank.twitter.gfql_cpu`
-     - :bench:`pagerank.twitter.gfql_gpu`
-     - :bench:`pagerank.twitter.gfql_gpu_vs_gfql_cpu`
-   * - **GPlus** (107,614 nodes / 30M edges)
-     - :bench:`pagerank.gplus.neo4j_gds`
-     - :bench:`pagerank.gplus.gfql_cpu`
-     - :bench:`pagerank.gplus.gfql_gpu`
-     - :bench:`pagerank.gplus.gfql_gpu_vs_gfql_cpu`
+   * - Dataset
+     - Neo4j + GDS · CPU
+     - GFQL CPU · GraphBLAS
+     - GFQL GPU · cuGraph
+   * - **Twitter** (one GFQL call)
+     - :pagerank-time:`pagerank.twitter.neo4j_gds`
+     - :pagerank-time:`pagerank.twitter.gfql_cpu_single_1`
+     - :pagerank-time:`pagerank.twitter.gfql_gpu_single_1`
+   * - **GPlus** (two GFQL calls)
+     - :pagerank-time:`pagerank.gplus.neo4j_gds`
+     - :pagerank-time:`pagerank.gplus.gfql_cpu`
+     - :pagerank-time:`pagerank.gplus.gfql_gpu`
+
+Both GFQL backends start with the graph in memory on a DGX Spark.
+Neo4j + GDS also includes server round trips, marker writes and graph
+projection.
 
 .. image:: _static/filter_pagerank/twitter_pipeline.svg
-   :alt: Twitter warm pipeline time: Neo4j + GDS 11.72 s, GFQL Cypher CPU 2.00 s, GFQL Cypher GPU 0.29 s
+   :alt: Twitter pipeline times by system and hardware, listed above.
 
 .. image:: _static/filter_pagerank/gplus_pipeline.svg
-   :alt: GPlus warm pipeline time: Neo4j + GDS 354.47 s, GFQL Cypher CPU 34.47 s, GFQL Cypher GPU 2.72 s
+   :alt: GPlus pipeline times by system and hardware, listed above.
 
-The pipeline
-------------
+The Twitter query
+-----------------
 
-Start with a graph ``g`` with node columns ``id`` and ``degree`` and edge
-columns ``src`` and ``dst``. For the CPU run, convert string identifiers to
-pandas object columns before timing. The first
-query selects high-degree accounts and their neighbors, then scores the
-subgraph. The second query keeps high-scoring accounts and their neighbors.
-
-Install ``python-graphblas`` for this CPU example.
-
-.. Tested in docs/test_cpu_backend_examples.py with the GraphBLAS dependencies.
+The first block filters by degree. The second runs undirected PageRank.
+In the last block, ``nodeQuantile`` computes the 99th percentile across
+the nodes in ``g2``. The filter keeps ties and their neighbors.
 
 .. doc-test: skip
 
 .. code-block:: python
 
-   # Twitter on CPU with pandas and GraphBLAS
-   nodes = g._nodes.astype({"id": object})
-   edges = g._edges.astype({"src": object, "dst": object})
-   g = g.nodes(nodes, "id").edges(edges, "src", "dst")
-
    degree_cutoff = float(g._nodes["degree"].quantile(0.99))
-   scored = g.gfql("""
+   pagerank_quantile = 0.99
+
+   result = g.gfql("""
        GRAPH g1 = GRAPH {
-         MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff
+         MATCH (n)-[e]-(m)
+         WHERE n.degree >= $degree_cutoff
        }
-       GRAPH {
+       GRAPH g2 = GRAPH {
          USE g1
          CALL graphistry.graphblas.pagerank.write({
            directed: false, params: {damping: 0.85}
          })
        }
-   """, params={"degree_cutoff": degree_cutoff}, engine="pandas")
+       GRAPH {
+         USE g2
+         MATCH (n)-[e]-(m)
+         WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile)
+       }
+   """, params={"degree_cutoff": degree_cutoff, "pagerank_quantile": pagerank_quantile},
+       engine="pandas")
 
-   score_cutoff = float(scored._nodes["pagerank"].quantile(0.99))
-   result = scored.gfql("""
-       GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= $score_cutoff }
-   """, params={"score_cutoff": score_cutoff}, engine="pandas")
+In the :doc:`eight-account example <../demos/gfql/benchmark_filter_pagerank_cpu_gpu>`,
+**b** and **e** tie for first place. The result keeps four edges.
 
-For the GPU, skip the pandas conversion, use a cuDF graph, set ``engine="cudf"`` on both calls, and
-replace the PageRank call with the following cuGraph equivalent.
+On GPU, use ``engine="cudf"`` and swap the GraphBLAS call for cuGraph.
 
 .. code-block:: text
 
@@ -86,8 +84,34 @@ replace the PageRank call with the following cuGraph equivalent.
      directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}
    })
 
-On GPlus, use 0.995 for the degree quantile and 0.9995 for the PageRank
-quantile. Both filters include ties at the cutoff.
+.. _pagerank-method:
+.. _pagerank-provenance:
+
+.. _how-we-measured:
+
+.. container:: benchmark-details
+
+   .. raw:: html
+
+      <details><summary>Benchmark details</summary>
+
+   Twitter uses the 99th percentile for both filters. The graph and
+   degree cutoff are ready before timing. Each call includes both filters,
+   undirected PageRank and the score threshold. The GPU timer includes
+   synchronization. Each backend ran in two processes on the same machine,
+   with two warmups and five timed calls per process. We round each median
+   to milliseconds and show a range when the labels differ.
+
+   GPlus uses the 99.5th percentile for degree and the 99.95th for
+   PageRank. Its paired CPU and GPU timings cover both GFQL calls and
+   the intervening percentile calculation.
+
+   .. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830 twitter-single-cpu twitter-single-gpu
+      :pagerank-summary:
+
+   .. raw:: html
+
+      </details>
 
 .. _neo4j-analog:
 
@@ -128,39 +152,3 @@ separate in-memory graph for GDS:
    MATCH (c:Node) WHERE id(c) = cid
    MATCH (c)-[r:LINK]-(target:Node)
    SET target.final = true, r.final = true;
-
-.. _pagerank-method:
-
-How we measured
----------------
-
-- **Workload**: one pipeline (filter, PageRank, filter) on two SNAP graphs.
-- **GFQL** at `595501604 <https://github.com/graphistry/pygraphistry/commit/59550160415946555a1354a5ad75d0c9bd9291a7>`_
-  on NVIDIA GB10. We report the median of five runs after
-  two warmups. We calculate speedups from the unrounded medians.
-  Timing starts with the first filter and includes PageRank,
-  the score cutoff and the final filter. We prepared the graph in memory
-  before timing, using object strings for CPU identifiers.
-- **Results** on both devices included the same 43,065 accounts on Twitter
-  and 56,725 on GPlus.
-- **Neo4j + GDS** times come from earlier runs that included server round
-  trips, marker writes and graph projection. The Twitter measurement was
-  taken on July 28, 2026 and reused in the September 4 comparison.
-
-- **Scope**: for the four-engine CPU/GPU comparison and engine choice, see
-  :doc:`engines`. For queries from known nodes, see :ref:`gfql-adjacency-index`. For the
-  Spark GraphFrames comparison, see :doc:`benchmark_graphframes`.
-
-.. _pagerank-provenance:
-
-.. raw:: html
-
-   <details><summary>Benchmark details</summary>
-
-.. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830
-   :fields: measured_at,host
-   :disclosures:
-
-.. raw:: html
-
-   </details>

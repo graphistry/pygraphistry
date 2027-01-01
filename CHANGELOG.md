@@ -20,6 +20,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
 
+### Documentation
+
+- Compare Neo4j + GDS, GFQL on CPU with GraphBLAS and GFQL on GPU with cuGraph for Twitter and GPlus. The guide and notebook report Twitter timings on DGX Spark and NVIDIA L4 separately and explain which steps each system timed.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance

@@ -16,7 +16,9 @@ turned the rule into a calendar time bomb for unrelated work. Every rule still l
 renderer.
 """
 
+import base64
 import datetime
+import hashlib
 import importlib
 import json
 import os
@@ -442,11 +444,127 @@ def test_every_chart_draws_only_published_cells(payload):
         key
         for chart in charts.CHARTS.values()
         for bar in chart.bars
-        for key in (bar.value, bar.ratio)
+        for key in (bar.value, bar.second, bar.ratio)
         if key is not None})
     assert referenced, 'the charts reference no benchmark cell at all'
     missing = [key for key in referenced if key not in payload['cells']]
     assert not missing, 'charts draw numbers pyg-bench does not publish: ' + '; '.join(missing)
+
+
+def test_twitter_rounded_times_are_descriptive(payload):
+    svg = charts.render('twitter_pipeline.svg', payload)
+    assert '975 ms' in svg and '89–103 ms' in svg
+    assert '11.7 s' in svg and 'faster' not in svg and '<path' not in svg
+    assert 'DGX Spark' in svg and 'NVIDIA L4' not in svg
+    assert '0.63.3' not in svg
+    for field, value in [('run', 'other'), ('unit', 's'), ('comparison_allowed', True),
+                         ('board_quotable', True), ('measurement_profile', 'other'),
+                         ('value', 0), ('measurement_contract', {})]:
+        changed = json.loads(json.dumps(payload))
+        changed['cells']['pagerank.twitter.gfql_cpu_single_2'][field] = value
+        with pytest.raises(charts.ChartError):
+            charts.render('twitter_pipeline.svg', changed)
+
+
+def test_twitter_process_medians(payload):
+    import statistics
+
+    for bar in charts.CHARTS['twitter_pipeline.svg'].bars[1:]:
+        for index, key in enumerate((bar.value, bar.second)):
+            cell = payload['cells'][key]
+            observation = payload['runs'][cell['run']]['observations'][index]
+            assert observation['cell'] == f'timing-{index + 1}'
+            assert observation['warmups'] == 2 and len(observation['runs_s']) == 5
+            assert statistics.median(observation['runs_s']) == observation['median_s']
+            assert round(observation['median_s'] * 1000, cell['decimals']) == cell['value']
+
+
+def test_twitter_range_rounds_each_endpoint(payload):
+    bar = charts.CHARTS['twitter_pipeline.svg'].bars[1]
+    changed = json.loads(json.dumps(payload))
+    left, right = bar.value, bar.second
+    for a, b, expected in [(975.499, 974.501, '975 ms'), (975.501, 974.499, '974–976 ms')]:
+        changed['cells'][left]['value'] = a
+        changed['cells'][right]['value'] = b
+        assert charts.pagerank_time(changed, left, right) == expected
+        assert charts.pagerank_time(changed, right, left) == expected
+    for invalid in (float('nan'), float('inf'), -1, True):
+        changed['cells'][left]['value'] = invalid
+        with pytest.raises(charts.ChartError):
+            charts.pagerank_time(changed, left, right)
+
+
+def test_pagerank_notebook_matches_charts(payload):
+    # The docs image copies demos into the Sphinx source directory.
+    relative = os.path.join('demos', 'gfql', 'benchmark_filter_pagerank_cpu_gpu.ipynb')
+    notebook = os.path.join(DOCS_DIR, '..', relative)
+    if not os.path.isfile(notebook):
+        notebook = os.path.join(SOURCE_DIR, relative)
+    with open(notebook, encoding='utf-8') as stream:
+        cells = json.load(stream)['cells']
+    gpu_call = ('CALL graphistry.cugraph.pagerank.write('
+                '{directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}})')
+    table = '\n'.join(''.join(c['source']) for c in cells if c['cell_type'] == 'markdown')
+    assert gpu_call in table
+    ratio = payload['cells']['pagerank.gplus.gfql_gpu_vs_gfql_cpu']
+    assert ratio['comparison_allowed'] is True
+    assert bench.format_cell(ratio).replace('x', '×') in table
+    for dataset, name in (('Twitter', 'twitter_pipeline.svg'), ('GPlus', 'gplus_pipeline.svg')):
+        row, = [line for line in table.splitlines() if line.startswith('| ' + dataset + ' |')]
+        edges = row.split('|')[2].strip()
+        assert edges + ' edges' in charts.render(name, payload)
+        times = [cell.strip().split(' on ')[0] for cell in row.split('|')[3:-1]]
+        assert times == [charts.pagerank_time(payload, bar.value, bar.second)
+                         for bar in charts.CHARTS[name].bars]
+        for text in ('GB10', '2026', 'Dec 31', 'warmups', 'process median', '0.63.4', '56,725'):
+            assert text not in table and text not in charts.render(name, payload)
+    code = [c for c in cells if c['cell_type'] == 'code']
+    example = '\n'.join(''.join(c['source']) for c in code)
+    query, = [''.join(c['source']) for c in code if ''.join(c['source']).startswith('result = g.gfql(')]
+    for fragment in ('GRAPH g1 = GRAPH {', 'GRAPH g2 = GRAPH {', 'USE g1', 'USE g2',
+                     'graphistry.graphblas.pagerank.write', '$degree_cutoff', '$pagerank_quantile'):
+        assert fragment in query
+    assert example.count('.gfql(') == 1
+    assert 'WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile)' in query
+    assert 'pagerank_quantile = 0.99' in example
+    assert 'two GFQL calls' in table and 'one GFQL call' in table
+    # GitHub prefers SVG but strips its stylesheet. Pin each PNG together with
+    # its rendered source so changing either requires checking the new preview.
+    images = [out['data'] for c in code for out in c['outputs'] if 'data' in out]
+    assert len(images) == 2
+    for image, name, digest in zip(images, ('twitter_pipeline.svg', 'gplus_pipeline.svg'), (
+        '59551699ce9e4a45f7e55ad90af84d0bff1da3c7cb8140f263121561931c36a1',
+        '40eab4f08e8c9bac4ca496f25208dada571a4605d234323f0146add08cc60d76',
+    )):
+        assert set(image) == {'image/png'}
+        raster = base64.b64decode(''.join(image['image/png']))
+        source = charts.render(name, payload).encode()
+        assert hashlib.sha256(source + raster).hexdigest() == digest
+
+
+def test_pagerank_navigation_scope():
+    # A doc role may wrap between title and target. A toctree title
+    # occupies one indented line without backticks.
+    role = re.compile(r':doc:`([^`]+)`')
+    entry = re.compile(r'^[ \t]+([^`<>\n]+<[^<>\n]+>)[ \t]*$', re.MULTILINE)
+    target = re.compile(r'(?:^|<)(?:[^<>\s]*/)?benchmark_filter_pagerank>?$')
+    roles, entries = set(), set()
+    misleading = []
+    for path in _rst_sources():
+        with open(path, encoding='utf-8') as stream:
+            text = stream.read()
+        for pattern, pages in ((role, roles), (entry, entries)):
+            for link in pattern.findall(text):
+                label = ' '.join(link.split())
+                if target.search(label):
+                    page = os.path.relpath(path, SOURCE_DIR).replace(os.sep, '/')
+                    pages.add(page)
+                    if 'speedup' in label.lower():
+                        misleading.append((page, label))
+    assert not misleading, misleading
+    assert 'gfql/index.rst' in entries
+    assert {'gfql/index.rst', 'gfql/overview.rst', 'gfql/perf/index.rst',
+            'gfql/performance.rst'} <= roles
 
 
 def test_a_chart_over_an_unpublished_cell_fails(payload):
@@ -802,6 +920,29 @@ def test_pagerank_times_render_without_hover_annotations(monkeypatch, payload):
         assert messages == [] and len(nodes) == 1
         assert isinstance(nodes[0], extension.nodes.literal)
         assert nodes[0].astext() == expected
+    assert not state.problems
+
+
+def test_pagerank_table_uses_chart_times_and_checks_both_observations(monkeypatch, payload):
+    pytest.importorskip('sphinx')
+    extension = importlib.import_module('gfql_bench')
+    state = bench.State(payload, datetime.date.today())
+    monkeypatch.setattr(extension, '_state', lambda: state)
+    env = types.SimpleNamespace(docname='gfql/benchmark_filter_pagerank')
+    settings = types.SimpleNamespace(env=env)
+    inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=settings))
+    with open(os.path.join(SOURCE_DIR, 'gfql', 'benchmark_filter_pagerank.rst'), encoding='utf-8') as f:
+        page = f.read()
+    keys = re.findall(r':pagerank-time:`([^`]+)`', page)
+    bars = [bar for chart in charts.CHARTS.values() for bar in chart.bars]
+    assert keys == [bar.value for bar in bars]
+    times = []
+    for key in keys:
+        nodes, messages = extension._pagerank_time_role('pagerank-time', key, key, 1, inliner)
+        assert not messages
+        times.append(nodes[0].astext())
+    assert times == ['11.7 s', '975 ms', '89–103 ms', '354 s', '34.5 s', '2.72 s']
+    assert state.refs[env.docname] == [k for bar in bars for k in (bar.value, bar.second) if k]
     assert not state.problems
 
 

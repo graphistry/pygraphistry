@@ -260,8 +260,12 @@ def check_pagerank_pipeline(repo: Path) -> None:
     nodes = pd.DataFrame({"id": list("abcdefgh"), "degree": [1, 2, 2, 2, 2, 1, 1, 1]})
     ns = {"g": graphistry.edges(edges, "src", "dst").nodes(nodes, "id")}
     exec(compile(block.source, f"{path}:{block.line}", "exec"), ns)
-    for stage, pairs in (("scored", ["ab", "bc", "cd", "de", "ef"]), ("result", ["ab", "bc", "de", "ef"])):
-        graph = ns[stage]
+    pipeline = ns["influential_neighbors"]
+    scored = pipeline(ns["g"], degree_cutoff=2, score_cutoff=0.0)
+    cutoff = float(scored._nodes["pagerank"].quantile(0.99))
+    result = pipeline(ns["g"], degree_cutoff=2, score_cutoff=cutoff)
+    for stage, graph, pairs in (("scored", scored, ["ab", "bc", "cd", "de", "ef"]),
+                                ("result", result, ["ab", "bc", "de", "ef"])):
         if sorted(graph._nodes["id"]) != list("abcdef"):
             raise AssertionError(f"Unexpected accounts after {stage}")
         actual = sorted(zip(graph._edges["src"], graph._edges["dst"]))

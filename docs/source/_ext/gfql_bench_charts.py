@@ -2,8 +2,8 @@
 
 The charts on ``gfql/benchmark_filter_pagerank.rst`` are static SVGs, but they are not
 hand-drawn: every bar length and every figure printed on them comes from a cell of
-``docs/source/_data/gfql_benchmarks.json``, through the same ``format_cell`` the
-``:bench:`` role uses. ``docs/test_bench_numbers.py`` re-renders them and fails if a
+``docs/source/_data/gfql_benchmarks.json``, using the same time labels as the
+``:pagerank-time:`` role. ``docs/test_bench_numbers.py`` re-renders them and fails if a
 committed file differs, so a chart cannot go on asserting a number the artifact no longer
 publishes - which is exactly how withdrawn figures survived on this page as glyph paths.
 
@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import math
 import os
+import sys
 from collections import OrderedDict
 from collections.abc import Sequence
 from typing import NamedTuple
@@ -79,6 +81,7 @@ class Bar(NamedTuple):
     value: str | None
     ratio: str | None = None
     note: str = ''
+    second: str | None = None
 
 
 class Chart(NamedTuple):
@@ -91,28 +94,25 @@ class Chart(NamedTuple):
 CHARTS: dict[str, Chart] = OrderedDict((
     ('twitter_pipeline.svg', Chart(
         title='Twitter: 81,306 nodes / 2.4M edges',
-        subtitle='Warm pipeline \u2014 search, PageRank, search. Lower is better.',
+        subtitle='One GFQL call · Filter by degree, run PageRank, then filter by score',
         bars=(
-            Bar('Neo4j + GDS (earlier run)', 'neo', 'pagerank.twitter.neo4j_gds'),
-            Bar('GFQL Cypher on CPU (pandas + GraphBLAS)', 'cpu',
-                'pagerank.twitter.gfql_cpu'),
-            Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
-                'pagerank.twitter.gfql_gpu', 'pagerank.twitter.gfql_gpu_vs_gfql_cpu',
-                'faster than the GFQL CPU path'),
+            Bar('Neo4j + GDS · DGX Spark CPU', 'neo', 'pagerank.twitter.neo4j_gds'),
+            Bar('GFQL · GraphBLAS · DGX Spark CPU', 'cpu',
+                'pagerank.twitter.gfql_cpu_single_1', second='pagerank.twitter.gfql_cpu_single_2'),
+            Bar('GFQL · cuGraph · DGX Spark GPU', 'gpu',
+                'pagerank.twitter.gfql_gpu_single_1', second='pagerank.twitter.gfql_gpu_single_2'),
         ),
-        foot='GFQL times are medians of five runs after two warmups.',
+        foot='GFQL starts in memory. Neo4j + GDS includes server calls, writes and projection.',
     )),
     ('gplus_pipeline.svg', Chart(
         title='GPlus: 107,614 nodes / 30M edges',
-        subtitle='Warm pipeline \u2014 search, PageRank, search. Lower is better.',
+        subtitle='Two GFQL calls · Filter by degree, run PageRank, then filter by score',
         bars=(
-            Bar('Neo4j + GDS (earlier run)', 'neo', 'pagerank.gplus.neo4j_gds'),
-            Bar('GFQL Cypher on CPU (pandas + GraphBLAS)', 'cpu', 'pagerank.gplus.gfql_cpu'),
-            Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
-                'pagerank.gplus.gfql_gpu', 'pagerank.gplus.gfql_gpu_vs_gfql_cpu',
-                'faster than the GFQL CPU path'),
+            Bar('Neo4j + GDS · DGX Spark CPU', 'neo', 'pagerank.gplus.neo4j_gds'),
+            Bar('GFQL · GraphBLAS · DGX Spark CPU', 'cpu', 'pagerank.gplus.gfql_cpu'),
+            Bar('GFQL · cuGraph · DGX Spark GPU', 'gpu', 'pagerank.gplus.gfql_gpu'),
         ),
-        foot='GFQL times are medians of five runs after two warmups.',
+        foot='GFQL starts in memory. Neo4j + GDS includes server calls, writes and projection.',
     )),
 ))
 
@@ -156,6 +156,40 @@ def _bar_path(x: float, y: float, width: float, height: float) -> str:
         b=_num(y + height - radius))
 
 
+def pagerank_time(payload: JSONObject, first: str, second: str | None = None) -> str:
+    """Show both process medians as a range unless they round to the same millisecond."""
+    def compact(key: str) -> str:
+        value = _seconds(payload, key)
+        unit = _cell(payload, key)['unit']
+        if unit == 'ms':
+            return f'{value:.0f} ms'
+        if unit != 's':
+            raise ChartError('Expected a time in seconds or milliseconds')
+        digits = 2 if value < 10 else 1 if value < 100 else 0
+        return f'{value:.{digits}f} s'
+
+    left = _cell(payload, first)
+    if second is None:
+        if left.get('comparison_allowed') is False:
+            raise ChartError('Expected both descriptive observations')
+        return compact(first)
+    right = _cell(payload, second)
+    for field in ('run', 'unit', 'engine', 'measurement_profile', 'measurement_contract'):
+        if left[field] != right[field]:
+            raise ChartError('Process medians disagree on ' + field)
+    if first == second or any(c.get(key) is not False for c in (left, right)
+                              for key in ('board_quotable', 'comparison_allowed')):
+        raise ChartError('Expected two descriptive measurements')
+    if left['unit'] != 'ms' or left['measurement_profile'] != 'filter-pagerank-resident-single-v1':
+        raise ChartError('Expected single-call times in milliseconds')
+    values = sorted(_seconds(payload, key) for key in (first, second))
+    if not all(math.isfinite(value) and value > 0 for value in values):
+        raise ChartError('Expected positive finite times')
+    low, high = (round(value) for value in values)
+    return f'{low} ms' if low == high else f'{low}–{high} ms'
+
+
+
 def render(name: str, payload: JSONObject, today: datetime.date | None = None) -> str:
     """Render one chart to SVG text."""
     chart = CHARTS[name]
@@ -180,6 +214,16 @@ def render(name: str, payload: JSONObject, today: datetime.date | None = None) -
     for index, bar in enumerate(chart.bars):
         row_top = HEADER_H + index * ROW_H
         bar_top = row_top + 20
+        # Show the Twitter observations without implying a common speedup baseline.
+        if name == 'twitter_pipeline.svg' and bar.value:
+            label = pagerank_time(payload, bar.value, bar.second)
+            out.append('<rect class="{}" x="{}" y="{}" width="5" height="32" rx="2"/>'.format(
+                bar.tone, PAD, row_top))
+            out.append('<text class="n" x="{}" y="{}">{}</text>'.format(
+                PAD + 16, row_top + 21, _esc(bar.label)))
+            out.append('<text class="t" text-anchor="end" x="{}" y="{}">{}</text>'.format(
+                WIDTH - PAD, row_top + 21, _esc(label)))
+            continue
         out.append('<text class="a" x="{}" y="{}">{}</text>'.format(
             PAD + 1, row_top + 11, _esc(bar.label)))
 
@@ -197,7 +241,7 @@ def render(name: str, payload: JSONObject, today: datetime.date | None = None) -
             bar.tone, _bar_path(PAD, bar_top, width, BAR_H)))
 
         spans = ['<tspan class="n">{}</tspan>'.format(
-            _esc(format_cell(_cell(payload, bar.value))))]
+            _esc(pagerank_time(payload, bar.value, bar.second)))]
         if bar.ratio is not None:
             spans.append('<tspan class="a" dx="11">{}</tspan>'.format(
                 _esc('{} {}'.format(format_cell(_cell(payload, bar.ratio)), bar.note))))
@@ -455,12 +499,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'w', encoding='utf-8') as handle:
                 handle.write(svg)
-            print('[wrote] {}'.format(path))
+            sys.stdout.write('[wrote] {}\n'.format(path))
     if args.write:
         return 0
     for name in stale:
-        print('[stale] {}'.format(name))
-    print('{} of {} charts differ from the published numbers'.format(
+        sys.stdout.write('[stale] {}\n'.format(name))
+    sys.stdout.write('{} of {} charts differ from the published numbers\n'.format(
         len(stale), len(CHARTS) + len(GF_CHARTS)))
     return 1 if stale else 0
 

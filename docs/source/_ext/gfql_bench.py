@@ -27,11 +27,13 @@ from typing import Dict, List, Optional, Tuple
 from docutils import nodes
 from docutils.parsers.rst import Directive, directives
 from docutils.parsers.rst.states import Inliner
+from sphinx import addnodes
 from sphinx.application import Sphinx
 from sphinx.environment import BuildEnvironment
 from sphinx.errors import SphinxError
 from sphinx.util import logging as sphinx_logging
 
+from gfql_bench_charts import CHARTS, pagerank_time
 from gfql_bench_data import (
     BenchDataError,
     format_tally,
@@ -92,6 +94,29 @@ def _bench_role(diagnostic: bool):
     return role
 
 
+def _pagerank_time_role(name: str, rawtext: str, key: str, lineno: int, inliner: Inliner,
+                        options=None, content=None) -> RoleResult:
+    """Use the same cells and rounding as the corresponding chart row."""
+    state = _state()
+    docname = inliner.document.settings.env.docname
+    bar = next((bar for chart in CHARTS.values() for bar in chart.bars if bar.value == key), None)
+    if bar is None:
+        raise BenchNumberError(f'No PageRank chart row for {key}')
+    diagnostic = bar.second is not None
+    for source in (key, bar.second):
+        if source is None:
+            continue
+        cell = check_reference(state, source, docname, lineno, diagnostic)
+        if cell is None:
+            raise BenchNumberError(f'Missing PageRank time for {source}')
+        if source in state.stale_keys:
+            _log_stale(state, str(cell['run']))
+    text = pagerank_time(state.payload, key, bar.second)
+    if diagnostic:
+        return [nodes.abbreviation(rawtext, text, explanation='Diagnostic timing. See Benchmark details.')], []
+    return [nodes.literal(rawtext, text)], []
+
+
 def _tally_role(name: str, rawtext: str, text: str, lineno: int, inliner: Inliner,
                 options=None, content=None) -> RoleResult:
     """``:bench-tally:`<prefix>|<engine>|<competitor>``` -> "N of M" from published cells."""
@@ -121,14 +146,16 @@ class BenchProvenance(Directive):
     ``:disclosures:`` flag folds every disclosure attached to a number this page prints
     into the same block, in place of a separate ``bench-disclosures``. ``:fields:`` narrows
     the block to a named subset, in the order given; an unknown name is an error rather
-    than a silently dropped row.
+    than a silently dropped row. The pipeline page uses ``:pagerank-summary:`` to link
+    the complete source records and disclosures alongside a short scope note.
     """
 
     required_arguments = 1
     optional_arguments = 8
     final_argument_whitespace = False
     has_content = False
-    option_spec = {'disclosures': directives.flag, 'fields': directives.unchanged}
+    option_spec = {'disclosures': directives.flag, 'fields': directives.unchanged,
+                   'pagerank-summary': directives.flag}
 
     FIELDS = [
         ('measured_at', 'Measured'),
@@ -165,6 +192,17 @@ class BenchProvenance(Directive):
                 logger.warning('[gfql-bench] %s', message)
                 return []
             runs.append(run)
+        if 'pagerank-summary' in self.options:
+            if docname != 'gfql/benchmark_filter_pagerank':
+                raise BenchNumberError('The PageRank summary belongs on the pipeline page')
+            # Keep the full run provenance and disclosures available with the page.
+            link = addnodes.download_reference(
+                '', 'Download the timings, sources and measurement limits',
+                reftarget='../_data/gfql_benchmarks.json', refexplicit=True)
+            state.disclosed.append(docname)
+            note = nodes.paragraph(text='Twitter timings apply only to the hardware shown. ')
+            note += link
+            return [note]
         spec = self.FIELDS if len(runs) == 1 else self.MERGED_FIELDS
         wanted = [f.strip() for f in self.options.get('fields', '').split(',') if f.strip()]
         if wanted:
@@ -413,6 +451,7 @@ def _on_build_finished(app: Sphinx, exception: Optional[Exception]) -> None:
 def setup(app: Sphinx) -> Dict[str, object]:
     app.add_role('bench', _bench_role(diagnostic=False))
     app.add_role('bench-diag', _bench_role(diagnostic=True))
+    app.add_role('pagerank-time', _pagerank_time_role)
     app.add_role('bench-tally', _tally_role)
     app.add_directive('bench-provenance', BenchProvenance)
     app.add_directive('bench-disclosures', BenchDisclosures)

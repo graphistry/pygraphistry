@@ -4819,11 +4819,187 @@
         "pagerank.gplus.gfql_gpu",
         "pagerank.gplus.gfql_cpu"
       ]
+    },
+    "pagerank.twitter.gfql_cpu_0634_ab": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "These measurements describe the listed releases and machine only.",
+        "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "cpu-0634-20261231",
+      "status": "ok",
+      "unit": "s",
+      "value": 0.891,
+      "workload": "Twitter filter, PageRank, filter AB-2-B"
+    },
+    "pagerank.twitter.gfql_cpu_0634_ba": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "These measurements describe the listed releases and machine only.",
+        "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "cpu-0634-20261231",
+      "status": "ok",
+      "unit": "s",
+      "value": 0.892,
+      "workload": "Twitter filter, PageRank, filter BA-1-B"
+    },
+    "pagerank.twitter.gfql_gpu_0634_ab": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 2,
+      "disclosures": [
+        "Descriptive measurements on this L4 only.",
+        "Host checks were up to 22.932 seconds apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL cuGraph",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "gpu-0634-20261231",
+      "status": "ok",
+      "unit": "ms",
+      "value": 89.63,
+      "workload": "Twitter filter, PageRank, filter AB-2-B"
+    },
+    "pagerank.twitter.gfql_gpu_0634_ba": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 2,
+      "disclosures": [
+        "Descriptive measurements on this L4 only.",
+        "Host checks were up to 22.932 seconds apart. Activity between samples may have gone undetected."
+      ],
+      "engine": "GFQL cuGraph",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655"
+      },
+      "measurement_profile": "filter-pagerank-resident-in-process",
+      "run": "gpu-0634-20261231",
+      "status": "ok",
+      "unit": "ms",
+      "value": 90.22,
+      "workload": "Twitter filter, PageRank, filter BA-1-B"
+    },
+    "pagerank.twitter.gfql_cpu_single_1": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "The performance lock was held. Endpoint checks found no contention, but activity between checks could go undetected. Continuous quiet was not established.",
+        "Descriptive timings on the listed hardware only."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "7a9d3fa5208196d1f4b804d410f383505aa49907"
+      },
+      "measurement_profile": "filter-pagerank-resident-single-v1",
+      "run": "twitter-single-cpu",
+      "status": "ok",
+      "unit": "ms",
+      "value": 974.554,
+      "workload": "Twitter filter, PageRank, filter timing-1"
+    },
+    "pagerank.twitter.gfql_cpu_single_2": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "The performance lock was held. Endpoint checks found no contention, but activity between checks could go undetected. Continuous quiet was not established.",
+        "Descriptive timings on the listed hardware only."
+      ],
+      "engine": "GFQL GraphBLAS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "7a9d3fa5208196d1f4b804d410f383505aa49907"
+      },
+      "measurement_profile": "filter-pagerank-resident-single-v1",
+      "run": "twitter-single-cpu",
+      "status": "ok",
+      "unit": "ms",
+      "value": 975.258,
+      "workload": "Twitter filter, PageRank, filter timing-2"
+    },
+    "pagerank.twitter.gfql_gpu_single_1": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "The performance lock was held. Endpoint checks found no contention, but activity between checks could go undetected. Continuous quiet was not established.",
+        "Descriptive timings on the listed hardware only."
+      ],
+      "engine": "GFQL cuGraph",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "7a9d3fa5208196d1f4b804d410f383505aa49907"
+      },
+      "measurement_profile": "filter-pagerank-resident-single-v1",
+      "run": "twitter-single-gpu",
+      "status": "ok",
+      "unit": "ms",
+      "value": 102.984,
+      "workload": "Twitter filter, PageRank, filter timing-1"
+    },
+    "pagerank.twitter.gfql_gpu_single_2": {
+      "board_quotable": false,
+      "comparison_allowed": false,
+      "decimals": 3,
+      "disclosures": [
+        "The performance lock was held. Endpoint checks found no contention, but activity between checks could go undetected. Continuous quiet was not established.",
+        "Descriptive timings on the listed hardware only."
+      ],
+      "engine": "GFQL cuGraph",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "7a9d3fa5208196d1f4b804d410f383505aa49907"
+      },
+      "measurement_profile": "filter-pagerank-resident-single-v1",
+      "run": "twitter-single-gpu",
+      "status": "ok",
+      "unit": "ms",
+      "value": 89.055,
+      "workload": "Twitter filter, PageRank, filter timing-2"
     }
   },
   "contract_version": 5,
-  "generated_at": "2026-12-29T05:47:08Z",
-  "generated_by": "PyGraphistry docs, PageRank update over graphistry/pyg-bench 21fb914fb4144c07e22afc1e340f20f8bdec03dc scripts/export_docs_numbers.py",
+  "generated_at": "2027-01-01T01:27:19Z",
+  "generated_by": "PyGraphistry docs, PageRank update over graphistry/pyg-bench 21fb914fb4144c07e22afc1e340f20f8bdec03dc scripts/export_docs_numbers.py. Twitter overlay from graphistry/pyg-bench 1db84e52e550b99b6c4b6395834a4d05954f3e2f, exported from 9d7ea95f97fcaa3d86cc65592a6c97f2fdf11d87 via scripts/export_docs_numbers.py. Single-call Twitter overlay from graphistry/pyg-bench 918f28ac244a989e574b57522964950bb515925b, exported from 8d285136a1d27caf90cd4afb6811df721ad15e76 via scripts/export_docs_numbers.py.",
   "policy": {
     "accepted_regressions": [],
     "remeasure_issue": "https://github.com/graphistry/pyg-bench/issues/338",
@@ -5018,6 +5194,199 @@
       "dataset": "SNAP twitter_combined (81,306 nodes / 2,420,766 edges) and gplus_combined (107,614 nodes / 30,494,866 edges); sha256 of each source file is recorded in the arm artifacts",
       "artifact": "filter-pagerank-0631-20261229.json",
       "row_validation": "Final selected node ID hashes, node counts and edge counts agree across CPU and GPU for each graph."
+    },
+    "cpu-0634-20261231": {
+      "artifact": "results/twitter-pagerank-cpu-20261231/cpu-0634-20261231.json",
+      "dataset": "SNAP Twitter",
+      "harness_overlay": "results/twitter-pagerank-cpu-20261231/drivers.json",
+      "harness_overlay_sha256": "1eb586675a1155c25798b4915aca9161d7e43b128894fc9df53ebd8b23846e71",
+      "host": "DGX Spark CPU, 20 logical CPUs",
+      "isolation_scope": "The host passed the sampled Twitter checks. Observations were up to 20.153 s apart. Activity between samples may have gone undetected.",
+      "manifest_sha256": "47141c7cc4ad28d9ef18e24c6ee9dbb60651203832d8acfa8812a1a618ca8ad1",
+      "measured_at": "2026-12-31",
+      "perf_lock_held": true,
+      "pyg_bench_commit": "2368005610e0017024ec57ca889e17222174e612",
+      "pygraphistry_commit": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655",
+      "quiet_host": true,
+      "reps": "Five trials after two warmups in each process.",
+      "review_file": "results/twitter-pagerank-cpu-20261231/review.json",
+      "review_sha256": "fdd21e8c5ebf63cd25fa28172487a912916b74627daa375c0b133321e1a6e685",
+      "row_validation": "Saved scores and final node IDs checked across both orders.",
+      "runtime": "pandas 3.0.6, GraphBLAS 2026.11.0"
+    },
+    "gpu-0634-20261231": {
+      "artifact": "results/twitter-pagerank-gpu-20261231/gpu-0634-20261231.json",
+      "dataset": "SNAP Twitter",
+      "harness_overlay": "results/twitter-pagerank-gpu-20261231/drivers.json",
+      "harness_overlay_sha256": "1e42a39b46514ce51b2c95b4f88ca27f65a6ec0af455d4fd0bf61b08b1709827",
+      "host": "NVIDIA L4 (g2-standard-8)",
+      "isolation_scope": "Host checks were up to 22.932 seconds apart. Activity between samples may have gone undetected.",
+      "manifest_sha256": "362d64e6aee06645082e646d8e6b639d8c55812b4c8992b82f01002526e75061",
+      "measured_at": "2026-12-31",
+      "perf_lock_held": true,
+      "pyg_bench_commit": "2368005610e0017024ec57ca889e17222174e612",
+      "pygraphistry_commit": "d637aca143de5d803fcdfc0cd3f2ceb18eac1655",
+      "quiet_host": true,
+      "raw_quiet": null,
+      "reps": "Five trials after two warmups in each process.",
+      "review_file": "results/twitter-pagerank-gpu-20261231/review.json",
+      "review_sha256": "ed729b7513053027d7dde3802867050acf61ef84e9ede047aec441cb9a910969",
+      "row_validation": "All 44,273 scores passed parity against the CPU reference. The same 43,065 final IDs were selected.",
+      "runtime": "cuDF 26.02.01, cuGraph 26.02.00"
+    },
+    "twitter-single-cpu": {
+      "artifact": "results/twitter-pagerank-single/cpu.json",
+      "artifact_sha256": "36c751fc9c3d79686814ec6af72f1963a63dafb00b1fa04b335f149fdb26a05d",
+      "dataset": "SNAP Twitter",
+      "host": "DGX Spark",
+      "image": "sha256:085372276a5bce4c87a35094429d9c47eb043f2391b47dc8dc65110f611d451f",
+      "isolation_scope": "The performance lock was held. Endpoint checks found no contention, but activity between checks could go undetected. Continuous quiet was not established.",
+      "measured_at": "2027-01-01",
+      "modules": {
+        "pagerank_polars.py": "126a4ddc5f3d122b2bb1b1fc56ad0af97188017139e8ccf8d2f989e3e8c44df5",
+        "pipeline_gfql.py": "c755990f306fe38fc99116692b974464531eb7eed49be82dd298b1186a4b6d00",
+        "resident.py": "545514219b3f6e7c4426f955093cca747bee6ac9e0c4586f5d362e1bda913776"
+      },
+      "observations": [
+        {
+          "cell": "timing-1",
+          "median_s": 0.974554485,
+          "runs_s": [
+            0.974554485,
+            0.976352838,
+            0.970170225,
+            0.945660354,
+            1.017834463
+          ],
+          "warmups": 2
+        },
+        {
+          "cell": "timing-2",
+          "median_s": 0.975258257,
+          "runs_s": [
+            0.98345159,
+            0.975258257,
+            0.976050305,
+            0.967749627,
+            0.971546126
+          ],
+          "warmups": 2
+        }
+      ],
+      "params": {
+        "degree_cutoff": 658.9499999999971,
+        "pagerank_quantile": 0.99
+      },
+      "perf_lock_held": true,
+      "preparation": "published",
+      "pyg_bench_commit": "b9af21faa1aeea38262c89ae61d38b61fdd95c76",
+      "pygraphistry_commit": "7a9d3fa5208196d1f4b804d410f383505aa49907",
+      "query": "GRAPH g1 = GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff } GRAPH g2 = GRAPH { USE g1 CALL graphistry.graphblas.pagerank.write({directed: false, params: {damping: 0.85}}) } GRAPH { USE g2 MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }",
+      "quiet": null,
+      "quiet_host": false,
+      "representation": "object",
+      "reps": "Five timed calls after two warmups per process.",
+      "row_validation": "CPU and GPU matched on 443 winners, 43065 returned nodes and 667609 directed edges including multiplicity. Maximum absolute score difference 2.26e-17.",
+      "runtime": "pandas 3.0.6, GraphBLAS 2026.11.0",
+      "sha256": {
+        "dataset": "d9f99b0e6a53b9204b8c215f41b3c10fb99a1e1e783858c012b06d0d3d4bd129",
+        "engine_archive": "9a6a1107b64bd1aca6b7ea6d88c9a8f32a060f64f99cce84b6dd396a8dd9a60e",
+        "engine_tree": "906001a02da92243dbc87a7520962a0be7499cd66c2cc338bc32fe4fa32d2090",
+        "entry": "8041d1a37a8649d504c59f691505e23c0a63c75cdc2cddab9dfdbe6c4f8b7cb5",
+        "gate_manifest": "592d7fb2fd98c86e41d4a0b0f5889ae68ae1c4b8da480328ac1792b7ee86a560",
+        "guard": "3519b07c8a406b30f0bddd76164b30824090c2859112d225b7431db59abb7514",
+        "packet": "adfc9fc384e0e9a3bf94861f226bf6b241836e5ba3c433d6995a19d1c7818c18",
+        "parity": "1e62c16d20dd80829ec937274deb99d6ab10cc19a1bf58e666d02d2c1ac55059",
+        "proof": "77951a857207c01b3c6230c3acb83f3ca26a72db1cbc6829685fb036c0624e16",
+        "timing_manifest": "e6f17189a0dc2d1521b25277ceb9d93b23aea9639e1f3e26be2ba5c504a773e4",
+        "validator": "93f625e7ee07c881f96c035f2b6ecf718275c3d34a0e6551b8615950ed4eb55e"
+      },
+      "versions": {
+        "graphblas": "2026.11.0",
+        "numpy": "2.4.6",
+        "pandas": "3.0.6",
+        "suitesparse-graphblas": "10.5.3.0"
+      }
+    },
+    "twitter-single-gpu": {
+      "artifact": "results/twitter-pagerank-single/gpu.json",
+      "artifact_sha256": "61dee293170fa1fba2095198903fcc6f735994e1250222d87e45540c358255db",
+      "dataset": "SNAP Twitter",
+      "host": "DGX Spark",
+      "image": "sha256:085372276a5bce4c87a35094429d9c47eb043f2391b47dc8dc65110f611d451f",
+      "isolation_scope": "The performance lock was held. Endpoint checks found no contention, but activity between checks could go undetected. Continuous quiet was not established.",
+      "measured_at": "2027-01-01",
+      "modules": {
+        "pagerank_polars.py": "126a4ddc5f3d122b2bb1b1fc56ad0af97188017139e8ccf8d2f989e3e8c44df5",
+        "pipeline_gfql.py": "c755990f306fe38fc99116692b974464531eb7eed49be82dd298b1186a4b6d00",
+        "resident.py": "545514219b3f6e7c4426f955093cca747bee6ac9e0c4586f5d362e1bda913776"
+      },
+      "observations": [
+        {
+          "cell": "timing-1",
+          "median_s": 0.102984256,
+          "runs_s": [
+            0.103458302,
+            0.102962529,
+            0.102984256,
+            0.103133616,
+            0.102917633
+          ],
+          "warmups": 2
+        },
+        {
+          "cell": "timing-2",
+          "median_s": 0.089054707,
+          "runs_s": [
+            0.089053299,
+            0.089355745,
+            0.088978628,
+            0.089164082,
+            0.089054707
+          ],
+          "warmups": 2
+        }
+      ],
+      "params": {
+        "degree_cutoff": 658.9499999999971,
+        "pagerank_quantile": 0.99
+      },
+      "perf_lock_held": true,
+      "preparation": "ordered-cuDF",
+      "pyg_bench_commit": "b9af21faa1aeea38262c89ae61d38b61fdd95c76",
+      "pygraphistry_commit": "7a9d3fa5208196d1f4b804d410f383505aa49907",
+      "query": "GRAPH g1 = GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff } GRAPH g2 = GRAPH { USE g1 CALL graphistry.cugraph.pagerank.write({directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}}) } GRAPH { USE g2 MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }",
+      "quiet": null,
+      "quiet_host": false,
+      "representation": "native-int64",
+      "reps": "Five timed calls after two warmups per process.",
+      "row_validation": "CPU and GPU matched on 443 winners, 43065 returned nodes and 667609 directed edges including multiplicity. Maximum absolute score difference 2.26e-17.",
+      "runtime": "cuDF 26.10.02, cuGraph 26.10.00",
+      "sha256": {
+        "dataset": "d9f99b0e6a53b9204b8c215f41b3c10fb99a1e1e783858c012b06d0d3d4bd129",
+        "engine_archive": "9a6a1107b64bd1aca6b7ea6d88c9a8f32a060f64f99cce84b6dd396a8dd9a60e",
+        "engine_tree": "906001a02da92243dbc87a7520962a0be7499cd66c2cc338bc32fe4fa32d2090",
+        "entry": "b3bcbf871b3484d7276190437f6ce24a27b89dcae1eb344a84d735313f84d7fd",
+        "gate_archive": "404e9111b9d2081565db577cf3b208b135b61fbfdd3af2bf8ac1de236129a837",
+        "guard": "3519b07c8a406b30f0bddd76164b30824090c2859112d225b7431db59abb7514",
+        "packet": "9f7266a3e3fbe35fda13b113554588d6f0efcf44e5218823ce63615c49d71f9d",
+        "parity": "fd269bed77f2af8c5ccf75f0925c62613f59c7f07c06204b55942a3e9bee03b5",
+        "proof": "b98281c1c42595d918e7783884b2580da3440a309fdea5936ece2a66ba794584",
+        "timing_archive": "19982b8bf2e52e197caf70e56e9e40dfc35a0ce9f50a50174dde9bf921c0d98d",
+        "validator": "a1ad9386e28d520c3e2748c6ee05ce94a6b8ce35873f151d23381d72c8fff45f"
+      },
+      "versions": {
+        "cudf": "26.10.02",
+        "cugraph": "26.10.00",
+        "cupy": "14.2.0",
+        "lark": "1.3.1",
+        "numpy": "2.4.6",
+        "palettable": "3.3.3",
+        "pandas": "3.0.6",
+        "polars": "1.35.2",
+        "pyarrow": "25.0.0",
+        "rmm": "26.10.00"
+      }
     }
   },
   "schema_version": 1
