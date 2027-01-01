@@ -182,3 +182,57 @@ def test_node_quantile_nonnumeric_and_null_columns() -> None:
     )
     got = nullable.gfql(_q_query(), params={"q": 0.5})
     assert _result_sets(got) == _result_sets(nullable.gfql(_scalar_query(), params={"cutoff": 2}))
+
+
+def test_node_quantile_rejects_combining_with_same_property_filter() -> None:
+    # Inline pattern property creates an existing scalar filter on the same column.
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="cannot be combined"):
+        g.gfql(
+            "GRAPH { MATCH (n {score: 0.5})-[e]-(m) "
+            "WHERE n.score >= nodeQuantile(n.score, $q) }",
+            params={"q": 0.5},
+        )
+
+
+def test_node_quantile_declines_on_polars() -> None:
+    pytest.importorskip("polars")
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="polars"):
+        g.gfql(_q_query(), params={"q": 0.5}, engine="polars")
+
+
+def test_graphblas_single_full_query_matches_two_step_scalar_reference() -> None:
+    pytest.importorskip("graphblas")
+    nodes = pd.DataFrame({
+        "id": ["a", "b", "c", "d", "e", "f"],
+        "degree": [1, 2, 2, 2, 1, 1],
+    })
+    edges = pd.DataFrame({"src": ["a", "b", "d", "e"], "dst": ["b", "c", "e", "f"]})
+    g = _mk_graph(nodes, edges)
+
+    single = (
+        "GRAPH g1 = GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff } "
+        "GRAPH g2 = GRAPH { USE g1 CALL graphistry.graphblas.pagerank.write("
+        "{directed: false, params: {damping: 0.85}}) } "
+        "GRAPH { USE g2 MATCH (n)-[e]-(m) "
+        "WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }"
+    )
+    got = g.gfql(single, params={"degree_cutoff": 2.0, "pagerank_quantile": 0.5})
+
+    # Two-step scalar reference: enrich once, take the pandas quantile, then filter.
+    enriched = g.gfql(
+        "GRAPH g1 = GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff } "
+        "GRAPH { USE g1 CALL graphistry.graphblas.pagerank.write("
+        "{directed: false, params: {damping: 0.85}}) }",
+        params={"degree_cutoff": 2.0},
+    )
+    cutoff = float(enriched._nodes["pagerank"].quantile(0.5))
+    ref = enriched.gfql(
+        "GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= $pagerank_cutoff }",
+        params={"pagerank_cutoff": cutoff},
+    )
+
+    assert _result_sets(got) == _result_sets(ref)
+    assert set(got._nodes["id"].tolist()) == {"a", "b", "c", "d", "e"}
+    assert len(got._edges) == 3

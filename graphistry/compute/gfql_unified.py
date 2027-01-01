@@ -9,7 +9,7 @@ import re
 import threading
 import pandas as pd
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Protocol, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast, runtime_checkable
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
@@ -1236,6 +1236,14 @@ def _apply_graph_residual_filters(
             graph = graph.edges(cast(DataFrameT, edges_df.loc[edge_mask]))
     return graph
 
+@runtime_checkable
+class _ToPandasScalar(Protocol):
+    """Narrow runtime protocol for cuDF-style scalars exposing to_pandas()."""
+
+    def to_pandas(self) -> numbers.Real:
+        ...
+
+
 def _resolve_deferred_node_quantiles(
     base_graph: Plottable,
     chain: Chain,
@@ -1250,7 +1258,8 @@ def _resolve_deferred_node_quantiles(
     matching node op carries a scalar ``>= threshold`` filter; the compiled chain is
     never mutated.
     """
-    concrete_engine = resolve_engine(cast(Any, engine), base_graph)
+    abstract_engine = engine if isinstance(engine, EngineAbstract) else EngineAbstract(engine)
+    concrete_engine = resolve_engine(abstract_engine, base_graph)
     if concrete_engine in POLARS_ENGINES:
         raise GFQLValidationError(
             ErrorCode.E108,
@@ -1264,8 +1273,17 @@ def _resolve_deferred_node_quantiles(
 
     graph_with_nodes = base_graph
     if graph_with_nodes._nodes is None:
-        graph_with_nodes = graph_with_nodes.materialize_nodes(engine=EngineAbstract(concrete_engine.value))
-    nodes_df = cast(DataFrameT, graph_with_nodes._nodes)
+        graph_with_nodes = graph_with_nodes.materialize_nodes(engine=abstract_engine)
+    nodes_df = graph_with_nodes._nodes
+    if nodes_df is None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            "Cypher nodeQuantile needs a target graph with nodes",
+            field="graph_constructor",
+            value=graph_with_nodes,
+            suggestion="Bind node data on the graph before using nodeQuantile.",
+            language="cypher",
+        )
 
     from graphistry.compute.predicates.comparison import ge
 
@@ -1286,11 +1304,11 @@ def _resolve_deferred_node_quantiles(
         series = nodes_df[spec.property]
         try:
             if spec.quantile <= 0.0:
-                threshold_raw = series.min()
+                threshold_native = series.min()
             elif spec.quantile >= 1.0:
-                threshold_raw = series.max()
+                threshold_native = series.max()
             else:
-                threshold_raw = series.quantile(spec.quantile)
+                threshold_native = series.quantile(spec.quantile)
         except Exception as exc:
             raise GFQLValidationError(
                 ErrorCode.E108,
@@ -1300,7 +1318,11 @@ def _resolve_deferred_node_quantiles(
                 suggestion="Reference a numeric node column present on the graph bound by USE.",
                 language="cypher",
             ) from exc
-        if hasattr(threshold_raw, "to_pandas"):
+        threshold_raw: object = threshold_native
+        if (
+            not isinstance(threshold_raw, numbers.Real)
+            and isinstance(threshold_raw, _ToPandasScalar)
+        ):
             threshold_raw = threshold_raw.to_pandas()
         if threshold_raw is None or pd.isna(threshold_raw):
             raise GFQLValidationError(

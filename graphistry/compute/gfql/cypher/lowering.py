@@ -107,6 +107,11 @@ from graphistry.compute.gfql.expr_parser import (
     walk_expr_nodes,
     is_expr_node,
 )
+from graphistry.compute.gfql.cypher.graph_residuals import (
+    CompiledGraphResidualFilter as CompiledGraphResidualFilter,
+    CompiledNodeQuantile as CompiledNodeQuantile,
+    node_quantile_residual,
+)
 from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
 from graphistry.compute.gfql.cypher.ast import (
     BooleanExpr,
@@ -226,37 +231,6 @@ class CompiledCypherExecutionExtras:
     logical_plan: Optional[LogicalPlan] = None
     logical_plan_defer_reason: Optional[str] = None
     logical_plan_defer_code: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class CompiledNodeQuantile:
-    """Deferred node-local quantile threshold for a GRAPH constructor residual.
-
-    Provisional graph-local extension. Supported shape inside a GRAPH { MATCH }
-    constructor: ``<alias>.<property> >= nodeQuantile(<alias>.<property>, <q>)``
-    where ``q`` is a numeric literal or a Cypher parameter resolving to a number
-    in [0, 1]. The threshold is computed once at execution time from the resolved
-    target graph's native node series, before the chain runs.
-    """
-    alias: str
-    property: str
-    quantile: float
-
-
-@dataclass(frozen=True)
-class CompiledGraphResidualFilter:
-    """GRAPH WHERE expression left after normal chain-filter lowering.
-
-    Example: ``GRAPH { MATCH (n) WHERE n.score > 1 OR n.score IS NULL }``.
-    The OR cannot fit the Chain's simple node-filter map, but it still reads
-    only node alias ``n``, so execution can mask the node table and stay in
-    graph state without materializing joined match rows.
-    """
-    alias: str
-    kind: Literal["node", "edge"]
-    expr: str
-    pre_filters: Tuple[ASTCall, ...] = ()
-    deferred_node_quantile: Optional[CompiledNodeQuantile] = None
 
 
 @dataclass(frozen=True)
@@ -7924,105 +7898,6 @@ def _compile_call_query(
 
 # Current strict path: accept only residuals that filter one node/edge table.
 # Row-shaped cases need an explicit eager boundary, not hidden materialization.
-def _compile_node_quantile_residual(
-    expr: ExpressionText,
-    *,
-    alias: str,
-    alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
-    line: int,
-    column: int,
-) -> Optional[CompiledNodeQuantile]:
-    """Recognize the provisional ``<alias>.<prop> >= nodeQuantile(<alias>.<prop>, <q>)`` shape.
-
-    Returns ``None`` when the expression does not mention ``nodeQuantile`` at all so
-    ordinary predicates keep their existing lowering. Any other use of ``nodeQuantile``
-    fails closed with an explicit unsupported error.
-    """
-    if "nodequantile" not in expr.text.lower():
-        return None
-    node = _parse_row_expr(
-        expr.text,
-        params=params,
-        alias_targets=alias_targets,
-        field="graph_constructor",
-        line=line,
-        column=column,
-    )
-
-    mentions_quantile = False
-
-    def _enter(n: ExprNode) -> None:
-        nonlocal mentions_quantile
-        if isinstance(n, FunctionCall) and n.name == "nodequantile":
-            mentions_quantile = True
-
-    walk_expr_nodes(node, enter=_enter)
-    if not mentions_quantile:
-        return None
-
-    def _unsupported_shape(msg: str) -> GFQLValidationError:
-        return _unsupported(
-            msg,
-            field="graph_constructor",
-            value=expr.text,
-            line=line,
-            column=column,
-        )
-
-    if not (isinstance(node, BinaryOp) and node.op == ">="):
-        raise _unsupported_shape(
-            "nodeQuantile(...) is only supported as the threshold in a single '>=' node-property filter"
-        )
-    left = node.left
-    right = node.right
-    if not (isinstance(left, PropertyAccessExpr) and isinstance(left.value, Identifier)):
-        raise _unsupported_shape(
-            "nodeQuantile(...) thresholds must compare a node property such as n.<property>"
-        )
-    if not (
-        isinstance(right, FunctionCall)
-        and right.name == "nodequantile"
-        and len(right.args) == 2
-        and not right.distinct
-    ):
-        raise _unsupported_shape(
-            "nodeQuantile(...) is only supported as the right side of the comparison"
-        )
-    prop_arg, quantile_arg = right.args
-    if not (
-        isinstance(prop_arg, PropertyAccessExpr)
-        and isinstance(prop_arg.value, Identifier)
-        and prop_arg.value.name == left.value.name
-        and prop_arg.property == left.property
-    ):
-        raise _unsupported_shape(
-            "nodeQuantile(...) must reference the same node alias and property as the comparison"
-        )
-    if left.value.name != alias:
-        raise _unsupported_shape(
-            "nodeQuantile(...) comparisons must reference the residual node alias"
-        )
-    if not isinstance(quantile_arg, ExprLiteral):
-        raise _unsupported_shape(
-            "nodeQuantile(...) quantile must be a numeric literal or a Cypher parameter"
-        )
-    q_value = quantile_arg.value
-    if isinstance(q_value, bool) or not isinstance(q_value, (int, float)):
-        raise _unsupported_shape(
-            "nodeQuantile(...) quantile must be a number between 0 and 1"
-        )
-    if isinstance(q_value, float) and not math.isfinite(q_value):
-        raise _unsupported_shape(
-            "nodeQuantile(...) quantile must be a finite number between 0 and 1"
-        )
-    if not (0 <= q_value <= 1):
-        raise _unsupported_shape(
-            "nodeQuantile(...) quantile must be a number between 0 and 1"
-        )
-    return CompiledNodeQuantile(alias=alias, property=left.property, quantile=float(q_value))
-
-
 def _compile_graph_residual_filters(
     lowered: LoweredCypherMatch,
     *,
@@ -8073,14 +7948,14 @@ def _compile_graph_residual_filters(
     deferred_node_quantile: Optional[CompiledNodeQuantile] = None
     if isinstance(target, ASTNode):
         kind: Literal["node", "edge"] = "node"
-        if not lowered.row_pre_filters:
-            deferred_node_quantile = _compile_node_quantile_residual(
-                expr,
-                alias=alias,
-                alias_targets=alias_targets,
-                params=params,
-                line=expr.span.line,
-                column=expr.span.column,
+        if not lowered.row_pre_filters and "nodequantile" in expr.text.lower():
+            row_expr = _parse_row_expr(
+                expr.text, params=params, alias_targets=alias_targets,
+                field="graph_constructor", line=expr.span.line, column=expr.span.column,
+            )
+            deferred_node_quantile = node_quantile_residual(
+                row_expr, alias=alias, expr_text=expr.text,
+                line=expr.span.line, column=expr.span.column,
             )
         if deferred_node_quantile is None and not (
             len(lowered.query) == 1

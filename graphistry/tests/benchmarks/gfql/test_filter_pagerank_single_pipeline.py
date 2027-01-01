@@ -1,4 +1,4 @@
-"""Spy tests for the single-call filter -> PageRank -> filter benchmark pipeline."""
+"""Spy tests for the single-call filter -> PageRank -> filter pipeline script."""
 from __future__ import annotations
 
 import importlib.util
