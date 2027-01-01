@@ -1,0 +1,448 @@
+"""Focused tests for the provisional graph-local nodeQuantile(...) GRAPH filter.
+
+Shape: ``GRAPH { MATCH (n)-[e]-(m) WHERE n.<prop> >= nodeQuantile(n.<prop>, $q) }``.
+The threshold is computed once from the resolved target graph's native node series
+before the chain runs; the filter then behaves like the scalar ``>=`` filter.
+"""
+from __future__ import annotations
+
+from importlib import metadata
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+from graphistry.compute.gfql.cypher.parser import parse_cypher
+
+
+def _require_python_graphblas() -> None:
+    try:
+        metadata.version("python-graphblas")
+    except metadata.PackageNotFoundError:
+        pytest.skip("GraphBLAS single-query regression requires python-graphblas")
+
+
+def _mk_graph(nodes: pd.DataFrame, edges: pd.DataFrame):
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def _q_query(prop: str = "score", op: str = ">=") -> str:
+    return (
+        f"GRAPH {{ MATCH (n)-[e]-(m) WHERE n.{prop} {op} nodeQuantile(n.{prop}, $q) }}"
+    )
+
+
+def _scalar_query(prop: str = "score") -> str:
+    return f"GRAPH {{ MATCH (n)-[e]-(m) WHERE n.{prop} >= $cutoff }}"
+
+
+def _compile(query: str):
+    return compile_cypher_query(parse_cypher(query))
+
+
+def _result_sets(result):
+    return (
+        set(result._nodes["id"].tolist()),
+        set(zip(result._edges["src"].tolist(), result._edges["dst"].tolist())),
+    )
+
+
+def _selected_ids(result) -> set[str]:
+    nodes = result._nodes
+    if nodes is None or len(nodes) == 0 or "n" not in nodes.columns:
+        return set()
+    mask = nodes["n"].fillna(False).astype(bool)
+    return set(nodes.loc[mask, "id"].tolist())
+
+
+def _graph_with_ties():
+    nodes = pd.DataFrame({"id": ["a", "b", "c", "d", "e"], "score": [0.1, 0.2, 0.2, 0.4, 0.8]})
+    edges = pd.DataFrame({"src": ["a", "b", "c", "d"], "dst": ["b", "c", "d", "e"]})
+    return _mk_graph(nodes, edges)
+
+
+def test_node_quantile_matches_scalar_threshold_and_keeps_neighbors() -> None:
+    g = _graph_with_ties()
+    cutoff = float(pd.Series([0.1, 0.2, 0.2, 0.4, 0.8]).quantile(0.5))
+
+    got = g.gfql(_q_query(), params={"q": 0.5})
+    want = g.gfql(_scalar_query(), params={"cutoff": cutoff})
+
+    assert _result_sets(got) == _result_sets(want)
+    # Neighbor nodes outside the threshold stay in the graph (no induced mask).
+    assert "a" in set(got._nodes["id"].tolist())
+    assert ("a", "b") in set(zip(got._edges["src"], got._edges["dst"]))
+
+
+def test_node_quantile_boundary_q0_and_q1() -> None:
+    g = _graph_with_ties()
+    scores = pd.Series([0.1, 0.2, 0.2, 0.4, 0.8])
+
+    assert _result_sets(g.gfql(_q_query(), params={"q": 0.0})) == _result_sets(
+        g.gfql(_scalar_query(), params={"cutoff": float(scores.min())})
+    )
+    assert _result_sets(g.gfql(_q_query(), params={"q": 1.0})) == _result_sets(
+        g.gfql(_scalar_query(), params={"cutoff": float(scores.max())})
+    )
+
+
+def test_node_quantile_ties_are_inclusive() -> None:
+    nodes = pd.DataFrame({"id": ["a", "b", "c", "d"], "score": [0.5, 0.5, 0.5, 0.1]})
+    edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "d"]})
+    g = _mk_graph(nodes, edges)
+
+    got = g.gfql(_q_query(), params={"q": 0.5})
+    want = g.gfql(_scalar_query(), params={"cutoff": 0.5})
+
+    assert _result_sets(got) == _result_sets(want)
+    assert set(got._nodes["id"].tolist()) == {"a", "b", "c", "d"}
+
+
+def test_node_quantile_nonuniform_degree() -> None:
+    nodes = pd.DataFrame({"id": [f"n{i}" for i in range(8)], "score": [1, 2, 3, 4, 5, 6, 7, 8]})
+    edges = pd.DataFrame({
+        "src": ["n0", "n0", "n0", "n1", "n2", "n3", "n4", "n5", "n6"],
+        "dst": ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n7", "n7"],
+    })
+    g = _mk_graph(nodes, edges)
+    cutoff = float(pd.Series([1, 2, 3, 4, 5, 6, 7, 8]).quantile(0.75))
+
+    got = g.gfql(_q_query(), params={"q": 0.75})
+    want = g.gfql(_scalar_query(), params={"cutoff": cutoff})
+    assert _result_sets(got) == _result_sets(want)
+
+
+def test_node_quantile_recomputed_on_changed_graph() -> None:
+    g = _graph_with_ties()
+    first = g.gfql(_q_query(), params={"q": 0.5})
+    assert _selected_ids(first) == {"b", "c", "d", "e"}
+    assert _result_sets(first) == _result_sets(g.gfql(_scalar_query(), params={"cutoff": 0.2}))
+
+    changed_nodes = pd.DataFrame(
+        {"id": ["a", "b", "c", "d", "e"], "score": [0.1, 0.2, 0.4, 0.6, 0.8]})
+    g2 = g.nodes(changed_nodes, "id")
+    changed_cutoff = 0.4
+    second = g2.gfql(_q_query(), params={"q": 0.5})
+
+    assert _selected_ids(second) == {"c", "d", "e"}
+    assert _result_sets(second) == _result_sets(
+        g2.gfql(_scalar_query(), params={"cutoff": changed_cutoff})
+    )
+    assert _result_sets(second) != _result_sets(
+        g2.gfql(_scalar_query(), params={"cutoff": 0.2})
+    )
+
+
+def test_ordinary_scalar_control_unchanged() -> None:
+    g = _graph_with_ties()
+    got = g.gfql(_scalar_query(), params={"cutoff": 0.2})
+    assert set(got._nodes["id"].tolist()) == {"a", "b", "c", "d", "e"}
+
+
+@pytest.mark.parametrize("q", [1.5, -0.1])
+def test_node_quantile_invalid_q_values(q) -> None:
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="between 0 and 1"):
+        g.gfql(_q_query(), params={"q": q})
+
+
+def test_node_quantile_out_of_range_integer_literal() -> None:
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError):
+        g.gfql(_q_query(), params={"q": 10 ** 400})
+
+
+@pytest.mark.parametrize("q", ["abc", True])
+def test_node_quantile_non_numeric_q(q) -> None:
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="must be a number"):
+        g.gfql(_q_query(), params={"q": q})
+
+
+def test_node_quantile_missing_param() -> None:
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="Missing Cypher parameter"):
+        g.gfql(_q_query(), params={})
+
+
+def test_node_quantile_unsupported_shapes() -> None:
+    g = _graph_with_ties()
+    # Strict '>' is not the supported inclusive shape.
+    with pytest.raises(GFQLValidationError, match="nodeQuantile"):
+        g.gfql(_q_query(op=">"), params={"q": 0.5})
+    # Different property in the call.
+    with pytest.raises(GFQLValidationError, match="same node alias and property"):
+        g.gfql(
+            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.other, $q) }",
+            params={"q": 0.5},
+        )
+    # Different alias in the call is rejected as a multi-alias residual predicate.
+    with pytest.raises(GFQLValidationError, match="exactly one node or edge alias"):
+        g.gfql(
+            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(m.score, $q) }",
+            params={"q": 0.5},
+        )
+    # Combining with another predicate is not supported.
+    with pytest.raises(GFQLValidationError, match="nodeQuantile"):
+        g.gfql(
+            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.score, $q) "
+            "AND n.score > 0 }",
+            params={"q": 0.5},
+        )
+
+
+def test_node_quantile_nonnumeric_and_null_columns() -> None:
+    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+
+    nonnumeric = _mk_graph(pd.DataFrame({"id": ["a", "b", "c"], "score": ["x", "y", "z"]}), edges)
+    with pytest.raises(GFQLValidationError, match="nodeQuantile"):
+        nonnumeric.gfql(_q_query(), params={"q": 0.5})
+
+    all_null = _mk_graph(
+        pd.DataFrame({"id": ["a", "b", "c"], "score": [float("nan")] * 3}), edges)
+    with pytest.raises(GFQLValidationError, match="non-null"):
+        all_null.gfql(_q_query(), params={"q": 0.5})
+
+    nullable = _mk_graph(
+        pd.DataFrame({"id": ["a", "b", "c"], "score": pd.array([1, None, 3], dtype="Int64")}),
+        edges,
+    )
+    got = nullable.gfql(_q_query(), params={"q": 0.5})
+    assert _result_sets(got) == _result_sets(nullable.gfql(_scalar_query(), params={"cutoff": 2}))
+
+
+def test_node_quantile_rejects_combining_with_same_property_filter() -> None:
+    # Inline pattern property creates an existing scalar filter on the same column.
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="cannot be combined"):
+        g.gfql(
+            "GRAPH { MATCH (n {score: 0.5})-[e]-(m) "
+            "WHERE n.score >= nodeQuantile(n.score, $q) }",
+            params={"q": 0.5},
+        )
+
+
+@pytest.mark.parametrize(
+    "scores",
+    [
+        pd.Series([2 ** 53, 2 ** 53, 2 ** 53 + 1, 2 ** 53 + 4], dtype=object),
+        pd.Series([True, False, True, False]),
+        pd.Series([1 + 2j, 2 + 3j, 3 + 4j]),
+    ],
+    ids=["object_int", "bool", "complex"],
+)
+@pytest.mark.parametrize("q", [0, 0.5, 1])
+def test_node_quantile_rejects_unsupported_score_dtypes(scores, q) -> None:
+    ids = list("abcdef")[:len(scores)]
+    nodes = pd.DataFrame({"id": ids, "score": scores.reset_index(drop=True)})
+    edges = pd.DataFrame({"src": ids[:-1], "dst": ids[1:]})
+    with pytest.raises(GFQLValidationError, match="integer or float") as exc_info:
+        _mk_graph(nodes, edges).gfql(_q_query(), params={"q": q})
+    assert exc_info.value.code == ErrorCode.E108
+
+
+def test_node_quantile_rejects_extended_precision_float() -> None:
+    longdouble = np.longdouble
+    high = longdouble(1) + longdouble(2) ** longdouble(-60)
+    values = np.array([longdouble(0), longdouble(1), high], dtype=np.longdouble)
+    scores = pd.Series(values)
+    if not (values[2] > values[1] and scores.max() > longdouble(1) and float(high) == 1.0):
+        pytest.skip("platform has no extended-precision longdouble")
+
+    nodes = pd.DataFrame({"id": list("abc"), "score": scores})
+    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    with pytest.raises(GFQLValidationError, match="integer or float") as exc_info:
+        _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 1})
+    assert exc_info.value.code == ErrorCode.E108
+
+
+def test_node_quantile_declines_on_polars() -> None:
+    pytest.importorskip("polars")
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError, match="polars"):
+        g.gfql(_q_query(), params={"q": 0.5}, engine="polars")
+
+
+def test_node_quantile_edge_residual_fails_at_compile_time() -> None:
+    with pytest.raises(GFQLValidationError) as exc_info:
+        _compile(
+            "GRAPH { MATCH (a)-[e]->(b) "
+            "WHERE e.score >= nodeQuantile(e.score, 0.5) }"
+        )
+    assert exc_info.value.code == ErrorCode.E108
+    assert "nodeQuantile" in str(exc_info.value)
+
+
+def test_node_quantile_with_search_any_prefilter_fails_at_compile_time() -> None:
+    with pytest.raises(GFQLValidationError) as exc_info:
+        _compile(
+            "GRAPH { MATCH (a) WHERE searchAny(a, 'l') "
+            "AND a.score >= nodeQuantile(a.score, 0.5) }"
+        )
+    assert exc_info.value.code == ErrorCode.E108
+    assert "nodeQuantile" in str(exc_info.value)
+
+
+def test_node_quantile_string_literals_still_compile_as_scalar_residuals() -> None:
+    node_compiled = _compile(
+        "GRAPH { MATCH (a) "
+        "WHERE a.name = 'nodeQuantile(a.score, 0.5)' OR a.score IS NULL }"
+    )
+    assert len(node_compiled.graph_residual_filters) == 1
+    assert node_compiled.graph_residual_filters[0].deferred_node_quantile is None
+
+    edge_compiled = _compile(
+        "GRAPH { MATCH (a)-[e]->(b) "
+        "WHERE e.label = 'nodeQuantile(e.score, 0.5)' OR e.score IS NULL }"
+    )
+    assert len(edge_compiled.graph_residual_filters) == 1
+    assert edge_compiled.graph_residual_filters[0].deferred_node_quantile is None
+
+
+def test_scalar_graph_residuals_still_compile() -> None:
+    node_compiled = _compile(
+        "GRAPH { MATCH (a) WHERE a.score > 1 OR a.score IS NULL }"
+    )
+    assert len(node_compiled.graph_residual_filters) == 1
+    edge_compiled = _compile(
+        "GRAPH { MATCH (a)-[e]->(b) WHERE e.score > 1 OR e.score IS NULL }"
+    )
+    assert len(edge_compiled.graph_residual_filters) == 1
+
+
+def test_integer_quantile_high_median_winner_ids() -> None:
+    boundary = 2 ** 53
+    nodes = pd.DataFrame({
+        "id": ["a", "b", "c"],
+        "score": [boundary, boundary + 1, boundary + 4],
+    })
+    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    result = _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 0.5})
+    assert _selected_ids(result) == {"b", "c"}
+    assert set(result._nodes["id"].tolist()) == {"a", "b", "c"}
+
+
+def test_nullable_integer_high_quantile_winner_ids() -> None:
+    boundary = 2 ** 53
+    nodes = pd.DataFrame({
+        "id": list("abcdef"),
+        "score": pd.array(
+            [boundary + 1, None, boundary + 2, boundary + 3, None, boundary + 4],
+            dtype="Int64",
+        ),
+    })
+    edges = pd.DataFrame({"src": list("abcde"), "dst": list("bcdef")})
+    graph = _mk_graph(nodes, edges)
+
+    q0 = graph.gfql(_q_query(), params={"q": 0})
+    q50 = graph.gfql(_q_query(), params={"q": 0.5})
+    q100 = graph.gfql(_q_query(), params={"q": 1})
+
+    assert _selected_ids(q0) == {"a", "c", "d", "f"}
+    assert set(q0._nodes["id"].tolist()) == {"a", "b", "c", "d", "e", "f"}
+    assert _selected_ids(q50) == {"d", "f"}
+    assert set(q50._nodes["id"].tolist()) == {"c", "d", "e", "f"}
+    assert _selected_ids(q100) == {"f"}
+    assert set(q100._nodes["id"].tolist()) == {"e", "f"}
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected", "expanded"),
+    [
+        ([1, 3, 5], {"b", "c"}, {"a", "b", "c"}),
+        ([1, 2, 4, 5], {"c", "d"}, {"b", "c", "d"}),
+        (pd.array([1, None, 2, 2, None, 4], dtype="Int64"), {"c", "d", "f"}, {"b", "c", "d", "e", "f"}),
+    ],
+)
+def test_integer_quantile_odd_even_ties_nulls_winner_ids(scores, expected, expanded) -> None:
+    ids = list("abcdef")[:len(scores)]
+    nodes = pd.DataFrame({"id": ids, "score": scores})
+    edges = pd.DataFrame({"src": ids[:-1], "dst": ids[1:]})
+    result = _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 0.5})
+    assert _selected_ids(result) == expected
+    assert set(result._nodes["id"].tolist()) == expanded
+
+
+def test_integer_quantile_endpoints_and_float_path_winner_ids() -> None:
+    boundary = 2 ** 53
+    int_nodes = pd.DataFrame({
+        "id": list("abcd"),
+        "score": [boundary + 1, boundary + 2, boundary + 3, boundary + 4],
+    })
+    int_edges = pd.DataFrame({"src": list("abc"), "dst": list("bcd")})
+    int_graph = _mk_graph(int_nodes, int_edges)
+
+    q0 = int_graph.gfql(_q_query(), params={"q": 0})
+    q100 = int_graph.gfql(_q_query(), params={"q": 1})
+    assert _selected_ids(q0) == {"a", "b", "c", "d"}
+    assert set(q0._nodes["id"].tolist()) == {"a", "b", "c", "d"}
+    assert _selected_ids(q100) == {"d"}
+    assert set(q100._nodes["id"].tolist()) == {"c", "d"}
+
+    float_graph = _graph_with_ties()
+    float_result = float_graph.gfql(_q_query(), params={"q": 0.5})
+    assert _selected_ids(float_result) == {"b", "c", "d", "e"}
+    assert set(float_result._nodes["id"].tolist()) == {"a", "b", "c", "d", "e"}
+
+
+@pytest.mark.parametrize(
+    "unsafe_value",
+    [np.float64(2.0 ** 53), np.float64(2.0 ** 53 + 2), np.float64(2.5)],
+    ids=["rounded_2_53", "above_exact_range", "non_integer"],
+)
+def test_integer_quantile_rejects_unsafe_higher_float(monkeypatch, unsafe_value) -> None:
+    boundary = 2 ** 53
+    graph = _mk_graph(
+        pd.DataFrame({"id": ["a", "b"], "score": [boundary + 1, boundary + 2]}),
+        pd.DataFrame({"src": ["a"], "dst": ["b"]}),
+    )
+    original_quantile = pd.Series.quantile
+
+    def fake_quantile(self, q=0.5, *args, **kwargs):
+        if kwargs.get("interpolation") == "higher":
+            return unsafe_value
+        return original_quantile(self, q, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "quantile", fake_quantile)
+    with pytest.raises(GFQLValidationError, match="preserve an exact integer threshold") as exc_info:
+        graph.gfql(_q_query(), params={"q": 0.5})
+    assert exc_info.value.code == ErrorCode.E108
+
+
+def test_graphblas_single_full_query_matches_two_step_scalar_reference() -> None:
+    _require_python_graphblas()
+    nodes = pd.DataFrame({
+        "id": ["a", "b", "c", "d", "e", "f"],
+        "degree": [1, 2, 2, 2, 1, 1],
+    })
+    edges = pd.DataFrame({"src": ["a", "b", "d", "e"], "dst": ["b", "c", "e", "f"]})
+    g = _mk_graph(nodes, edges)
+
+    single = (
+        "GRAPH g1 = GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff } "
+        "GRAPH g2 = GRAPH { USE g1 CALL graphistry.graphblas.pagerank.write("
+        "{directed: false, params: {damping: 0.85}}) } "
+        "GRAPH { USE g2 MATCH (n)-[e]-(m) "
+        "WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }"
+    )
+    got = g.gfql(single, params={"degree_cutoff": 2.0, "pagerank_quantile": 0.5})
+
+    # Two-step scalar reference: enrich once, take the pandas quantile, then filter.
+    enriched = g.gfql(
+        "GRAPH g1 = GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff } "
+        "GRAPH { USE g1 CALL graphistry.graphblas.pagerank.write("
+        "{directed: false, params: {damping: 0.85}}) }",
+        params={"degree_cutoff": 2.0},
+    )
+    cutoff = float(enriched._nodes["pagerank"].quantile(0.5))
+    ref = enriched.gfql(
+        "GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= $pagerank_cutoff }",
+        params={"pagerank_cutoff": cutoff},
+    )
+
+    assert _result_sets(got) == _result_sets(ref)
+    assert set(got._nodes["id"].tolist()) == {"a", "b", "c", "d", "e"}
+    assert len(got._edges) == 3
