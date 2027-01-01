@@ -364,8 +364,11 @@ def test_typed_naive_timestamp_json_roundtrip_keeps_wall_time_awareness(engine):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_null_timezone_comparison_after_json_uses_wall_clock(engine):
-    """#3081: a null-timezone temporal comparison compares local wall-clock values."""
+def test_null_timezone_scalar_comparison_rejected_for_zoned_column(engine):
+    """#3081: a naive scalar literal must not silently strip a column's zone."""
+    import json
+
+    from graphistry.compute.chain import Chain
     from graphistry.compute.predicates.comparison import EQ
 
     if engine == "polars":
@@ -375,7 +378,7 @@ def test_null_timezone_comparison_after_json_uses_wall_clock(engine):
     else:
         nodes = _nodes_pd()
 
-    restored = EQ.from_json(
+    naive_eq = EQ.from_json(
         {
             "type": "EQ",
             "val": {
@@ -385,5 +388,67 @@ def test_null_timezone_comparison_after_json_uses_wall_clock(engine):
             },
         }
     )
-    assert _ids(filter_by_dict(nodes, {"ts_naive": restored}, engine=engine)) == ["q"]
-    assert _ids(filter_by_dict(nodes, {"ts_aw": restored}, engine=engine)) == ["q"]
+    assert _ids(filter_by_dict(nodes, {"ts_naive": naive_eq}, engine=engine)) == ["q"]
+    with pytest.raises(GFQLSchemaError) as exc_info:
+        filter_by_dict(nodes, {"ts_aw": naive_eq}, engine=engine)
+    assert exc_info.value.code == ErrorCode.E302
+    assert exc_info.value.context["field"] == "ts_aw"
+
+    query = Chain([n({"ts_aw": naive_eq})])
+    loaded = Chain.from_json(json.loads(json.dumps(query.to_json())))
+    with pytest.raises(GFQLSchemaError) as exc_info:
+        _graph(engine).gfql(loaded, engine=engine)
+    assert exc_info.value.code == ErrorCode.E302
+
+    utc_eq = EQ.from_json(
+        {
+            "type": "EQ",
+            "val": {
+                "type": "datetime",
+                "value": "2021-06-15T08:30:00",
+                "timezone": "UTC",
+            },
+        }
+    )
+    assert _ids(filter_by_dict(nodes, {"ts_aw": utc_eq}, engine=engine)) == ["q"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_repeated_hour_membership_before_and_after_json(engine):
+    """#3081: DST fall-back wall clock is ambiguous; explicit UTC stays unambiguous."""
+    import json
+
+    from graphistry.compute.chain import Chain
+    from graphistry.compute.predicates.is_in import IsIn
+
+    if engine == "polars" and pl is None:
+        pytest.skip("polars not installed")
+
+    dst_nodes = pd.DataFrame(
+        {
+            "id": ["first", "second"],
+            "ts_ny": pd.to_datetime(["2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"], utc=True).tz_convert("America/New_York"),
+        }
+    )
+    nodes = pl.from_pandas(dst_nodes) if engine == "polars" else dst_nodes
+    graph = _graph_from_nodes(dst_nodes, engine)
+
+    local = IsIn([pd.Timestamp("2024-11-03T01:30:00")])
+    local_loaded = IsIn.from_json(json.loads(json.dumps(local.to_json())))
+    assert _ids(filter_by_dict(nodes, {"ts_ny": local}, engine=engine)) == []
+    assert _ids(filter_by_dict(nodes, {"ts_ny": local_loaded}, engine=engine)) == []
+
+    explicit = IsIn([pd.Timestamp("2024-11-03T05:30:00Z")])
+    explicit_loaded = IsIn.from_json(json.loads(json.dumps(explicit.to_json())))
+    assert _ids(filter_by_dict(nodes, {"ts_ny": explicit}, engine=engine)) == ["first"]
+    assert _ids(filter_by_dict(nodes, {"ts_ny": explicit_loaded}, engine=engine)) == ["first"]
+
+    for pred, expected in (
+        (local, []),
+        (local_loaded, []),
+        (explicit, ["first"]),
+        (explicit_loaded, ["first"]),
+    ):
+        query = Chain([n({"ts_ny": pred})])
+        loaded = Chain.from_json(json.loads(json.dumps(query.to_json())))
+        assert _ids(graph.gfql(query, engine=engine)._nodes) == _ids(graph.gfql(loaded, engine=engine)._nodes) == expected

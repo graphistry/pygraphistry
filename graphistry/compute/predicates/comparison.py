@@ -48,23 +48,40 @@ class ComparisonPredicate(ASTPredicate):
         """Prepare series for temporal comparison by extracting/converting as needed"""
         if isinstance(temporal_val, DateTimeValue):
             # Normalize series to target timezone for comparison
-            if hasattr(s, 'dt') and hasattr(s.dt, 'tz_localize'):
-                if temporal_val.timezone is None:
-                    # Wall-clock value: compare an aware series by its local wall clock.
-                    if s.dt.tz is None:
+            series_dt = getattr(s, "dt", None)
+            supports_dt_tz = hasattr(series_dt, "tz_localize")
+            dtype_timezone = getattr(getattr(s, "dtype", None), "time_zone", None)
+            if temporal_val.timezone is None:
+                if supports_dt_tz:
+                    if getattr(series_dt, "tz", None) is None:
                         return s
-                    return s.dt.tz_localize(None)
-                tzinfo = _resolve_timezone(temporal_val.timezone) or temporal_val.timezone
-                if getattr(s.dt, 'tz', None) is None:
-                    result = s.dt.tz_localize('UTC').dt.tz_convert(tzinfo)
-                else:
-                    result = s.dt.tz_convert(tzinfo)
-                # cudf does not support binary ops on tz-aware Series (RAPIDS 26.02+);
-                # strip tz after conversion — values are already in the target timezone
-                if hasattr(result, '__module__') and 'cudf' in result.__module__:
-                    result = result.dt.tz_localize(None)
-                return result
-            return s
+                elif dtype_timezone is None:
+                    return s
+                from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+                raise GFQLSchemaError(
+                    ErrorCode.E302,
+                    "Type mismatch: timezone-naive datetime literal cannot be compared to a timezone-aware datetime column",
+                    field=getattr(s, "name", None),
+                    value=temporal_val.value,
+                    column_type=str(getattr(s, "dtype", "")),
+                    suggestion=(
+                        "Use a timezone-aware datetime literal matching the column, "
+                        "or compare against a timezone-naive column."
+                    ),
+                )
+            if not supports_dt_tz:
+                return s
+            tzinfo = _resolve_timezone(temporal_val.timezone) or temporal_val.timezone
+            if getattr(series_dt, "tz", None) is None:
+                result = s.dt.tz_localize('UTC').dt.tz_convert(tzinfo)
+            else:
+                result = s.dt.tz_convert(tzinfo)
+            # cudf does not support binary ops on tz-aware Series (RAPIDS 26.02+);
+            # strip tz after conversion — values are already in the target timezone
+            if hasattr(result, '__module__') and 'cudf' in result.__module__:
+                result = result.dt.tz_localize(None)
+            return result
 
         elif isinstance(temporal_val, DateValue):
             # Day-truncate on every engine: cudf raises NotImplementedError before capability checks.

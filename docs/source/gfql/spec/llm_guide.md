@@ -623,7 +623,7 @@ See [Quick Example](#quick-example-fraud-detection) for full JSON example.
 4. **Output slice defaults:** If `output_min_hops`/`output_max_hops` are omitted, results keep all traversed hops up to `max_hops`; set them to post-filter displayed hops.
 5. **Empty filters:** Use `{}` for match-all
 5. **Predicates:** Wrap comparisons: `{"type": "GT", "val": 100}`
-6. **Temporal:** Tag values: `{"type": "datetime", "value": "...", "timezone": "UTC"}`
+6. **Temporal:** Tag values: `{"type": "datetime", "value": "...", "timezone": "UTC"}`. Omitted `timezone` means legacy UTC; explicit `null` means timezone-naive wall-clock and older readers reject it.
 7. **Ref:** Reference bindings: `{"type": "Ref", "ref": "name", "chain": [...]}`
 
 ---

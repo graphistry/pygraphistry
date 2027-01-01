@@ -155,6 +155,34 @@ def _reject_let_where(query: Dict[str, Any], *, within_let: bool = False) -> Non
                     _reject_let_where(op, within_let=within_let)
 
 
+_REMOTE_NULL_TIMEZONE_SUPPORTED = False
+
+
+def _reject_ungated_remote_datetime_wire(query: Any) -> None:
+    """Gate explicit-null timezones until remote readers accept them (#3454)."""
+    if isinstance(query, dict):
+        if (
+            not _REMOTE_NULL_TIMEZONE_SUPPORTED
+            and query.get("type") == "datetime"
+            and "timezone" in query
+            and query.get("timezone") is None
+        ):
+            raise GFQLValidationError(
+                ErrorCode.E110,
+                "Remote GFQL cannot yet encode timezone-naive datetime values",
+                field="timezone",
+                suggestion=(
+                    "Run this query locally with g.gfql(), or use a timezone-aware "
+                    "datetime literal until remote readers support timezone:null."
+                ),
+            )
+        for value in query.values():
+            _reject_ungated_remote_datetime_wire(value)
+    elif isinstance(query, (list, tuple)):
+        for value in query:
+            _reject_ungated_remote_datetime_wire(value)
+
+
 def _refresh_url_from_dataset_id(g: Plottable) -> None:
     dataset_id = getattr(g, "_dataset_id", None)
     if not isinstance(dataset_id, str) or dataset_id == "":
@@ -276,6 +304,7 @@ def chain_remote_generic(
         raise TypeError(f"gfql_remote() query must be Chain, List, ASTLet, Dict, or str. Got {type(chain)}")
 
     _reject_let_where(chain_json)
+    _reject_ungated_remote_datetime_wire(chain_json)
 
     if output is not None and not is_let:
         raise GFQLSyntaxError(

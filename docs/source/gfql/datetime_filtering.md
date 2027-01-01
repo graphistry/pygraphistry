@@ -65,7 +65,7 @@ For JSON serialization and cross-system compatibility:
 - **DateWire**: `{"type": "date", "value": "YYYY-MM-DD"}`
 - **TimeWire**: `{"type": "time", "value": "HH:MM:SS[.ffffff]"}`
 
-Note: The `timezone` field is optional for DateTimeWire and defaults to "UTC" if omitted.
+Note: The `timezone` field is optional for DateTimeWire. Omitted means legacy UTC; explicit `null` means a timezone-naive wall-clock value and is distinct from UTC.
 
 ## Basic Usage
 

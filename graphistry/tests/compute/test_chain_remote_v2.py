@@ -287,3 +287,29 @@ class TestEdgeCases:
         kwargs = mock_validate.call_args.kwargs
         assert kwargs["strict"] == "warn"
         assert kwargs["schema"] is False
+
+
+class TestNullTimezoneGate:
+    def test_naive_datetime_wire_is_rejected_before_post(self) -> None:
+        from graphistry.compute.exceptions import ErrorCode
+        from graphistry.compute.predicates.is_in import IsIn
+
+        naive_query = Chain([ASTNode(filter_dict={"ts": IsIn([pd.Timestamp("2021-06-15T08:30:00")])})])
+        with patch("graphistry.compute.chain_remote.requests.post") as mock_post:
+            with pytest.raises(GFQLValidationError) as exc_info:
+                chain_remote_generic(_mock_plottable(), naive_query, format="json")
+            mock_post.assert_not_called()
+        assert exc_info.value.code == ErrorCode.E110
+        assert exc_info.value.context["field"] == "timezone"
+
+    def test_aware_datetime_wire_is_still_sent(self) -> None:
+        from graphistry.compute.predicates.is_in import IsIn
+
+        aware_query = Chain([ASTNode(filter_dict={"ts": IsIn([pd.Timestamp("2021-06-15T08:30:00Z")])})])
+        with patch(
+            "graphistry.compute.chain_remote.requests.post",
+            return_value=_JSON_RESPONSE,
+        ) as mock_post:
+            chain_remote_generic(_mock_plottable(), aware_query, format="json")
+        posted = mock_post.call_args.kwargs["json"]
+        assert posted["gfql_operations"][0]["filter_dict"]["ts"]["options"][0]["timezone"] == "UTC"

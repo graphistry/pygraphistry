@@ -424,6 +424,20 @@ def _cmp_expr(
             # as pandas: a date cell is the instant at its midnight
             col_expr, dtype = col_expr.cast(pl.Datetime("us")), pl.Datetime("us")
         if isinstance(dtype, pl.Datetime) and op in _CMP_OPS:
+            if getattr(val, "timezone", None) is None and dtype.time_zone is not None:
+                from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+                raise GFQLSchemaError(
+                    ErrorCode.E302,
+                    "Type mismatch: timezone-naive datetime literal cannot be compared to a timezone-aware datetime column",
+                    field=col or None,
+                    value=getattr(val, "value", None),
+                    column_type=str(dtype),
+                    suggestion=(
+                        "Use a timezone-aware datetime literal matching the column, "
+                        "or compare against a timezone-naive column."
+                    ),
+                )
             ts = val.as_pandas_value()  # type: ignore[union-attr]
             count = _utc_timestamp_count(ts, dtype.time_unit)
             if count is None:
