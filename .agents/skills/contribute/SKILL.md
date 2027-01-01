@@ -48,8 +48,8 @@ side effects and failure handling. Provide a failing example and a successful co
    input and output sizes, versions, repeated timings and any skipped paths.
 
 8. **Prepare the description.** Ask the person once, while preparing the draft, whether they want to share why they are contributing. Use only a reason they supply. If omitted, remove the placeholder and continue. Keep AI disclosure separate.
-9. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, add a `CHANGELOG.md` line in the appropriate `[Development]` subsection (near related entries when possible, never inside a released version section), and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
-   The optional [fragment pilot](../../../changelog.d/README.md) tests a way to avoid merge conflicts. Preview locally with `python3 bin/changelog.py check`. Keep the Development entry and omit the duplicate fragment.
+9. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, include one release note, and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
+   Use a [fragment](../../../changelog.d/README.md) or a `CHANGELOG.md` entry under `[Development]`. Leave published sections untouched.
 
 Maintainers start CI on a draft after their security screen. You do not need to mark the pull request ready for that.
 
@@ -105,7 +105,7 @@ Especially when a pull request is written or assisted by a coding agent, make th
 
 - the issue (`Closes #...`), the base (`develop`), the AI-assistance line;
 - a sentence on why the person is contributing (using GFQL in a project, trying out agentic coding, ...): ask them, never make one up, and leave it out if they would rather not say;
-- for a GFQL query change, a short concrete query example showing the impacted shape (for example `g.gfql("MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN properties(e)")` or `g.gfql([n(...), e_forward(), n(...)])`) in both the pull request description and `CHANGELOG.md`;
+- for a GFQL query change, a short concrete query example showing the impacted shape (for example `g.gfql("MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN properties(e)")` or `g.gfql([n(...), e_forward(), n(...)])`) in both the pull request description and release note;
 - the exact commands/test files you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
 - the test that failed before and passes after (`path::test_name`) with brief before-state proof;
 - an engine and version matrix with actual results and skips. For GPU changes attach the evidence above. If hardware is unavailable, stop before creating a GPU implementation PR and propose CPU-only scope to the person.

@@ -20,8 +20,8 @@ Stop implementation review if evidence is missing. Give one concrete route to pr
 Immediately after security screening (`screen-untrusted`), run deterministic intake gates before burning multi-wave review tokens or maintainer attention:
 
 1. **Wrong base branch (`main`/`master`):** Require targeting and rebasing onto `develop` (unless an explicit maintainer hotfix) and prompt the author to double-check the full review acceptance criteria (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.agents/skills/contribute/SKILL.md`). Keep CI held until rebased onto `develop`.
-2. **Mechanical completeness:** Require tests covering the changed behavior (0 test files modified/added when code changes need coverage) and a `CHANGELOG.md` entry under `## [Development]` with released sections untouched.
-   For the optional [fragment pilot](../../../changelog.d/README.md) to reduce conflicts, check the full directory with `python3 bin/changelog.py check`. Keep the Development requirement and flag duplicate notes.
+2. **Mechanical completeness:** Require tests covering the changed behavior (0 test files modified/added when code changes need coverage) and one release note.
+   Accept a [fragment](../../../changelog.d/README.md) or a `CHANGELOG.md` entry under `[Development]`. Check fragments with `python3 bin/changelog.py check`. Flag duplicate notes and edits to released sections.
 3. **Database / connector e2e evidence gate:** For PRs touching database/connector plugins (Gremlin/Cosmos/Neptune, Kusto, TigerGraph, Neo4j, Spanner, Splunk, etc.), require reproducible end-to-end evidence run against a real database instance or official local Docker emulator (version, query, before/after output). Mocked unit tests alone are insufficient—bounce at intake before deep review or owner disposition. For new local DB harness contributions under `test/db/`, enforce the infra boundary: external PRs provide `Dockerfile` + `README.md` only; maintainers own bash scripts and `.github/workflows/**` automations.
 4. **GPU evidence at intake** (above).
 
@@ -417,10 +417,8 @@ python -m pytest -q [targeted_test]
 - **Perf receipt gate.** Independently verify pyg-bench receipts against expected values, source
   SHA, actual route engagement, and phase memory; reject a receipt whose expectations were copied
   from the run being reviewed.
-- **Release notes and docs.** Every user-visible change has a CHANGELOG.md entry under
-  `[Development]`, never in a released section. Prefer a spot near related entries in
-  the same subsection without moving existing entries. For a GFQL
-  query change, both the PR description and its `CHANGELOG.md` entry include a short concrete query
+- **Release notes and docs.** Every user-visible change needs a release note as above.
+  For a GFQL query change, both the PR description and release note include a short concrete query
   example showing the impacted shape (Cypher or chain syntax). Check that the PR description itself
   (especially when agent-generated) records concrete testing evidence: exact commands/test files,
   red-first before-state proof, cross-engine/cross-platform matrix (`pandas`, `Polars`, `cuDF`,
@@ -567,7 +565,7 @@ Before writing `final-report.md`, build an acceptance map so a green aggregate c
 | Requirement | Status | Evidence / limitation |
 | --- | --- | --- |
 
-Map every review requirement to `SATISFIED`, `LIMITED`, or `UNSATISFIED`; cite tests, engine/platform capability, dependencies, performance evidence, and documentation (including `CHANGELOG.md`) separately. Preserve still-valid evidence, distinguish same-seam from aggregate evidence, and state unsupported-scope limits without inflating coverage. Recheck the final full diff after repairs; a late repair can invalidate earlier evidence.
+Map every review requirement to `SATISFIED`, `LIMITED`, or `UNSATISFIED`; cite tests, engine/platform capability, dependencies, performance evidence, and documentation (including release notes) separately. Preserve still-valid evidence, distinguish same-seam from aggregate evidence, and state unsupported-scope limits without inflating coverage. Recheck the final full diff after repairs; a late repair can invalidate earlier evidence.
 
 When acting on a requested planner decision, drain the latest planner answer first. At natural step boundaries, read material mailbox updates without waiting for routine ACKs.
 
