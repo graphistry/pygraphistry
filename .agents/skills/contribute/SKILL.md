@@ -49,7 +49,7 @@ side effects and failure handling. Provide a failing example and a successful co
 
 8. **Prepare the description.** Ask the person once, while preparing the draft, whether they want to share why they are contributing. Use only a reason they supply. If omitted, remove the placeholder and continue. Keep AI disclosure separate.
 9. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, include one release note, and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
-   Use a [fragment](../../../changelog.d/README.md) or a `CHANGELOG.md` entry under `[Development]`. Leave published sections untouched.
+   Default to a [fragment](../../../changelog.d/README.md) for new notes to reduce merge conflicts. Keep valid `[Development]` entries in `CHANGELOG.md`. Leave published sections untouched.
 
 Maintainers start CI on a draft after their security screen. You do not need to mark the pull request ready for that.
 

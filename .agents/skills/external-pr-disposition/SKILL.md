@@ -38,7 +38,7 @@ Record the request URL, UTC time and follow-up date. Include an agent-assisted [
    Under standing maintainer authority (`🤖`-attributed, screened `PASS` heads only, exact-SHA verified), bounce early without burning multi-wave tokens or maintainer attention when a fork PR:
    - targets `master` or `main` instead of `develop` (ask to retarget/rebase onto `develop` and double-check all review acceptance criteria in `CONTRIBUTING.md`, `.github/pull_request_template.md`, and `.agents/skills/contribute/SKILL.md`; keep CI held until rebased);
    - is missing tests (0 test files changed for code requiring coverage) or lacks a release note.
-     Accept a valid [fragment](../../../changelog.d/README.md) or an entry under `[Development]` in `CHANGELOG.md`. Never require both or edit released sections.
+     Accept a valid [fragment](../../../changelog.d/README.md) or an entry under `[Development]` in `CHANGELOG.md`. Never require conversion or both formats. Leave released sections untouched.
    - touches a database/connector plugin without reproducible real-DB or official local Docker emulator e2e evidence (mocks alone cannot pass; external local harness PRs are `Dockerfile` + `README.md` only—no bash/GHA scripts);
    - changes GPU behavior without real GPU hardware evidence; or
    - has an adversarial-confirmed `[BLOCKER]` defect with a minimal reproducer and expected result.

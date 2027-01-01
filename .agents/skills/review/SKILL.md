@@ -21,7 +21,7 @@ Immediately after security screening (`screen-untrusted`), run deterministic int
 
 1. **Wrong base branch (`main`/`master`):** Require targeting and rebasing onto `develop` (unless an explicit maintainer hotfix) and prompt the author to double-check the full review acceptance criteria (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.agents/skills/contribute/SKILL.md`). Keep CI held until rebased onto `develop`.
 2. **Mechanical completeness:** Require tests covering the changed behavior (0 test files modified/added when code changes need coverage) and one release note.
-   Accept a [fragment](../../../changelog.d/README.md) or a `CHANGELOG.md` entry under `[Development]`. Check fragments with `python3 bin/changelog.py check`. Flag duplicate notes and edits to released sections.
+   Accept a [fragment](../../../changelog.d/README.md) or a `CHANGELOG.md` entry under `[Development]`. Recommend fragments for new notes. Never require conversion. Check fragments with `python3 bin/changelog.py check`. Flag duplicate notes and edits to released sections.
 3. **Database / connector e2e evidence gate:** For PRs touching database/connector plugins (Gremlin/Cosmos/Neptune, Kusto, TigerGraph, Neo4j, Spanner, Splunk, etc.), require reproducible end-to-end evidence run against a real database instance or official local Docker emulator (version, query, before/after output). Mocked unit tests alone are insufficient—bounce at intake before deep review or owner disposition. For new local DB harness contributions under `test/db/`, enforce the infra boundary: external PRs provide `Dockerfile` + `README.md` only; maintainers own bash scripts and `.github/workflows/**` automations.
 4. **GPU evidence at intake** (above).
 
