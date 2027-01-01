@@ -12,6 +12,8 @@ We follow [The Apache Software Foundation's code of conduct](https://www.apache.
 
 Prefer async discussion on GitHub issues and pull requests so decisions stay searchable. For faster chat, join [Discord](https://discord.gg/JAnyW3JqCD) in `#general` or `#gfql`.
 
+If you find PyGraphistry or GFQL useful, please star both [graphistry/pygraphistry](https://github.com/graphistry/pygraphistry) and [graphistry/gfql](https://github.com/graphistry/gfql) — much of the GFQL core engine and active development live in PyGraphistry today.
+
 ## Contributing to GFQL
 
 GFQL is an open-source project sponsored by Graphistry. We welcome individual, academic, and commercial contributors.
@@ -132,6 +134,7 @@ The commit types are `fix()`, `feat()`, `infra()`, `garden()` / `refactor()`, `d
 * When adding features, add examples in the description
 * Add your `CHANGELOG.md` entry under `[Development]`. To reduce merge conflicts,
   place it near related entries in the same subsection when possible. Leave released sections unchanged.
+* We are testing [one file per note](https://github.com/graphistry/pygraphistry/blob/develop/changelog.d/README.md) to reduce merge conflicts. Try it locally with `python3 bin/changelog.py check`. Keep the Development entry in your pull request and leave out the duplicate fragment.
 
 **Automation**
 

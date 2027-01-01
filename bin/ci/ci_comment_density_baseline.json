@@ -60,7 +60,6 @@
       "graphistry/compute/gfql/lazy/engine/polars/dtypes.py": 3,
       "graphistry/compute/gfql/lazy/engine/polars/hop_eager.py": 18,
       "graphistry/compute/gfql/lazy/engine/polars/lowering_context.py": 2,
-      "graphistry/compute/gfql/lazy/engine/polars/nan_clean.py": 1,
       "graphistry/compute/gfql/lazy/engine/polars/pattern_apply.py": 9,
       "graphistry/compute/gfql/lazy/engine/polars/predicates.py": 18,
       "graphistry/compute/gfql/lazy/engine/polars/projection.py": 4,

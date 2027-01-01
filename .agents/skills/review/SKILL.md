@@ -21,6 +21,7 @@ Immediately after security screening (`screen-untrusted`), run deterministic int
 
 1. **Wrong base branch (`main`/`master`):** Require targeting and rebasing onto `develop` (unless an explicit maintainer hotfix) and prompt the author to double-check the full review acceptance criteria (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.agents/skills/contribute/SKILL.md`). Keep CI held until rebased onto `develop`.
 2. **Mechanical completeness:** Require tests covering the changed behavior (0 test files modified/added when code changes need coverage) and a `CHANGELOG.md` entry under `## [Development]` with released sections untouched.
+   For the optional [fragment pilot](../../../changelog.d/README.md) to reduce conflicts, check the full directory with `python3 bin/changelog.py check`. Keep the Development requirement and flag duplicate notes.
 3. **Database / connector e2e evidence gate:** For PRs touching database/connector plugins (Gremlin/Cosmos/Neptune, Kusto, TigerGraph, Neo4j, Spanner, Splunk, etc.), require reproducible end-to-end evidence run against a real database instance or official local Docker emulator (version, query, before/after output). Mocked unit tests alone are insufficient—bounce at intake before deep review or owner disposition. For new local DB harness contributions under `test/db/`, enforce the infra boundary: external PRs provide `Dockerfile` + `README.md` only; maintainers own bash scripts and `.github/workflows/**` automations.
 4. **GPU evidence at intake** (above).
 
@@ -191,6 +192,18 @@ untouched input IDs. When a formatted label becomes a key, test collisions
 both before and after formatting. Record which cases already fail on base.
 Tie performance comparisons to correct results and observed dispatch.
 
+### Check temporary names across calls
+
+Trace temporary columns, join keys and bindings through cleanup. Prefer
+safe-name helpers. Reserve both inputs’ columns and index levels, aliases,
+live outer bindings and each allocation. Fixed names require proven isolation.
+
+Test simultaneous user collisions with preferred name and first suffix,
+column/MultiIndex overlap, index-only joins and nested or reentrant calls.
+Reuse inputs after success and failure. Match collision-free values,
+multiplicity, schema and index names. Preserve inputs. Remove only this call’s
+temporaries.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -274,6 +287,18 @@ git show origin/<base>:<file>
     - *Tier 4 — process-global memos (`cache_registry.py`):* allowed for pure AST/query caches, content-hashed indexes (`datetime_search_index`), and schema/immutable-only memos (must pass `test_clear_caches_covers_every_cache.py`). **Flag as `[BLOCKER]`** any cross-query process-global memo caching data-value predicates/stats on mutable frames (pandas/cuDF) keyed only by `id(df)` + `(height, dtype)`, because same-shape in-place edits silently break the pinned recoveries in `test_index.py::test_documented_recovery_from_in_place_mutation` (`g.drop_index()` and `graphistry.nodes(mutated_df)`).
     - *Required stateful pos/neg + reset tests* for any caching/memo/index-fact PR: (a) positive hit assertions (spy-verified 0 rescan on indexed graphs; single-scan + exception-safe reset if per-query), (b) negative same-shape in-place value edits (`df.loc[...] = ...` on pandas, `replace_column(...)` on Polars) verifying all three documented recoveries (`g.nodes(fresh_copy)`, `g.drop_index()`, `graphistry.nodes(mutated_df)`) without calling `gfql_clear_caches()`, (c) explicit `gfql_clear_caches()` coverage leaving graph-keyed index state untouched, and (d) shape/dtype/rebind misses.
   - **Cross-version Polars & Python compatibility:** keep Polars code working across `1.21+` / `1.29+` / `2.x` (no unconditional `engine='streaming'` or Polars-2-only kwargs; respect `CpuCollectSite` policy) and test `routes_off` parity so fast paths cannot silently diverge from the general pipeline.
+
+### GFQL vs PyGraphistry repository boundary
+
+Audit PRs touching `graphistry/gfql` or cross-repo GFQL packaging/docs for placement before approving:
+
+| Repo | Owns | Rule |
+| --- | --- | --- |
+| `graphistry/gfql` | Thin `Graph` wrapper & `py.typed` API, `graphistry==V` / forwarded extras packaging, installed/plugin/GPU smoke tests, lean front-door docs (`README.md`, `docs/quickstart.rst`, `DEVELOP.md`, `MAINTAINERS.md`, `CHANGELOG.md`) | Delegate without leaking server/viz APIs; pass `bin/check_paired_distributions.py`; link `docs.gfql.org` instead of duplicating guides. |
+| `graphistry/pygraphistry` | Query semantics, Cypher/chain/hop engines (`pandas`, `Polars`, `cuDF`, `polars-gpu`), indexes, algorithm plugins, `Plottable`/viz/server APIs, shared GFQL guides/notebooks (`docs/source/gfql/**`) | **`[BLOCKER]`** if implemented, worked around, or forked in `gfql`; land upstream in `pygraphistry`, then bump pin/rev or add a thin test in `gfql`. |
+
+Cross-repo changes require a linked `pygraphistry` PR/commit and paired-distribution evidence.
+
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.
@@ -428,7 +453,7 @@ GFQL is vectorization-first and pure-functional. The row pipeline runs on pandas
 **Engine-polymorphic helpers** (use these instead of pandas-only APIs in compute paths):
 - `graphistry.Engine.df_cons(engine)`, `df_concat(engine)`, `df_to_engine(df, engine)`, `safe_merge`, `resolve_engine(arg, df)`
 - `graphistry.compute.dataframe_utils.template_df_cons(template_df, data)`
-- Type DataFrame params as `DataFrameT` (`graphistry.compute.typing`), not `pd.DataFrame`.
+- Type DataFrame params as `DataFrameT` and Series helpers/params as `SeriesT` (`graphistry.compute.typing`), and parameterize array operations via `xp` (`numpy` / `cupy`) instead of hardcoding `pd.DataFrame`, `pd.Series`, `numpy`, or `cupy`.
 
 **Vectorization** — flag (BLOCKER on hot rows / IMPORTANT elsewhere unless noted):
 
@@ -482,6 +507,8 @@ For cuDF, cudf_polars, or cuGraph changes, also check the hazards in the [rapids
 **Hot row path** = row pipeline executor, edge/node materialization, anything called per-query in `_execute_*` / `_compile_*` / `_lower_*` / row-pipeline ops. **Control plane** = one-shot config builders, error formatters, parser glue (lower bar).
 
 **Index engagement**: for property-index changes, verify an actual candidate gather through representative public queries and specialized execution paths that bypass canonical filters. Row parity alone can pass while every query still scans; explain receipts must describe the gather that really occurred. When adding shared-helper traces, check existing consumer-owned receipt fields and counts; preserve those contracts without hiding new gathers.
+
+**Shared `DataFrameT` / `SeriesT` / `xp` parity across pandas and cuDF (both directions — flag IMPORTANT in Wave 1):** whenever a PR adds a fast path, specialization, or compute helper in a shared pandas/cuDF module (`compute/chain_specializations/`, `compute/chain.py`, `compute/hop.py`, `compute/filter_by_dict.py`, `compute/gfql/row/`) gated only to `Engine.CUDF` **or** only to `Engine.PANDAS`, verify whether its core operations (`filter_by_dict`, `endpoint_isin`, `df_concat(engine)`, `.assign`, `.dropna`, `.notna`, and array ops via `xp` instead of hardcoded `numpy`/`cupy`) are already engine-polymorphic. Require one shared `DataFrameT` / `SeriesT` / `xp` helper parameterized by `engine` (for example `_<name>_pandas_cudf`) unless a concrete backend-only constraint exists (such as a cuDF-only CUDA/RMM kernel or a documented unresolvable dtype/semantic divergence) and is stated explicitly in the PR summary. Avoid engine-specific silos that duplicate maintenance or force synthetic CPU mock coverage tests when real pandas execution can exercise the same code.
 
 **Paired cuDF coverage required** for changes in `compute/gfql/row/`, `compute/gfql/cypher/`, `compute/gfql_unified.py`, `compute/chain.py`, `compute/hop.py`, `compute/materialize_nodes.py`. Sibling pattern: `pytest.importorskip("cudf")` + engine-parametrized fixture. New DataFrame-touching helpers also need cuDF smoke if on a hot path.
 
