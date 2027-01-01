@@ -308,7 +308,7 @@ def gexf_to_dfs(
             _parse_viz(edge, row, "edge")
             edge_rows.append(row)
 
-    edges_df = pd.DataFrame(columns=[source_output_col, destination_output_col]) if edges_elem is None else pd.DataFrame(edge_rows)
+    edges_df = pd.DataFrame(edge_rows) if edge_rows else pd.DataFrame(columns=[source_output_col, destination_output_col])
 
     if len(edges_df) > 0:
         missing = set(edges_df[source_output_col].astype(str)) | set(edges_df[destination_output_col].astype(str))

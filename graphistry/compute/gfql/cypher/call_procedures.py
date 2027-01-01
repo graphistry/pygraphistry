@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequenc
 
 import pandas as pd
 
-from graphistry.Engine import Engine, EngineAbstract, is_polars_df, resolve_engine
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, is_polars_df, resolve_engine
 from graphistry.compute.dataframe_utils import is_cudf_obj
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLTypeError, GFQLValidationError
@@ -895,6 +895,10 @@ def _execute_backend_call(
     compiled_call: CompiledCypherProcedureCall,
     engine: Engine,
 ) -> Plottable:
+    # Preserve Polars frames for native-Polars backends instead of AUTO->pandas.
+    materialize_engine: Optional[EngineAbstractType] = (
+        EngineAbstract.POLARS if engine == Engine.POLARS else None
+    )
     if engine == Engine.POLARS_GPU and compiled_call.backend not in {"cugraph", "degree", "networkx"}:
         raise NotImplementedError(
             f"Cypher procedure {compiled_call.procedure!r} has no native polars-gpu capability"
@@ -908,7 +912,7 @@ def _execute_backend_call(
     if compiled_call.call_function == "compute_igraph":
         try:
             params = dict(compiled_call.call_params)
-            return _materialized_graph(base_graph).compute_igraph(**params)
+            return _materialized_graph(base_graph, engine=materialize_engine).compute_igraph(**params)
         except ImportError as exc:
             if compiled_call.algorithm == "yen" and "scipy>=1.14.0" in str(exc):
                 raise GFQLValidationError(
@@ -930,7 +934,9 @@ def _execute_backend_call(
 
     if compiled_call.call_function == "compute_scipy":
         try:
-            computed = _materialized_graph(base_graph).compute_scipy(**dict(compiled_call.call_params))
+            computed = _materialized_graph(
+                base_graph, engine=materialize_engine
+            ).compute_scipy(**dict(compiled_call.call_params))
             return _align_computed_result_columns(computed, compiled_call)
         except ImportError as exc:
             _raise_missing_backend_dependency(
@@ -942,7 +948,9 @@ def _execute_backend_call(
 
     if compiled_call.call_function == "compute_graphblas":
         try:
-            computed = _materialized_graph(base_graph).compute_graphblas(**dict(compiled_call.call_params))
+            computed = _materialized_graph(
+                base_graph, engine=materialize_engine
+            ).compute_graphblas(**dict(compiled_call.call_params))
             return _align_computed_result_columns(computed, compiled_call)
         except ImportError as exc:
             _raise_missing_backend_dependency(
@@ -954,7 +962,9 @@ def _execute_backend_call(
 
     if compiled_call.call_function == "compute_networkit":
         try:
-            computed = _materialized_graph(base_graph).compute_networkit(**dict(compiled_call.call_params))
+            computed = _materialized_graph(
+                base_graph, engine=materialize_engine
+            ).compute_networkit(**dict(compiled_call.call_params))
             return _align_computed_result_columns(computed, compiled_call)
         except ImportError as exc:
             _raise_missing_backend_dependency(
@@ -969,7 +979,7 @@ def _execute_backend_call(
         call_params.setdefault("engine", Engine.CUDF if engine == Engine.POLARS_GPU else engine)
         graph = base_graph
         if graph._nodes is None or graph._node is None:
-            graph = _materialized_graph(graph)
+            graph = _materialized_graph(graph, engine=materialize_engine)
         computed = graph.compute_pagerank(**call_params)
         return _align_computed_result_columns(computed, compiled_call)
 

@@ -255,3 +255,50 @@ def test_cypher_return_rows_do_not_implicitly_claim_matched_edges(query_engine: 
     assert rows._source is None and rows._destination is None
     with pytest.raises(ValueError, match="Missing source/destination bindings"):
         rows.circle_layout(bounding_box=(0, 0, 10, 10))
+
+
+def _rotatable(nodes, x="x", y="y"):
+    edges = pl.DataFrame({"s": ["a"], "d": ["b"]})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(point_x=x, point_y=y)
+
+
+@pytest.mark.parametrize("x,y", [("x", "y"), ("*", "y"), ("^x$", "x"), ("x", "x")])
+def test_rotate_on_polars_matches_pandas(x: str, y: str) -> None:
+    data = {"id": ["a", "b"], "x": [1.0, 0.0], "y": [0.0, 1.0], "*": [2.0, 3.0], "^x$": [4.0, 5.0]}
+    expected = graphistry.nodes(pd.DataFrame(data), "id").bind(point_x=x, point_y=y).rotate(90)._nodes
+
+    out = _rotatable(pl.DataFrame(data), x, y).rotate(90)._nodes
+
+    assert isinstance(out, pl.DataFrame)
+    pd.testing.assert_frame_equal(out.to_pandas(), expected)
+
+
+def test_rotate_on_polars_lazy_stays_lazy_and_leaves_other_columns() -> None:
+    nodes = pl.DataFrame({"id": ["a", "b"], "x": [1, 0], "y": [0, 1], "other": [float("nan"), None]})
+    g = _rotatable(nodes.lazy())
+
+    out = g.rotate(90)
+
+    assert isinstance(out._nodes, pl.LazyFrame)
+    assert out._edges is g._edges
+    collected = out._nodes.collect()
+    assert collected["other"].is_nan().to_list() == [True, None]
+    assert collected["other"].is_null().to_list() == [False, True]
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_rotate_on_polars_unsigned_coordinates(lazy: bool) -> None:
+    nodes = pl.DataFrame({"id": ["a"], "x": [1], "y": [2]}, schema_overrides={"x": pl.UInt32, "y": pl.UInt32})
+
+    out = _rotatable(nodes.lazy() if lazy else nodes).rotate(90)._nodes
+    collected = out.collect() if isinstance(out, pl.LazyFrame) else out
+
+    assert collected["x"].to_list() == pytest.approx([2.0])
+    assert collected["y"].to_list() == pytest.approx([-1.0])
+
+
+def test_rotate_on_polars_missing_position_column() -> None:
+    nodes = pl.LazyFrame({"id": ["a", "b"], "x": [1.0, 0.0]})
+
+    with pytest.raises(ValueError, match="Did not find position columns"):
+        _rotatable(nodes).rotate(90)

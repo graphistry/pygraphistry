@@ -381,12 +381,12 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         start_node = node.args[1]
         length_node = node.args[2] if len(node.args) == 3 else None
         if not (isinstance(start_node, Literal) and isinstance(start_node.value, int)
-                and not isinstance(start_node.value, bool) and start_node.value >= 0):
+                and not isinstance(start_node.value, bool) and 0 <= start_node.value <= 2147483647):
             return None
         length_val = None
         if length_node is not None:
             if not (isinstance(length_node, Literal) and isinstance(length_node.value, int)
-                    and not isinstance(length_node.value, bool) and length_node.value >= 0):
+                    and not isinstance(length_node.value, bool) and 0 <= length_node.value <= 2147483647):
                 return None
             length_val = length_node.value
         if _expr_output_dtype(args[0]) != pl.String:
@@ -622,7 +622,7 @@ def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -
     parsed as pandas parses it, so both engines compare the same instant; None to decline."""
     import polars as pl
     from graphistry.compute.gfql.expr_parser import Literal
-    from .predicates import _parse_temporal_filter_scalar
+    from .predicates import _parse_temporal_filter_scalar, _temporal_ns_tick_count
     literal_on_left = _is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns)
     literal_on_right = _is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns)
     if literal_on_left == literal_on_right:
@@ -644,6 +644,13 @@ def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -
             return None
         if dtype.time_unit == "ms" and parsed.microsecond % 1000:
             return None
+        if dtype.time_unit == "ns":
+            ticks = _temporal_ns_tick_count(parsed)
+            if ticks is None:
+                return None
+            col_ticks = column.cast(pl.Int64)
+            lit_ticks = pl.lit(ticks, dtype=pl.Int64)
+            return _apply_binop(node.op, lit_ticks, col_ticks) if literal_on_left else _apply_binop(node.op, col_ticks, lit_ticks)
     value = pl.lit(parsed, dtype=dtype)
     return _apply_binop(node.op, value, column) if literal_on_left else _apply_binop(node.op, column, value)
 
