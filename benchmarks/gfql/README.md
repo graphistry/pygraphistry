@@ -214,8 +214,12 @@ and cuGraph with alpha 0.85, up to 100 iterations and tolerance 1e-6. The
 `single-gfql-node-quantile` profile reports the total time for the call.
 The examples print results to the terminal.
 
+For CPU runs, install the GraphBLAS extra from the repository root with
+`python -m pip install -e '.[graphblas]'`. GPU runs require cuDF, cuGraph
+and CuPy. For `--engine both`, use one environment with all these packages.
+
 ```bash
-uv run python benchmarks/gfql/filter_pagerank/filter_pagerank_pipeline_cpu_gpu.py \
+python benchmarks/gfql/filter_pagerank/filter_pagerank_pipeline_cpu_gpu.py \
   --dataset twitter \
   --engine both \
   --degree-quantile 0.99 \
@@ -244,8 +248,7 @@ python benchmarks/gfql/filter_pagerank/filter_pagerank_pipeline_cpu_gpu.py \
 ```
 
 The [notebook walkthrough](../../demos/gfql/benchmark_filter_pagerank_cpu_gpu.ipynb)
-uses one GFQL call for Twitter. Its GPlus comparison covers two GFQL calls
-and the percentile calculation between them.
+plots saved benchmark results for Twitter and GPlus.
 
 [Historical PageRank measurements](RESULTS.md#historical-pagerank-measurements) cover earlier runs with different final graphs.
 
