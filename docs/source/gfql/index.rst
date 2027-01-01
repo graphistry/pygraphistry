@@ -1,10 +1,9 @@
 GFQL: The Dataframe-Native Graph Query Language
 ===============================================
 
-GFQL is a graph query language that runs directly on Python dataframes. It
-needs no graph database. The same query runs on pandas, Polars, cuDF (GPU), or
-Polars-GPU, and on a remote Graphistry server. Install ``gfql`` for local queries.
-If you already use ``graphistry``, call ``g.gfql(...)`` on your existing graph.
+Run Cypher or Python queries directly on your dataframes without a graph database.
+Install both GFQL and PyGraphistry with ``pip install gfql``.
+If you already use PyGraphistry, call ``g.gfql(...)`` on your existing graph.
 
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
 steps. The Cypher syntax, ``g.gfql("MATCH (a)-[e]->(b) ...")``, covers a
@@ -25,8 +24,9 @@ Where to start
   :doc:`speedup case study <benchmark_filter_pagerank>`.
 - **Coming from Cypher**: :doc:`cypher` and :doc:`quick`, then
   :doc:`spec/cypher_mapping`.
-- **Need speed**: :doc:`engines` picks the engine. ``engine='polars'`` is the
-  one-keyword CPU speedup; :doc:`performance` covers GPU and remote GPU.
+- **Choose an engine**: :doc:`engines` compares pandas, Polars, cuDF and Polars-GPU.
+  Use ``engine='polars'`` for Rust execution on CPU. See :doc:`performance`
+  for local GPUs and remote Graphistry servers.
 - **Start from known nodes**: :doc:`indexing` makes
   lookups from known nodes cost O(degree) instead of O(E).
 - **Contributing**: :doc:`/CONTRIBUTING` covers public contributions,

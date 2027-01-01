@@ -51,7 +51,8 @@ together. You can query the result again, run an algorithm, or draw it.
    print(result.edges[["src", "dst"]])
 
 The graph contains ``a → b`` and ``a → c``. It leaves out ``c → d``.
-Keep ``result`` for :ref:`gfql-draw-result`.
+Use ``result`` to :ref:`draw the graph locally <gfql-draw-result>` or
+:ref:`explore it on Graphistry Hub <gfql-explore-result>`.
 
 Express the same traversal in Python
 -------------------------------------
@@ -235,6 +236,8 @@ inline in a notebook. The data stays on your machine.
        a -> b;
        a -> c;
    }
+
+.. _gfql-explore-result:
 
 Explore and share larger graphs on Graphistry Hub
 -------------------------------------------------
