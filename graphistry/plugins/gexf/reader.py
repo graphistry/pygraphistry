@@ -373,6 +373,14 @@ def from_gexf(
     if edge_weight_col in edges_df.columns:
         bindings["edge_weight"] = edge_weight_col
 
+    # Replace automatic bindings from the previous import, retaining caller overrides.
+    if isinstance(self._edges, pd.DataFrame):
+        if g._edge == self._edges.attrs.get("gexf_edge_id_col"):
+            g._edge = None
+        if g._edge_weight == self._edges.attrs.get("gexf_edge_weight_col"):
+            g._edge_weight = None
+    edges_df.attrs["gexf_edge_id_col"] = bindings.get("edge")
+    edges_df.attrs["gexf_edge_weight_col"] = bindings.get("edge_weight")
     g = g.bind(**bindings)
 
     if "position" in node_viz and "viz_x" in nodes_df.columns and "viz_y" in nodes_df.columns:

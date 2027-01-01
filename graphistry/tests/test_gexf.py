@@ -915,3 +915,44 @@ def test_gexf_edge_weight_collision_with_default_and_generated_title():
     h = graphistry.gexf(payload)
     assert h._edge == "edge_id"
     assert h._edge_weight == "__gexf_weight_2__"
+
+
+@pytest.mark.parametrize("first_id", ["", ' id="keep"'])
+def test_gexf_reimport_drops_stale_edge_bindings(first_id: str) -> None:
+    first = _read_gexf_body(
+        '<edges><edge source="a" target="b" id="old" weight="5"/></edges>'
+    )
+    second = (
+        '<gexf xmlns="http://gexf.net/1.2draft" version="1.2draft">'
+        '<graph mode="static"><nodes><node id="a"/><node id="b"/></nodes>'
+        f'<edges><edge source="a" target="b"{first_id}/>'
+        '<edge source="b" target="a"/></edges></graph></gexf>'
+    ).encode()
+    result = first.from_gexf(second)
+    assert result._edge is None
+    assert result._edge_weight is None
+    assert _exported_edges(result) == [("0", "a", "b"), ("1", "b", "a")]
+    assert first._edge == "edge_id"
+    assert first._edge_weight == "weight"
+    assert _exported_edges(first) == [("old", "a", "b")]
+
+
+def test_gexf_reimport_preserves_explicit_edge_bindings() -> None:
+    xml = (
+        '<gexf xmlns="http://gexf.net/1.2draft" version="1.2draft">'
+        '<graph mode="static"><nodes><node id="a"/><node id="b"/></nodes>'
+        '<attributes class="edge">'
+        '<attribute id="r" title="ref" type="string"/>'
+        '<attribute id="c" title="cost" type="double"/></attributes>'
+        '<edges><edge source="a" target="b"><attvalues>'
+        '<attvalue for="r" value="u0"/><attvalue for="c" value="7"/>'
+        '</attvalues></edge></edges></graph></gexf>'
+    ).encode()
+    first = _read_gexf_body('<edges><edge id="old" source="a" target="b" weight="5"/></edges>')
+    for base in (graphistry.bind(edge="ref", edge_weight="cost"), first.bind(edge="ref", edge_weight="cost")):
+        result = base.from_gexf(xml).from_gexf(xml)
+        assert result._edge == "ref"
+        assert result._edge_weight == "cost"
+        exported = graphistry.gexf(result.to_gexf(version="1.2draft").encode())
+        assert exported._edges[exported._edge].tolist() == ["u0"]
+        assert exported._edges[exported._edge_weight].tolist() == [7.0]
