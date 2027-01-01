@@ -449,14 +449,15 @@ def test_every_chart_draws_only_published_cells(payload):
     assert not missing, 'charts draw numbers pyg-bench does not publish: ' + '; '.join(missing)
 
 
-def test_twitter_process_ranges_are_descriptive(payload):
+def test_twitter_rounded_times_are_descriptive(payload):
     svg = charts.render('twitter_pipeline.svg', payload)
-    assert '0.891–0.892 s' in svg and '89.63–90.22 ms' in svg
-    assert '11.72 s' in svg and 'faster' not in svg and '<path' not in svg
+    assert '0.89 s' in svg and '90 ms' in svg
+    assert '11.7 s' in svg and 'faster' not in svg and '<path' not in svg
     assert 'DGX Spark' in svg and 'NVIDIA L4' in svg
     assert '0.63.3' not in svg
     for field, value in [('run', 'other'), ('unit', 'ms'), ('comparison_allowed', True),
-                         ('board_quotable', True), ('measurement_profile', 'other')]:
+                         ('board_quotable', True), ('measurement_profile', 'other'),
+                         ('value', 1.02), ('measurement_contract', {})]:
         changed = json.loads(json.dumps(payload))
         changed['cells']['pagerank.twitter.gfql_cpu_0634_ba'][field] = value
         with pytest.raises(charts.ChartError):
@@ -475,8 +476,16 @@ def test_pagerank_notebook_matches_charts(payload):
                 '{directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}})')
     assert gpu_call in ''.join(cells[-1]['source'])
     table = ''.join(cells[0]['source'])
-    for text in ('0.891–0.892 s', '89.63–90.22 ms', '11.72 s', '354.47 s', '34.47 s', '2.72 s'):
-        assert text in table
+    for dataset, name in (('Twitter', 'twitter_pipeline.svg'), ('GPlus', 'gplus_pipeline.svg')):
+        row, = [line for line in table.splitlines() if line.startswith('| ' + dataset + ' |')]
+        times = [cell.strip().split(' on ')[0] for cell in row.split('|')[2:-1]]
+        assert times == [charts.pagerank_time(payload, bar.value, bar.second)
+                         for bar in charts.CHARTS[name].bars]
+        for text in ('GB10', '2026', 'Dec 31', 'warmups', 'process median', '0.63.4', '56,725'):
+            assert text not in table and text not in charts.render(name, payload)
+    example = ''.join(cells[-1]['source'])
+    assert 'score_cutoff = float(scored._nodes["pagerank"].quantile(0.99))' in example
+    assert 'WHERE n.pagerank >= $score_cutoff' in example
     saved = [''.join(out['data']['image/svg+xml']) for out in cells[1]['outputs']]
     assert saved == [charts.render(name, payload) for name in ('twitter_pipeline.svg', 'gplus_pipeline.svg')]
 
@@ -859,6 +868,29 @@ def test_pagerank_times_render_without_hover_annotations(monkeypatch, payload):
         assert messages == [] and len(nodes) == 1
         assert isinstance(nodes[0], extension.nodes.literal)
         assert nodes[0].astext() == expected
+    assert not state.problems
+
+
+def test_pagerank_table_uses_chart_times_and_checks_both_observations(monkeypatch, payload):
+    pytest.importorskip('sphinx')
+    extension = importlib.import_module('gfql_bench')
+    state = bench.State(payload, datetime.date.today())
+    monkeypatch.setattr(extension, '_state', lambda: state)
+    env = types.SimpleNamespace(docname='gfql/benchmark_filter_pagerank')
+    settings = types.SimpleNamespace(env=env)
+    inliner = types.SimpleNamespace(document=types.SimpleNamespace(settings=settings))
+    with open(os.path.join(SOURCE_DIR, 'gfql', 'benchmark_filter_pagerank.rst'), encoding='utf-8') as f:
+        page = f.read()
+    keys = re.findall(r':pagerank-time:`([^`]+)`', page)
+    bars = [bar for chart in charts.CHARTS.values() for bar in chart.bars]
+    assert keys == [bar.value for bar in bars]
+    times = []
+    for key in keys:
+        nodes, messages = extension._pagerank_time_role('pagerank-time', key, key, 1, inliner)
+        assert not messages
+        times.append(nodes[0].astext())
+    assert times == ['11.7 s', '0.89 s', '90 ms', '354 s', '34.5 s', '2.72 s']
+    assert state.refs[env.docname] == [k for bar in bars for k in (bar.value, bar.second) if k]
     assert not state.problems
 
 

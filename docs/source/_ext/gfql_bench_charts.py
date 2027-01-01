@@ -2,8 +2,8 @@
 
 The charts on ``gfql/benchmark_filter_pagerank.rst`` are static SVGs, but they are not
 hand-drawn: every bar length and every figure printed on them comes from a cell of
-``docs/source/_data/gfql_benchmarks.json``, through the same ``format_cell`` the
-``:bench:`` role uses. ``docs/test_bench_numbers.py`` re-renders them and fails if a
+``docs/source/_data/gfql_benchmarks.json``, using the same time labels as the
+``:pagerank-time:`` role. ``docs/test_bench_numbers.py`` re-renders them and fails if a
 committed file differs, so a chart cannot go on asserting a number the artifact no longer
 publishes - which is exactly how withdrawn figures survived on this page as glyph paths.
 
@@ -93,28 +93,25 @@ class Chart(NamedTuple):
 CHARTS: dict[str, Chart] = OrderedDict((
     ('twitter_pipeline.svg', Chart(
         title='Twitter: 81,306 nodes / 2.4M edges',
-        subtitle='Separate 2026 sessions · GFQL ranges span two process medians · No matched speedup',
+        subtitle='Filter by degree, run PageRank, then filter by score',
         bars=(
-            Bar('Neo4j + GDS · DGX Spark · Jul 28 · Includes projection', 'neo',
-                'pagerank.twitter.neo4j_gds'),
-            Bar('GFQL CPU · GraphBLAS · DGX Spark · Dec 31', 'cpu',
+            Bar('Neo4j + GDS · DGX Spark CPU', 'neo', 'pagerank.twitter.neo4j_gds'),
+            Bar('GFQL · GraphBLAS · DGX Spark CPU', 'cpu',
                 'pagerank.twitter.gfql_cpu_0634_ab', second='pagerank.twitter.gfql_cpu_0634_ba'),
-            Bar('GFQL GPU · cuGraph · NVIDIA L4 · Dec 31', 'gpu',
+            Bar('GFQL · cuGraph · NVIDIA L4 GPU', 'gpu',
                 'pagerank.twitter.gfql_gpu_0634_ab', second='pagerank.twitter.gfql_gpu_0634_ba'),
         ),
-        foot='GFQL starts in memory. Sampled host checks could miss activity between observations.',
+        foot='GFQL starts in memory. Neo4j + GDS includes server calls, writes and projection.',
     )),
     ('gplus_pipeline.svg', Chart(
         title='GPlus: 107,614 nodes / 30M edges',
-        subtitle='DGX Spark · GB10 · GFQL in memory on Dec 29, 2026 · Earlier Neo4j reference',
+        subtitle='Filter by degree, run PageRank, then filter by score',
         bars=(
-            Bar('Neo4j + GDS · DGX Spark · Aug 30, 2026 · Includes projection', 'neo', 'pagerank.gplus.neo4j_gds'),
-            Bar('GFQL Cypher on CPU (pandas + GraphBLAS)', 'cpu', 'pagerank.gplus.gfql_cpu'),
-            Bar('GFQL Cypher on GPU (cuDF + cuGraph)', 'gpu',
-                'pagerank.gplus.gfql_gpu', 'pagerank.gplus.gfql_gpu_vs_gfql_cpu',
-                'faster than the GFQL CPU path'),
+            Bar('Neo4j + GDS · DGX Spark CPU', 'neo', 'pagerank.gplus.neo4j_gds'),
+            Bar('GFQL · GraphBLAS · DGX Spark CPU', 'cpu', 'pagerank.gplus.gfql_cpu'),
+            Bar('GFQL · cuGraph · DGX Spark GPU', 'gpu', 'pagerank.gplus.gfql_gpu'),
         ),
-        foot='Only the paired GFQL timings share a measurement protocol.',
+        foot='GFQL starts in memory. Neo4j + GDS includes server calls, writes and projection.',
     )),
 ))
 
@@ -158,17 +155,34 @@ def _bar_path(x: float, y: float, width: float, height: float) -> str:
         b=_num(y + height - radius))
 
 
-def _process_range(payload: JSONObject, first: str, second: str) -> str:
-    """Keep two descriptive process medians separate and in the same units."""
-    left, right = _cell(payload, first), _cell(payload, second)
-    for field in ('run', 'unit', 'engine', 'measurement_profile'):
+def pagerank_time(payload: JSONObject, first: str, second: str | None = None) -> str:
+    """Only collapse two observations when both round to the same label."""
+    def compact(key: str) -> str:
+        value = _seconds(payload, key)
+        unit = _cell(payload, key)['unit']
+        if unit == 'ms':
+            return f'{value:.0f} ms'
+        if unit != 's':
+            raise ChartError('Expected a time in seconds or milliseconds')
+        digits = 2 if value < 10 else 1 if value < 100 else 0
+        return f'{value:.{digits}f} s'
+
+    left = _cell(payload, first)
+    if second is None:
+        if left.get('comparison_allowed') is False:
+            raise ChartError('Expected both descriptive observations')
+        return compact(first)
+    right = _cell(payload, second)
+    for field in ('run', 'unit', 'engine', 'measurement_profile', 'measurement_contract'):
         if left[field] != right[field]:
             raise ChartError('Process medians disagree on ' + field)
     if first == second or any(c.get(key) is not False for c in (left, right)
                               for key in ('board_quotable', 'comparison_allowed')):
         raise ChartError('Expected two descriptive measurements')
-    low, high = sorted((first, second), key=lambda key: _seconds(payload, key))
-    return format_cell(_cell(payload, low)).split()[0] + '–' + format_cell(_cell(payload, high))
+    label = compact(first)
+    if label != compact(second):
+        raise ChartError('Process medians no longer round to one time')
+    return label
 
 
 def render(name: str, payload: JSONObject, today: datetime.date | None = None) -> str:
@@ -197,8 +211,7 @@ def render(name: str, payload: JSONObject, today: datetime.date | None = None) -
         bar_top = row_top + 20
         # Separate sessions have no common speedup baseline. Use labels without scaled bars.
         if name == 'twitter_pipeline.svg' and bar.value:
-            label = (_process_range(payload, bar.value, bar.second) if bar.second
-                     else format_cell(_cell(payload, bar.value)))
+            label = pagerank_time(payload, bar.value, bar.second)
             out.append('<rect class="{}" x="{}" y="{}" width="5" height="32" rx="2"/>'.format(
                 bar.tone, PAD, row_top))
             out.append('<text class="n" x="{}" y="{}">{}</text>'.format(
@@ -223,7 +236,7 @@ def render(name: str, payload: JSONObject, today: datetime.date | None = None) -
             bar.tone, _bar_path(PAD, bar_top, width, BAR_H)))
 
         spans = ['<tspan class="n">{}</tspan>'.format(
-            _esc(format_cell(_cell(payload, bar.value))))]
+            _esc(pagerank_time(payload, bar.value, bar.second)))]
         if bar.ratio is not None:
             spans.append('<tspan class="a" dx="11">{}</tspan>'.format(
                 _esc('{} {}'.format(format_cell(_cell(payload, bar.ratio)), bar.note))))
