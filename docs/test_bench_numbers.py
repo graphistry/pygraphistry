@@ -474,19 +474,31 @@ def test_pagerank_notebook_matches_charts(payload):
         cells = json.load(stream)['cells']
     gpu_call = ('CALL graphistry.cugraph.pagerank.write('
                 '{directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}})')
-    assert gpu_call in ''.join(cells[-1]['source'])
-    table = ''.join(cells[0]['source'])
+    table = '\n'.join(''.join(c['source']) for c in cells if c['cell_type'] == 'markdown')
+    assert gpu_call in table
+    ratio = payload['cells']['pagerank.gplus.gfql_gpu_vs_gfql_cpu']
+    assert ratio['comparison_allowed'] is True
+    assert bench.format_cell(ratio).replace('x', '×') in table
     for dataset, name in (('Twitter', 'twitter_pipeline.svg'), ('GPlus', 'gplus_pipeline.svg')):
         row, = [line for line in table.splitlines() if line.startswith('| ' + dataset + ' |')]
-        times = [cell.strip().split(' on ')[0] for cell in row.split('|')[2:-1]]
+        edges = row.split('|')[2].strip()
+        assert edges + ' edges' in charts.render(name, payload)
+        times = [cell.strip().split(' on ')[0] for cell in row.split('|')[3:-1]]
         assert times == [charts.pagerank_time(payload, bar.value, bar.second)
                          for bar in charts.CHARTS[name].bars]
         for text in ('GB10', '2026', 'Dec 31', 'warmups', 'process median', '0.63.4', '56,725'):
             assert text not in table and text not in charts.render(name, payload)
-    example = ''.join(cells[-1]['source'])
+    code = [c for c in cells if c['cell_type'] == 'code']
+    example = '\n'.join(''.join(c['source']) for c in code)
+    query, = [''.join(c['source']) for c in code if ''.join(c['source']).startswith('result = g.gfql(')]
+    for fragment in ('GRAPH g1 = GRAPH {', 'GRAPH g2 = GRAPH {', 'USE g1', 'USE g2',
+                     'graphistry.graphblas.pagerank.write', '$degree_cutoff', '$pagerank_cutoff'):
+        assert fragment in query
     assert 'score_cutoff = float(scored._nodes["pagerank"].quantile(0.99))' in example
     assert 'WHERE n.pagerank >= $score_cutoff' in example
-    saved = [''.join(out['data']['image/svg+xml']) for out in cells[1]['outputs']]
+    images = [out['data'] for c in code for out in c['outputs'] if 'image/svg+xml' in out.get('data', {})]
+    assert all(image.get('image/png') for image in images)  # Static notebook viewers
+    saved = [''.join(image['image/svg+xml']) for image in images]
     assert saved == [charts.render(name, payload) for name in ('twitter_pipeline.svg', 'gplus_pipeline.svg')]
 
 
