@@ -132,7 +132,7 @@ The commit types are `fix()`, `feat()`, `infra()`, `garden()` / `refactor()`, `d
 
 * Every pull request details the additions, removals, fixes and breaking changes
 * When adding features, add examples in the description
-* Prefer a [changelog fragment](changelog.d/README.md) to reduce merge conflicts, especially for agent-assisted changes. An entry under `[Development]` in `CHANGELOG.md` also works. Use one format only. Keep existing entries and published sections intact.
+* Prefer a [changelog fragment](changelog.d/README.md) to reduce merge conflicts, especially for agent-assisted changes. For `CHANGELOG.md`, put the bullet under the matching `[Development]` subsection (for example, `### Fixed`). Use one format only. Keep existing entries and published sections intact.
 
 **Automation**
 
