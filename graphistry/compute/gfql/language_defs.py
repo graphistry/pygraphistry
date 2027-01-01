@@ -103,7 +103,7 @@ GFQL_AGGREGATION_FUNCTIONS: Final[frozenset[str]] = frozenset(
     set(GFQL_GROUPBY_AGG_METHODS) | GFQL_PERCENTILES | {"collect", "collect_distinct"}
 )
 GFQL_ORDER_AGG_ALIAS_FUNCTIONS: Final[frozenset[str]] = frozenset(
-    {"count", "sum", "min", "max", "avg", "mean", "collect"} | GFQL_PERCENTILES
+    {"count", "sum", "min", "max", "avg", "mean", "collect"}
 )
 
 GFQL_COMPARISON_GRAMMAR_ALTS: Final[str] = " | ".join(

@@ -1899,7 +1899,6 @@ def _aggregate_spec(
     )
     if not isinstance(node, FunctionCall) or node.name not in _CYPHER_AGGREGATES:
         return None
-
     if node.name in GFQL_PERCENTILES:
         return _aggregate_spec_from_function_call(
             node, source_text=item.expression.text, output_name=item.alias or item.expression.text,
@@ -4196,6 +4195,9 @@ def _lower_order_by_outputs(
                 column=item.span.column,
             )
             _reject_order_by_aggregate(item, expr_text=order_key, params=params)
+        if order_key in available_columns and isinstance(order_node, FunctionCall) and order_node.name in GFQL_PERCENTILES:
+            keys.append((render_cypher_identifier(order_key), item.direction))
+            continue
         if order_key != item.expression.text and order_key in available_columns:
             order_key = render_cypher_identifier(order_key)
         if order_key not in available_columns:

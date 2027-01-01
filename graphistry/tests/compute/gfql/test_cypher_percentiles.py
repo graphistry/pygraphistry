@@ -272,3 +272,12 @@ def test_continuous_exact_rank_avoids_rounding_drift(q, index):
         "MATCH (n) RETURN percentileCont(n.v, $q) AS p", engine="pandas", params={"q": q}
     )._nodes
     assert out["p"].tolist() == [0.0]
+
+
+@pytest.mark.parametrize("expr", [
+    "percentileCont(n.age + 1, 0.5)", "percentileDisc(n.age, $q)", "percentileCont(n.age, $q)",
+])
+def test_unaliased_order_by_projected_percentile(expr):
+    rows = _rows(f"MATCH (n) RETURN n.city AS city, {expr} ORDER BY {expr} DESC", {"q": 0.5})
+    expected = ["NY", "LA", "SF"] if "Disc" in expr else ["NY", "SF", "LA"]
+    assert [r["city"] for r in rows] == expected
