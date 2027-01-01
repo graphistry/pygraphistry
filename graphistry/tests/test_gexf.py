@@ -757,3 +757,161 @@ def test_gexf_bound_edge_ids_skip_index_conversion():
     edges = pd.DataFrame({"s": ["a"], "d": ["b"], "eid": ["e7"]}, index=[OpaqueLabel()])
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
     assert _exported_edges(g) == [("e7", "a", "b")]
+
+
+def _read_gexf_body(body: str):
+    xml = (
+        '<gexf xmlns="http://gexf.net/1.2draft" version="1.2draft">'
+        '<graph mode="static"><nodes><node id="a"/><node id="b"/></nodes>'
+        + body + '</graph></gexf>'
+    )
+    return graphistry.gexf(xml.encode("utf-8"))
+
+
+def test_gexf_edge_id_binding_roundtrip():
+    g = _read_gexf_body(
+        '<attributes class="edge"><attribute id="n" title="note" type="string"/></attributes>'
+        '<edges>'
+        '<edge id="e10" source="a" target="b" label="ab"><attvalues><attvalue for="n" value="first"/></attvalues></edge>'
+        '<edge id="e11" source="b" target="a"><attvalues><attvalue for="n" value="second"/></attvalues></edge>'
+        '</edges>'
+    )
+
+    assert g._edge == "edge_id"
+    assert serialize_edge_bindings(g).get("edge") == "edge_id"
+    assert _exported_edges(g) == [("e10", "a", "b"), ("e11", "b", "a")]
+
+    back = graphistry.gexf(g.to_gexf(version="1.2draft").encode("utf-8"))
+    assert back._edge == "edge_id"
+    assert back._edges[[back._edge, back._source, back._destination, "note"]].values.tolist() == [
+        ["e10", "a", "b", "first"],
+        ["e11", "b", "a", "second"],
+    ]
+    assert back._edges["label"].iloc[0] == "ab"
+
+
+def test_gexf_edge_id_collision_binds_structural_column_and_roundtrips():
+    g = _read_gexf_body(
+        '<attributes class="edge"><attribute id="eid" title="edge_id" type="string"/></attributes>'
+        '<edges><edge id="e10" source="a" target="b">'
+        '<attvalues><attvalue for="eid" value="attr_val"/></attvalues>'
+        '</edge></edges>'
+    )
+
+    assert g._edge == "__gexf_edge_id_1__"
+    assert g._edges[["__gexf_edge_id_1__", "edge_id", "source", "target"]].values.tolist() == [
+        ["e10", "attr_val", "a", "b"]
+    ]
+    xml = g.to_gexf(version="1.2draft")
+    assert _exported_edges(g) == [("e10", "a", "b")]
+
+    back = graphistry.gexf(xml.encode("utf-8"))
+    assert back._edge == "__gexf_edge_id_1__"
+    assert back._edges[["__gexf_edge_id_1__", "edge_id", "source", "target"]].values.tolist() == [
+        ["e10", "attr_val", "a", "b"]
+    ]
+
+
+def test_gexf_partial_edge_ids_not_bound():
+    g = _read_gexf_body(
+        '<edges>'
+        '<edge id="e10" source="a" target="b"/>'
+        '<edge source="b" target="a"/>'
+        '</edges>'
+    )
+
+    assert g._edge is None
+    assert g._edges[[g._source, g._destination]].values.tolist() == [["a", "b"], ["b", "a"]]
+    assert g._edges["edge_id"].iloc[0] == "e10"
+    assert pd.isna(g._edges["edge_id"].iloc[1])
+
+
+def test_gexf_edge_weight_attribute_collision_preserves_both():
+    h = _read_gexf_body(
+        '<attributes class="edge"><attribute id="w" title="weight" type="double"/></attributes>'
+        '<edges><edge id="e" source="a" target="b" weight="4">'
+        '<attvalues><attvalue for="w" value="9"/></attvalues></edge></edges>'
+    )
+    assert h._edge == "edge_id"
+    assert h._edge_weight == "__gexf_weight_1__"
+    assert h._edges[[h._edge, h._source, h._destination, h._edge_weight, "weight"]].values.tolist() == [
+        ["e", "a", "b", 4.0, 9.0]
+    ]
+
+    xml = h.to_gexf(version="1.2draft")
+    root = ET.fromstring(xml)
+    edge_elem = root.find(".//{*}edge")
+    assert edge_elem is not None
+    assert (edge_elem.attrib["id"], edge_elem.attrib["source"], edge_elem.attrib["target"], edge_elem.attrib["weight"]) == (
+        "e", "a", "b", "4.0"
+    )
+    weight_attr = root.find(".//{*}attributes[@class='edge']/{*}attribute[@title='weight']")
+    assert weight_attr is not None
+    attvalue = edge_elem.find(f".//{{*}}attvalue[@for='{weight_attr.attrib['id']}']")
+    assert attvalue is not None and float(attvalue.attrib["value"]) == pytest.approx(9.0)
+
+    back = graphistry.gexf(xml.encode("utf-8"))
+    assert back._edge_weight == "__gexf_weight_1__"
+    assert back._edges[[back._edge, back._source, back._destination, back._edge_weight, "weight"]].values.tolist() == [
+        ["e", "a", "b", 4.0, 9.0]
+    ]
+
+    ctrl = _read_gexf_body(
+        '<attributes class="edge"><attribute id="w" title="myweight" type="double"/></attributes>'
+        '<edges><edge id="e" source="a" target="b" weight="4">'
+        '<attvalues><attvalue for="w" value="9"/></attvalues></edge></edges>'
+    )
+    assert ctrl._edge_weight == "weight"
+    assert ctrl._edges[[ctrl._edge, ctrl._source, ctrl._destination, "weight", "myweight"]].values.tolist() == [
+        ["e", "a", "b", 4.0, 9.0]
+    ]
+
+
+def test_gexf_edge_weight_attribute_without_structural_weight_keeps_column():
+    body = (
+        '<attributes class="edge"><attribute id="w" title="weight" type="double"/></attributes>'
+        '<edges><edge id="e" source="a" target="b">'
+        '<attvalues><attvalue for="w" value="9"/></attvalues></edge></edges>'
+    )
+    payload = (
+        '<gexf xmlns="http://gexf.net/1.2draft" version="1.2draft">'
+        '<graph mode="static"><nodes><node id="a"/><node id="b"/></nodes>'
+        + body + '</graph></gexf>'
+    ).encode("utf-8")
+
+    edges, _nodes, meta = gexf_reader.gexf_to_dfs(payload)
+    assert "weight_col" not in meta
+    assert edges["weight"].tolist() == [9.0]
+
+    h = graphistry.gexf(payload)
+    assert h._edge_weight == "weight"
+    assert h._edges["weight"].tolist() == [9.0]
+
+
+def test_gexf_edge_weight_collision_with_default_and_generated_title():
+    payload = (
+        '<gexf xmlns="http://gexf.net/1.2draft" version="1.2draft">'
+        '<graph mode="static"><nodes><node id="a"/><node id="b"/></nodes>'
+        '<attributes class="edge">'
+        '<attribute id="w" title="weight" type="double"><default>5</default></attribute>'
+        '<attribute id="g" title="__gexf_weight_1__" type="string"/>'
+        '</attributes>'
+        '<edges>'
+        '<edge id="e1" source="a" target="b" weight="4">'
+        '<attvalues><attvalue for="g" value="user1"/></attvalues></edge>'
+        '<edge id="e2" source="b" target="a">'
+        '<attvalues><attvalue for="w" value="9"/><attvalue for="g" value="user2"/></attvalues></edge>'
+        '</edges>'
+        '</graph></gexf>'
+    ).encode("utf-8")
+
+    edges, _nodes, meta = gexf_reader.gexf_to_dfs(payload)
+    assert meta["weight_col"] == "__gexf_weight_2__"
+    assert edges["__gexf_weight_2__"].iloc[0] == pytest.approx(4.0)
+    assert pd.isna(edges["__gexf_weight_2__"].iloc[1])
+    assert edges["weight"].tolist() == [5.0, 9.0]
+    assert edges["__gexf_weight_1__"].tolist() == ["user1", "user2"]
+
+    h = graphistry.gexf(payload)
+    assert h._edge == "edge_id"
+    assert h._edge_weight == "__gexf_weight_2__"
