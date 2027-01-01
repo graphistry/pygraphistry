@@ -3646,7 +3646,11 @@ def _seeded_typed_hop_bag_rows(
     """One destination-node row per matched edge (openCypher bag), not the node set.
 
     ``dst_rows`` is deduped by ``node`` and ``edges`` already drops the dangling
-    ones, so this re-expands exactly the multiplicity the dedup removed."""
+    ones, so this re-expands exactly the multiplicity the dedup removed.
+    The caller builds ``dst_rows`` from the surviving edge destinations and
+    restricts both sides to the same keys, so ``dst_rows`` keys are a subset of
+    the edge keys; with deduped ``dst_rows``, equal heights then imply every key
+    occurs once (see ``proofs/gfql/SeededTypedHop.lean``)."""
     # Equal heights means the dedup removed nothing (the two sides cover each other).
     if len(edges) == len(dst_rows):
         return dst_rows
