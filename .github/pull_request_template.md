@@ -19,6 +19,12 @@ Why are you contributing? A sentence is plenty, for example using GFQL in a proj
 
 For GPU work include base and head SHAs, GPU, CUDA and package versions, commands, expected and actual results, an unaffected control, pass and skip counts, and timings for hot paths. Include how you excluded CPU fallback. Without this evidence, submit only a separate CPU fixture or reference.
 
+## Database / connector scope (only when touching DB/connector plugins; otherwise leave unchecked)
+
+- [ ] Does not modify database/connector plugins, or
+- [ ] I ran the changed connector path end-to-end against a real database instance or official local Docker emulator and pasted the server/image version, query, and before/after output below (mocked unit tests alone are not sufficient).
+- [ ] If adding a local Docker harness under `test/db/<db>/`: scoped strictly to `Dockerfile` + `README.md` only (no `.sh` scripts or `.github/workflows/**` automations).
+
 ## Validation
 
 Paste the commands you ran and the last lines of their output (not just a tick).
@@ -26,8 +32,8 @@ Paste the commands you ran and the last lines of their output (not just a tick).
 - [ ] `./bin/lint.sh` passes
 - [ ] `./bin/typecheck.sh` passes
 - [ ] Proof that the named test (`path::test_name`) failed before and passes after this change; and the tests for the touched area still pass: `./bin/pytest.sh <path>` or `./bin/check-gfql.sh` for GFQL
-- [ ] `CHANGELOG.md` has a line for this change
-- [ ] For GFQL query changes: PR description and `CHANGELOG.md` include a short concrete query example showing the impacted shape
+- [ ] One release note in a [fragment](https://github.com/graphistry/pygraphistry/blob/develop/changelog.d/README.md) (recommended, especially for agent-assisted changes) or under `[Development]` in `CHANGELOG.md`. Released sections are unchanged.
+- [ ] For GFQL query changes: PR description and release note include a short concrete query example showing the impacted shape
 
 ## Engines tested (GFQL changes: `graphistry/compute/`, `graphistry/tests/compute/gfql/`)
 

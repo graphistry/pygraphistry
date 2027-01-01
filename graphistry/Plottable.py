@@ -36,22 +36,11 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.hop_limits import HopLimits
     from graphistry.schema import GraphSchema
     import polars as pl
-    try:
-        from umap import UMAP
-    except:
-        UMAP = Any
-    try:
-        from sklearn.pipeline import Pipeline
-    except:
-        Pipeline = Any
-    try:
-        from cugraph import Graph
-        from cugraph import MultiGraph
-        from cugraph import BiPartiteGraph
-    except:
-        Graph = Any
-        MultiGraph = Any
-        BiPartiteGraph = Any
+    from umap import UMAP
+    from sklearn.pipeline import Pipeline
+    from cugraph import Graph  # noqa: F811 -- pre-existing networkit.Graph shadow
+    from cugraph import MultiGraph
+    from cugraph import BiPartiteGraph
 else:
     UMAP = Any
     Pipeline = Any

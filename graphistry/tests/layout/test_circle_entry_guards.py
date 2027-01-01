@@ -73,6 +73,52 @@ def test_unique_bounding_box_partition_keys_still_work() -> None:
     assert not g._nodes['x'].isna().any()
 
 
+def test_partitioned_bounding_box_with_colliding_node_columns() -> None:
+    baseline = _partitioned_graph().circle_layout(partition_by='p', bounding_box=BOUNDING_BOX_AB)
+    colliding_nodes = PARTITIONED_NODES.assign(
+        cx=[999., 998., 997., 996.],
+        cy=[-1., -2., -3., -4.],
+        w=[50., 51., 52., 53.],
+        h=[60., 61., 62., 63.],
+    )
+    g = (
+        graphistry
+        .edges(PARTITIONED_EDGES, 's', 'd')
+        .nodes(colliding_nodes, 'id')
+        .circle_layout(partition_by='p', bounding_box=BOUNDING_BOX_AB)
+    )
+    assert len(g._nodes) == 4
+    pd.testing.assert_series_equal(g._nodes['x'], baseline._nodes['x'])
+    pd.testing.assert_series_equal(g._nodes['y'], baseline._nodes['y'])
+    for col in ('cx', 'cy', 'w', 'h'):
+        pd.testing.assert_series_equal(g._nodes[col], colliding_nodes[col])
+
+
+@pytest.mark.parametrize('partition_col', ['cx', 'cy', 'w', 'h'])
+def test_partitioned_bounding_box_with_colliding_partition_by(partition_col: str) -> None:
+    baseline = _partitioned_graph().circle_layout(partition_by='p', bounding_box=BOUNDING_BOX_AB)
+    nodes = PARTITIONED_NODES.rename(columns={'p': partition_col})
+    g = (
+        graphistry
+        .edges(PARTITIONED_EDGES, 's', 'd')
+        .nodes(nodes, 'id')
+        .circle_layout(partition_by=partition_col, bounding_box=BOUNDING_BOX_AB)
+    )
+    assert len(g._nodes) == 4
+    pd.testing.assert_series_equal(g._nodes['x'], baseline._nodes['x'])
+    pd.testing.assert_series_equal(g._nodes['y'], baseline._nodes['y'])
+    pd.testing.assert_series_equal(g._nodes[partition_col], nodes[partition_col])
+
+
+def test_partitioned_bounding_box_with_colliding_index_name() -> None:
+    baseline = _partitioned_graph().circle_layout(partition_by='p', bounding_box=BOUNDING_BOX_AB)
+    bb = BOUNDING_BOX_AB.set_index('partition_key', drop=False)
+    g = _partitioned_graph().circle_layout(partition_by='p', bounding_box=bb)
+    assert len(g._nodes) == 4
+    pd.testing.assert_series_equal(g._nodes['x'], baseline._nodes['x'])
+    pd.testing.assert_series_equal(g._nodes['y'], baseline._nodes['y'])
+
+
 def test_duplicate_bounding_box_partition_keys_of_mixed_sortability_still_name_the_keys() -> None:
     bb = pd.DataFrame({
         'partition_key': ['a', 'a', 1, 1],
