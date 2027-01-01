@@ -2,8 +2,8 @@
 
 For routine pull requests, choose **one** release note format (#3317).
 
-- To avoid merge conflicts, add a separate fragment here and run `python3 bin/changelog.py check`.
-- A `CHANGELOG.md` entry under `[Development]` is equally valid. Existing requests need no conversion.
+- **We recommend a fragment**, especially for agent-assisted changes, to reduce merge conflicts. Run `python3 bin/changelog.py check`.
+- A `CHANGELOG.md` entry under `[Development]` is also accepted. Existing requests need no conversion.
 
 Leave released sections unchanged. Maintainers combine both formats at release time.
 The required CI workflow checks the whole directory, so a new file can conflict with an existing
