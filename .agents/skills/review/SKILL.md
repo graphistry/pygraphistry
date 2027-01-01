@@ -192,6 +192,18 @@ untouched input IDs. When a formatted label becomes a key, test collisions
 both before and after formatting. Record which cases already fail on base.
 Tie performance comparisons to correct results and observed dispatch.
 
+### Check temporary names across calls
+
+Trace temporary columns, join keys and bindings through cleanup. Prefer
+safe-name helpers. Reserve both inputs’ columns and index levels, aliases,
+live outer bindings and each allocation. Fixed names require proven isolation.
+
+Test simultaneous user collisions with preferred name and first suffix,
+column/MultiIndex overlap, index-only joins and nested or reentrant calls.
+Reuse inputs after success and failure. Match collision-free values,
+multiplicity, schema and index names. Preserve inputs. Remove only this call’s
+temporaries.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).

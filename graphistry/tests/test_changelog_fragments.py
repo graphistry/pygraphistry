@@ -76,7 +76,11 @@ def _init_repo(tmp_path: Path, changelog_text: str = SAMPLE_CHANGELOG) -> Path:
 def test_deterministic_order_headings_attribution_and_byte_identical_real_changelog(tmp_path: Path) -> None:
     real_cl = REPO_ROOT / "CHANGELOG.md"
     base_bytes = real_cl.read_bytes() if real_cl.exists() else SAMPLE_CHANGELOG.encode("utf-8")
-    _, _, orig_tail = cl.split_changelog(base_bytes)
+    prefix, dev_body, orig_tail = cl.split_changelog(base_bytes)
+    # A manual heading can also appear in the generated release.
+    dev_body += "\n### Fixed\n\n- Pending manual fix.\n\n"
+    preserved = (prefix + dev_body).encode("utf-8")
+    base_bytes = preserved + orig_tail
     orig_tail_sha = hashlib.sha256(orig_tail).hexdigest()
 
     frags_dir = tmp_path / "changelog.d"
@@ -111,8 +115,8 @@ def test_deterministic_order_headings_attribution_and_byte_identical_real_change
     assert b1 == a1 == b2 == a2 == orig_tail_sha
     assert out1.endswith(orig_tail)
 
-    # The fixture version may already be published. Exclude the exact preserved suffix.
-    rel_block = out1[:len(out1) - len(orig_tail)].decode("utf-8")
+    assert out1.startswith(preserved)
+    rel_block = out1[len(preserved):len(out1) - len(orig_tail)].decode("utf-8")
     assert "## [0.63.4] - 2026-12-31" in rel_block
     assert "### Performance" in rel_block
     assert "### Fixed" in rel_block
