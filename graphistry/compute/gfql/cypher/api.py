@@ -6,7 +6,13 @@ from typing import Any, Mapping, Optional, Union
 from graphistry.compute.chain import Chain
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 
-from .lowering import CompiledCypherGraphQuery, CompiledCypherQuery, CompiledCypherUnionQuery, compile_cypher_query
+from .lowering import (
+    CompiledCypherGraphQuery,
+    CompiledCypherQuery,
+    CompiledCypherUnionQuery,
+    _compiled_to_chain,
+    compile_cypher_query,
+)
 from .parser import parse_cypher
 
 
@@ -18,8 +24,9 @@ def cypher_to_gfql(
     """Compile a supported Cypher query on GFQL's current Cypher surface into a single GFQL Chain.
 
     Use this helper when you want the translated GFQL chain object rather than
-    running the query immediately. Queries that require a union program or a
-    row-returning procedure flow cannot be represented as a single ``Chain``;
+    running the query immediately. Queries that require a union program, a
+    row-returning procedure flow, or a GRAPH residual filter cannot be
+    represented as a single ``Chain``;
     use :func:`compile_cypher` when you want to inspect those compiled program
     shapes, or execute them directly through ``g.gfql("...", language="cypher")``.
 
@@ -31,41 +38,7 @@ def cypher_to_gfql(
     """
     parsed = parse_cypher(query)
     compiled = compile_cypher_query(parsed, params=params)
-    if isinstance(compiled, CompiledCypherUnionQuery):
-        raise GFQLValidationError(
-            ErrorCode.E108,
-            "Cypher UNION cannot be represented as a single GFQL Chain",
-            field="union",
-            value=compiled.union_kind,
-            suggestion="Execute the query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-            language="cypher",
-        )
-    if isinstance(compiled, CompiledCypherGraphQuery):
-        if compiled.graph_bindings:
-            raise GFQLValidationError(
-                ErrorCode.E108,
-                "Multi-graph GRAPH binding pipelines cannot be represented as a single GFQL Chain",
-                suggestion="Execute the query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-                language="cypher",
-            )
-        return compiled.chain
-    if compiled.procedure_call is not None:
-        raise GFQLValidationError(
-            ErrorCode.E108,
-            "Cypher CALL cannot be represented as a single GFQL Chain",
-            field="call",
-            value=compiled.procedure_call.procedure,
-            suggestion="Execute the query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-            language="cypher",
-        )
-    if compiled.graph_bindings:
-        raise GFQLValidationError(
-            ErrorCode.E108,
-            "Multi-graph GRAPH binding pipelines cannot be represented as a single GFQL Chain",
-            suggestion="Execute the query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-            language="cypher",
-        )
-    return compiled.chain
+    return _compiled_to_chain(compiled)
 
 
 def gfql_from_cypher(

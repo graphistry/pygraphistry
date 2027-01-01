@@ -244,6 +244,21 @@ def test_node_quantile_rejects_unsupported_score_dtypes(scores, q) -> None:
     assert exc_info.value.code == ErrorCode.E108
 
 
+def test_node_quantile_rejects_extended_precision_float() -> None:
+    longdouble = np.longdouble
+    high = longdouble(1) + longdouble(2) ** longdouble(-60)
+    values = np.array([longdouble(0), longdouble(1), high], dtype=np.longdouble)
+    scores = pd.Series(values)
+    if not (values[2] > values[1] and scores.max() > longdouble(1) and float(high) == 1.0):
+        pytest.skip("platform has no extended-precision longdouble")
+
+    nodes = pd.DataFrame({"id": list("abc"), "score": scores})
+    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    with pytest.raises(GFQLValidationError, match="integer or float") as exc_info:
+        _mk_graph(nodes, edges).gfql(_q_query(), params={"q": 1})
+    assert exc_info.value.code == ErrorCode.E108
+
+
 def test_node_quantile_declines_on_polars() -> None:
     pytest.importorskip("polars")
     g = _graph_with_ties()

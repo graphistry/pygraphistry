@@ -7813,31 +7813,27 @@ def _cypher_return_output_names(clause: ReturnClause) -> Tuple[str, ...]:
         names.append(item.alias or item.expression.text)
     return tuple(names)
 
+_CHAIN_SUGGESTION = 'Execute the query through g.gfql("...", language="cypher") instead of cypher_to_gfql().'
+
+
+def _compiled_to_chain(compiled: Union[CompiledCypherQuery, CompiledCypherUnionQuery, CompiledCypherGraphQuery]) -> Chain:
+    if isinstance(compiled, CompiledCypherUnionQuery):
+        raise GFQLValidationError(ErrorCode.E108, "Cypher UNION cannot be represented as a single GFQL Chain", field="union", value=compiled.union_kind, suggestion=_CHAIN_SUGGESTION, language="cypher")
+    if compiled.procedure_call is not None:
+        raise GFQLValidationError(ErrorCode.E108, "Cypher CALL cannot be represented as a single GFQL Chain", field="call", value=compiled.procedure_call.procedure, suggestion=_CHAIN_SUGGESTION, language="cypher")
+    if compiled.graph_bindings:
+        raise GFQLValidationError(ErrorCode.E108, "Multi-graph GRAPH binding pipelines cannot be represented as a single GFQL Chain", suggestion=_CHAIN_SUGGESTION, language="cypher")
+    if compiled.graph_residual_filters:
+        raise GFQLValidationError(ErrorCode.E108, "GRAPH residual filters cannot be represented as a single GFQL Chain", field="graph_constructor", value=[r.expr for r in compiled.graph_residual_filters], suggestion=_CHAIN_SUGGESTION, language="cypher")
+    return compiled.chain
+
+
 def lower_cypher_query(
-    query: Union[CypherQuery, CypherUnionQuery],
+    query: Union[CypherQuery, CypherUnionQuery, CypherGraphQuery],
     *,
     params: Optional[Mapping[str, Any]] = None,
 ) -> Chain:
-    compiled = compile_cypher_query(query, params=params)
-    if isinstance(compiled, CompiledCypherUnionQuery):
-        raise GFQLValidationError(
-            ErrorCode.E108,
-            "Cypher UNION cannot be represented as a single GFQL Chain",
-            field="union",
-            value=compiled.union_kind,
-            suggestion="Execute the Cypher query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-            language="cypher",
-        )
-    if compiled.procedure_call is not None:
-        raise GFQLValidationError(
-            ErrorCode.E108,
-            "Cypher CALL cannot be represented as a single GFQL Chain",
-            field="call",
-            value=compiled.procedure_call.procedure,
-            suggestion="Execute the Cypher query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-            language="cypher",
-        )
-    return compiled.chain
+    return _compiled_to_chain(compile_cypher_query(query, params=params))
 
 
 def _compile_call_query(

@@ -4,6 +4,7 @@
 from collections import OrderedDict
 from dataclasses import replace
 import numbers
+import numpy as np
 import os
 import re
 import threading
@@ -1264,6 +1265,8 @@ def _node_quantile_dtype_kind(
     if pd.api.types.is_integer_dtype(dtype):
         return "integer"
     if pd.api.types.is_float_dtype(dtype):
+        if isinstance(dtype, np.dtype) and dtype.itemsize > 8:
+            return None
         return "float"
     return None
 
@@ -1333,7 +1336,7 @@ def _resolve_deferred_node_quantiles(
                 f"Cypher nodeQuantile requires a real integer or float node property for '{spec.property}'",
                 field="graph_constructor",
                 value=spec.property,
-                suggestion="Reference a real integer or float node column on the graph bound by USE.",
+                suggestion="Reference a real integer or standard float node column on the graph bound by USE.",
                 language="cypher",
             )
         # Inclusive >= selects the same set at the next order statistic as at exact linear interpolation.

@@ -25,6 +25,7 @@ from graphistry.compute.gfql.cypher import (
     CypherQuery,
     compile_cypher,
     cypher_to_gfql,
+    gfql_from_cypher,
     CompiledCypherUnionQuery,
     CompiledCypherQuery,
     lower_cypher_query,
@@ -148,6 +149,17 @@ def _mk_simple_path_data() -> Tuple[pd.DataFrame, pd.DataFrame]:
 
 def _mk_simple_path_graph() -> _CypherTestGraph:
     return _mk_graph(*_mk_simple_path_data())
+
+
+def _mk_score_path_graph() -> _CypherTestGraph:
+    return _mk_graph(
+        pd.DataFrame({"id": ["a", "b", "c"], "score": [1, 2, 3]}),
+        pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"], "weight": [1, 2]}),
+    )
+
+
+def _lower_parsed_graph_query(query: str) -> Chain:
+    return lower_cypher_query(parse_cypher(query))
 
 
 def _mk_triangle_graph() -> _CypherTestGraph:
@@ -9538,6 +9550,97 @@ def test_cypher_to_gfql_rejects_union_programs() -> None:
     with pytest.raises(GFQLValidationError) as exc_info:
         cypher_to_gfql("RETURN 1 AS x UNION RETURN 2 AS x")
 
+    assert exc_info.value.code == ErrorCode.E108
+
+
+@pytest.mark.parametrize("helper", [cypher_to_gfql, gfql_from_cypher, _lower_parsed_graph_query])
+@pytest.mark.parametrize(
+    ("query", "expected_nodes", "expected_edges"),
+    [
+        (
+            "GRAPH { MATCH (n) WHERE n.score >= nodeQuantile(n.score, 1) }",
+            {"c"},
+            [],
+        ),
+        (
+            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.score, 1) }",
+            {"b", "c"},
+            [("b", "c")],
+        ),
+    ],
+)
+def test_cypher_to_gfql_rejects_node_quantile_graph_residuals(
+    helper, query, expected_nodes, expected_edges
+) -> None:
+    graph = _mk_score_path_graph()
+    direct = graph.gfql(query)
+    direct_nodes = _to_pandas_df(direct._nodes)
+    mask = direct_nodes["n"].fillna(False).astype(bool)
+    assert set(direct_nodes.loc[mask, "id"].tolist()) == {"c"}
+    assert set(direct_nodes["id"].tolist()) == expected_nodes
+    direct_edges = _to_pandas_df(direct._edges)
+    assert Counter(zip(direct_edges["s"].tolist(), direct_edges["d"].tolist())) == Counter(
+        expected_edges
+    )
+
+    with pytest.raises(GFQLValidationError, match="GRAPH residual filters") as exc_info:
+        helper(query)
+    assert exc_info.value.code == ErrorCode.E108
+
+
+@pytest.mark.parametrize("helper", [cypher_to_gfql, gfql_from_cypher, _lower_parsed_graph_query])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "GRAPH { MATCH (n) WHERE (n.score > 1 OR n.score IS NULL) }",
+        "GRAPH { MATCH (a)-[r]->(b) WHERE (r.weight > 1 OR r.weight IS NULL) }",
+    ],
+)
+def test_cypher_to_gfql_rejects_ordinary_graph_residuals(helper, query) -> None:
+    graph = _mk_score_path_graph()
+    direct = graph.gfql(query)
+    assert direct._nodes is not None
+
+    with pytest.raises(GFQLValidationError, match="GRAPH residual filters") as exc_info:
+        helper(query)
+    assert exc_info.value.code == ErrorCode.E108
+
+
+@pytest.mark.parametrize("helper", [cypher_to_gfql, gfql_from_cypher, _lower_parsed_graph_query])
+def test_cypher_to_gfql_scalar_graph_chain_matches_direct(helper) -> None:
+    graph = _mk_score_path_graph()
+    query = "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= 3 }"
+    direct = graph.gfql(query)
+    converted = graph.gfql(helper(query))
+
+    direct_nodes = _to_pandas_df(direct._nodes)
+    converted_nodes = _to_pandas_df(converted._nodes)
+    assert set(direct_nodes["id"].tolist()) == {"b", "c"}
+    assert set(converted_nodes["id"].tolist()) == {"b", "c"}
+    for nodes_df in (direct_nodes, converted_nodes):
+        mask = nodes_df["n"].fillna(False).astype(bool)
+        assert set(nodes_df.loc[mask, "id"].tolist()) == {"c"}
+    direct_edges = _to_pandas_df(direct._edges)
+    converted_edges = _to_pandas_df(converted._edges)
+    assert Counter(zip(direct_edges["s"].tolist(), direct_edges["d"].tolist())) == Counter([("b", "c")])
+    assert Counter(zip(converted_edges["s"].tolist(), converted_edges["d"].tolist())) == Counter([("b", "c")])
+
+
+@pytest.mark.parametrize("helper", [cypher_to_gfql, gfql_from_cypher, _lower_parsed_graph_query])
+def test_cypher_to_gfql_still_rejects_graph_bindings(helper) -> None:
+    query = (
+        "GRAPH g1 = GRAPH { MATCH (a) WHERE a.score > 1 } "
+        "GRAPH { USE g1 MATCH (a)-[r]->(b) }"
+    )
+    with pytest.raises(GFQLValidationError, match="Multi-graph GRAPH binding") as exc_info:
+        helper(query)
+    assert exc_info.value.code == ErrorCode.E108
+
+
+@pytest.mark.parametrize("helper", [cypher_to_gfql, gfql_from_cypher, _lower_parsed_graph_query])
+def test_cypher_to_gfql_rejects_graph_call_programs(helper) -> None:
+    with pytest.raises(GFQLValidationError) as exc_info:
+        helper("GRAPH { CALL graphistry.degree.write() }")
     assert exc_info.value.code == ErrorCode.E108
 
 
