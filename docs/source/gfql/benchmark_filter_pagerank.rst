@@ -10,6 +10,9 @@ Find influential accounts and their neighbors in three steps. Keep the
 edges touching high-degree accounts, run PageRank on that subgraph, then
 keep the edges touching top-ranked accounts.
 
+On Twitter, one GFQL call handles all three steps. On GPlus, the
+two-call pipeline computes the score threshold between calls.
+
 .. list-table:: Pipeline time
    :header-rows: 1
    :widths: 14 24 30 32
@@ -18,17 +21,18 @@ keep the edges touching top-ranked accounts.
      - Neo4j + GDS · CPU
      - GFQL CPU · GraphBLAS
      - GFQL GPU · cuGraph
-   * - **Twitter**
+   * - **Twitter** (one GFQL call)
      - :pagerank-time:`pagerank.twitter.neo4j_gds`
-     - :pagerank-time:`pagerank.twitter.gfql_cpu_0634_ab` on DGX Spark
-     - :pagerank-time:`pagerank.twitter.gfql_gpu_0634_ab` on NVIDIA L4
-   * - **GPlus**
+     - :pagerank-time:`pagerank.twitter.gfql_cpu_single_1`
+     - :pagerank-time:`pagerank.twitter.gfql_gpu_single_1`
+   * - **GPlus** (two GFQL calls)
      - :pagerank-time:`pagerank.gplus.neo4j_gds`
-     - :pagerank-time:`pagerank.gplus.gfql_cpu` on DGX Spark
-     - :pagerank-time:`pagerank.gplus.gfql_gpu` on DGX Spark
+     - :pagerank-time:`pagerank.gplus.gfql_cpu`
+     - :pagerank-time:`pagerank.gplus.gfql_gpu`
 
-GFQL starts in memory. Neo4j + GDS also includes server round trips,
-marker writes and graph projection. The systems and hardware differ.
+Both GFQL backends start with the graph in memory on a DGX Spark.
+Neo4j + GDS also includes server round trips, marker writes and graph
+projection.
 
 .. image:: _static/filter_pagerank/twitter_pipeline.svg
    :alt: Twitter pipeline times by system and hardware, listed above.
@@ -36,33 +40,41 @@ marker writes and graph projection. The systems and hardware differ.
 .. image:: _static/filter_pagerank/gplus_pipeline.svg
    :alt: GPlus pipeline times by system and hardware, listed above.
 
-The pipeline
-------------
+The Twitter query
+-----------------
 
-Each ``GRAPH`` block passes its result to the next. Supply both cutoffs
-to run the whole pipeline in one GFQL call. Ties at either cutoff stay in.
+The first block filters by degree. The second runs undirected PageRank.
+In the last block, ``nodeQuantile`` computes the 99th percentile across
+the nodes in ``g2``. The filter keeps ties and their neighbors.
 
 .. doc-test: skip
 
 .. code-block:: python
 
-   def influential_neighbors(g, degree_cutoff, score_cutoff):
-       return g.gfql("""
-           GRAPH g1 = GRAPH {
-             MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff
-           }
-           GRAPH g2 = GRAPH {
-             USE g1
-             CALL graphistry.graphblas.pagerank.write({
-               directed: false, params: {damping: 0.85}
-             })
-           }
-           GRAPH {
-             USE g2
-             MATCH (n)-[e]-(m) WHERE n.pagerank >= $score_cutoff
-           }
-       """, params={"degree_cutoff": degree_cutoff, "score_cutoff": score_cutoff},
-           engine="pandas")
+   degree_cutoff = float(g._nodes["degree"].quantile(0.99))
+   pagerank_quantile = 0.99
+
+   result = g.gfql("""
+       GRAPH g1 = GRAPH {
+         MATCH (n)-[e]-(m)
+         WHERE n.degree >= $degree_cutoff
+       }
+       GRAPH g2 = GRAPH {
+         USE g1
+         CALL graphistry.graphblas.pagerank.write({
+           directed: false, params: {damping: 0.85}
+         })
+       }
+       GRAPH {
+         USE g2
+         MATCH (n)-[e]-(m)
+         WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile)
+       }
+   """, params={"degree_cutoff": degree_cutoff, "pagerank_quantile": pagerank_quantile},
+       engine="pandas")
+
+In the :doc:`eight-account example <../demos/gfql/benchmark_filter_pagerank_cpu_gpu>`,
+**b** and **e** tie for first place. The result keeps four edges.
 
 On GPU, use ``engine="cudf"`` and swap the GraphBLAS call for cuGraph.
 
@@ -83,12 +95,18 @@ On GPU, use ``engine="cudf"`` and swap the GraphBLAS call for cuGraph.
 
       <details><summary>Benchmark details</summary>
 
-   The :doc:`notebook <../demos/gfql/benchmark_filter_pagerank_cpu_gpu>`
-   computes the score cutoff after PageRank, so the timed pipeline uses two
-   GFQL calls. Twitter uses the 99th percentile for both cutoffs. GPlus uses
-   the 99.5th percentile for degree and the 99.95th for PageRank.
+   Twitter uses the 99th percentile for both filters. The graph and
+   degree cutoff are ready before timing. Each call includes both filters,
+   undirected PageRank and the score threshold. The GPU timer includes
+   synchronization. Each backend ran in two processes on the same machine,
+   with two warmups and five timed calls per process. We round each median
+   to milliseconds and show a range when the labels differ.
 
-   .. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830 cpu-0634-20261231 gpu-0634-20261231
+   GPlus uses the 99.5th percentile for degree and the 99.95th for
+   PageRank. Its paired CPU and GPU timings cover both GFQL calls and
+   the intervening percentile calculation.
+
+   .. bench-provenance:: filter-pagerank-0631-20261229 filter-pagerank-059-20260904 filter-pagerank-gplus-locked-20260830 twitter-single-cpu twitter-single-gpu
       :pagerank-summary:
 
    .. raw:: html

@@ -453,17 +453,45 @@ def test_every_chart_draws_only_published_cells(payload):
 
 def test_twitter_rounded_times_are_descriptive(payload):
     svg = charts.render('twitter_pipeline.svg', payload)
-    assert '0.89 s' in svg and '90 ms' in svg
+    assert '975 ms' in svg and '89–103 ms' in svg
     assert '11.7 s' in svg and 'faster' not in svg and '<path' not in svg
-    assert 'DGX Spark' in svg and 'NVIDIA L4' in svg
+    assert 'DGX Spark' in svg and 'NVIDIA L4' not in svg
     assert '0.63.3' not in svg
-    for field, value in [('run', 'other'), ('unit', 'ms'), ('comparison_allowed', True),
+    for field, value in [('run', 'other'), ('unit', 's'), ('comparison_allowed', True),
                          ('board_quotable', True), ('measurement_profile', 'other'),
-                         ('value', 1.02), ('measurement_contract', {})]:
+                         ('value', 0), ('measurement_contract', {})]:
         changed = json.loads(json.dumps(payload))
-        changed['cells']['pagerank.twitter.gfql_cpu_0634_ba'][field] = value
+        changed['cells']['pagerank.twitter.gfql_cpu_single_2'][field] = value
         with pytest.raises(charts.ChartError):
             charts.render('twitter_pipeline.svg', changed)
+
+
+def test_twitter_process_medians(payload):
+    import statistics
+
+    for bar in charts.CHARTS['twitter_pipeline.svg'].bars[1:]:
+        for index, key in enumerate((bar.value, bar.second)):
+            cell = payload['cells'][key]
+            observation = payload['runs'][cell['run']]['observations'][index]
+            assert observation['cell'] == f'timing-{index + 1}'
+            assert observation['warmups'] == 2 and len(observation['runs_s']) == 5
+            assert statistics.median(observation['runs_s']) == observation['median_s']
+            assert round(observation['median_s'] * 1000, cell['decimals']) == cell['value']
+
+
+def test_twitter_range_rounds_each_endpoint(payload):
+    bar = charts.CHARTS['twitter_pipeline.svg'].bars[1]
+    changed = json.loads(json.dumps(payload))
+    left, right = bar.value, bar.second
+    for a, b, expected in [(975.499, 974.501, '975 ms'), (975.501, 974.499, '974–976 ms')]:
+        changed['cells'][left]['value'] = a
+        changed['cells'][right]['value'] = b
+        assert charts.pagerank_time(changed, left, right) == expected
+        assert charts.pagerank_time(changed, right, left) == expected
+    for invalid in (float('nan'), float('inf'), -1, True):
+        changed['cells'][left]['value'] = invalid
+        with pytest.raises(charts.ChartError):
+            charts.pagerank_time(changed, left, right)
 
 
 def test_pagerank_notebook_matches_charts(payload):
@@ -494,17 +522,19 @@ def test_pagerank_notebook_matches_charts(payload):
     example = '\n'.join(''.join(c['source']) for c in code)
     query, = [''.join(c['source']) for c in code if ''.join(c['source']).startswith('result = g.gfql(')]
     for fragment in ('GRAPH g1 = GRAPH {', 'GRAPH g2 = GRAPH {', 'USE g1', 'USE g2',
-                     'graphistry.graphblas.pagerank.write', '$degree_cutoff', '$pagerank_cutoff'):
+                     'graphistry.graphblas.pagerank.write', '$degree_cutoff', '$pagerank_quantile'):
         assert fragment in query
-    assert 'score_cutoff = float(scored._nodes["pagerank"].quantile(0.99))' in example
-    assert 'WHERE n.pagerank >= $score_cutoff' in example
+    assert example.count('.gfql(') == 1
+    assert 'WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile)' in query
+    assert 'pagerank_quantile = 0.99' in example
+    assert 'two GFQL calls' in table and 'one GFQL call' in table
     # GitHub prefers SVG but strips its stylesheet. Pin each PNG together with
     # its rendered source so changing either requires checking the new preview.
     images = [out['data'] for c in code for out in c['outputs'] if 'data' in out]
     assert len(images) == 2
     for image, name, digest in zip(images, ('twitter_pipeline.svg', 'gplus_pipeline.svg'), (
-        '34b9067906f62e60688dd199a26d184c231810a2b5e73c4ad8c5c4f71ce4e2be',
-        'b2b08f877309dc8bdc7d5dc242afb1dc1193ebd9c4653beba03c290adb6e2b23',
+        '59551699ce9e4a45f7e55ad90af84d0bff1da3c7cb8140f263121561931c36a1',
+        '40eab4f08e8c9bac4ca496f25208dada571a4605d234323f0146add08cc60d76',
     )):
         assert set(image) == {'image/png'}
         raster = base64.b64decode(''.join(image['image/png']))
@@ -911,7 +941,7 @@ def test_pagerank_table_uses_chart_times_and_checks_both_observations(monkeypatc
         nodes, messages = extension._pagerank_time_role('pagerank-time', key, key, 1, inliner)
         assert not messages
         times.append(nodes[0].astext())
-    assert times == ['11.7 s', '0.89 s', '90 ms', '354 s', '34.5 s', '2.72 s']
+    assert times == ['11.7 s', '975 ms', '89–103 ms', '354 s', '34.5 s', '2.72 s']
     assert state.refs[env.docname] == [k for bar in bars for k in (bar.value, bar.second) if k]
     assert not state.problems
 

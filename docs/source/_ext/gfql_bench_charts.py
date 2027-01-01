@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import math
 import os
 import sys
 from collections import OrderedDict
@@ -93,19 +94,19 @@ class Chart(NamedTuple):
 CHARTS: dict[str, Chart] = OrderedDict((
     ('twitter_pipeline.svg', Chart(
         title='Twitter: 81,306 nodes / 2.4M edges',
-        subtitle='Filter by degree, run PageRank, then filter by score',
+        subtitle='One GFQL call · Filter by degree, run PageRank, then filter by score',
         bars=(
             Bar('Neo4j + GDS · DGX Spark CPU', 'neo', 'pagerank.twitter.neo4j_gds'),
             Bar('GFQL · GraphBLAS · DGX Spark CPU', 'cpu',
-                'pagerank.twitter.gfql_cpu_0634_ab', second='pagerank.twitter.gfql_cpu_0634_ba'),
-            Bar('GFQL · cuGraph · NVIDIA L4 GPU', 'gpu',
-                'pagerank.twitter.gfql_gpu_0634_ab', second='pagerank.twitter.gfql_gpu_0634_ba'),
+                'pagerank.twitter.gfql_cpu_single_1', second='pagerank.twitter.gfql_cpu_single_2'),
+            Bar('GFQL · cuGraph · DGX Spark GPU', 'gpu',
+                'pagerank.twitter.gfql_gpu_single_1', second='pagerank.twitter.gfql_gpu_single_2'),
         ),
         foot='GFQL starts in memory. Neo4j + GDS includes server calls, writes and projection.',
     )),
     ('gplus_pipeline.svg', Chart(
         title='GPlus: 107,614 nodes / 30M edges',
-        subtitle='Filter by degree, run PageRank, then filter by score',
+        subtitle='Two GFQL calls · Filter by degree, run PageRank, then filter by score',
         bars=(
             Bar('Neo4j + GDS · DGX Spark CPU', 'neo', 'pagerank.gplus.neo4j_gds'),
             Bar('GFQL · GraphBLAS · DGX Spark CPU', 'cpu', 'pagerank.gplus.gfql_cpu'),
@@ -156,7 +157,7 @@ def _bar_path(x: float, y: float, width: float, height: float) -> str:
 
 
 def pagerank_time(payload: JSONObject, first: str, second: str | None = None) -> str:
-    """Only collapse two observations when both round to the same label."""
+    """Show both process medians as a range unless they round to the same millisecond."""
     def compact(key: str) -> str:
         value = _seconds(payload, key)
         unit = _cell(payload, key)['unit']
@@ -179,10 +180,14 @@ def pagerank_time(payload: JSONObject, first: str, second: str | None = None) ->
     if first == second or any(c.get(key) is not False for c in (left, right)
                               for key in ('board_quotable', 'comparison_allowed')):
         raise ChartError('Expected two descriptive measurements')
-    label = compact(first)
-    if label != compact(second):
-        raise ChartError('Process medians no longer round to one time')
-    return label
+    if left['unit'] != 'ms' or left['measurement_profile'] != 'filter-pagerank-resident-single-v1':
+        raise ChartError('Expected single-call times in milliseconds')
+    values = sorted(_seconds(payload, key) for key in (first, second))
+    if not all(math.isfinite(value) and value > 0 for value in values):
+        raise ChartError('Expected positive finite times')
+    low, high = (round(value) for value in values)
+    return f'{low} ms' if low == high else f'{low}–{high} ms'
+
 
 
 def render(name: str, payload: JSONObject, today: datetime.date | None = None) -> str:
@@ -209,7 +214,7 @@ def render(name: str, payload: JSONObject, today: datetime.date | None = None) -
     for index, bar in enumerate(chart.bars):
         row_top = HEADER_H + index * ROW_H
         bar_top = row_top + 20
-        # Separate sessions have no common speedup baseline. Use labels without scaled bars.
+        # Show the Twitter observations without implying a common speedup baseline.
         if name == 'twitter_pipeline.svg' and bar.value:
             label = pagerank_time(payload, bar.value, bar.second)
             out.append('<rect class="{}" x="{}" y="{}" width="5" height="32" rx="2"/>'.format(
