@@ -7,13 +7,26 @@ Polars-GPU, and on a remote Graphistry server. Install it with
 ``pip install graphistry``. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU.
 Use ``engine='polars-gpu'`` for GPU acceleration.
 
+**Who can Ada reach in two hops?** Each row is a directed connection.
+
+.. code-block:: python
+
+   import graphistry
+   import pandas as pd
+
+   df = pd.DataFrame({"src": ["Ada", "Ada", "Ben"], "dst": ["Ben", "Cam", "Dee"]})
+   g = graphistry.edges(df, "src", "dst")
+   result = g.gfql("MATCH (a {id: 'Ada'})-[]->(b)-[]->(c) RETURN c.id AS friend")
+   print(result._nodes["friend"].tolist())  # ['Dee']
+
+Only **Ada → Ben → Dee** takes two hops. Cam is one hop away and has no outgoing edges.
+
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
 steps. The Cypher syntax, ``g.gfql("MATCH (a)-[e]->(b) ...")``, covers a
 bounded subset of Cypher, the graph query language popularized by Neo4j. Both
-compile to vectorized dataframe operations, so one machine handles graphs of
-100M+ edges in interactive time. See the comparisons with
-:doc:`Neo4j + GDS <benchmark_filter_pagerank>` and
-:doc:`Apache Spark GraphFrames <benchmark_graphframes>`.
+compile to vectorized dataframe operations. See how one- and two-hop queries
+on Orkut (117M edges) compare with :doc:`Apache Spark GraphFrames <benchmark_graphframes>`
+or compare PageRank with :doc:`Neo4j + GDS <benchmark_filter_pagerank>`.
 
 Where to start
 --------------

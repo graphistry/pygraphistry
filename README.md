@@ -1,4 +1,26 @@
-# PyGraphistry: Leverage the power of graphs & GPUs to visualize, analyze, and scale your data
+# PyGraphistry: Turn a dataframe into an interactive graph
+
+Explore 88,234 friendships from [Stanford SNAP](https://snap.stanford.edu/data/ego-Facebook.html).
+Run `pip install graphistry` and [sign in](https://pygraphistry.readthedocs.io/en/latest/index.html#visualization-quickstart) first. `plot()` uploads the graph to your Graphistry server.
+
+```python
+import graphistry
+import pandas as pd
+
+url = "https://snap.stanford.edu/data/facebook_combined.txt.gz"
+df = pd.read_csv(url, sep=" ", names=["src", "dst"])
+graphistry.edges(df, "src", "dst").plot()
+```
+
+[Visualize your data](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html) · [Query locally with GFQL](https://pygraphistry.readthedocs.io/en/latest/gfql/index.html)
+
+<table style="width:100%;">
+  <tr valign="top">
+    <td align="center"><a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank"><img src="https://i.imgur.com/z8SIh2E.png" alt="Interactive graph of Facebook friendship clusters"></a>
+    <a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank">Open the Facebook demo and look for people who connect clusters</a>
+    </td>
+  </tr>
+</table>
 
 ![Build Status](https://github.com/graphistry/pygraphistry/workflows/CI%20Tests/badge.svg)
 [![CodeQL](https://github.com/graphistry/pygraphistry/workflows/CodeQL/badge.svg)](https://github.com/graphistry/pygraphistry/actions?query=workflow%3ACodeQL)
@@ -10,16 +32,6 @@
 
 [![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/) [<img src="https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white">](https://discord.gg/JAnyW3JqCD)
 [![Twitter Follow](https://img.shields.io/twitter/follow/graphistry)](https://twitter.com/graphistry)
-
-<table style="width:100%;">
-  <tr valign="top">
-    <td align="center"><a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank"><img src="https://i.imgur.com/z8SIh2E.png" title="Click to open."></a>
-    <a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank">Demo: Interactive visualization of 80,000+ Facebook friendships</a> (<a href="http://snap.stanford.edu" target="_blank">source data</a></em>)
-    </td>
-  </tr>
-</table>
-
-PyGraphistry is an open source Python library for data scientists and developers to leverage the power of graph visualization, analytics, AI, including with native GPU acceleration:
 
 * [**Visualize & explore large graphs:**](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html#) In just a few minutes, create stunning interactive visualizations with millions of edges and many point-and-click built-ins like drilldowns, timebars, and filtering. When ready, customize with Python, JavaScript, and REST APIs.
 
