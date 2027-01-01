@@ -7,19 +7,26 @@ Polars-GPU, and on a remote Graphistry server. Install it with
 ``pip install graphistry``. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU.
 Use ``engine='polars-gpu'`` for GPU acceleration.
 
-**Who can Ada reach in two hops?** Each row is a directed connection.
+**Find friends of friends.** The only two-hop path from Ada is **Ada → Ben → Dee**.
 
 .. code-block:: python
 
    import graphistry
    import pandas as pd
 
-   df = pd.DataFrame({"src": ["Ada", "Ada", "Ben"], "dst": ["Ben", "Cam", "Dee"]})
+   df = pd.DataFrame({
+       "src": ["Ada", "Ada", "Ben"],
+       "dst": ["Ben", "Cam", "Dee"],
+   })
    g = graphistry.edges(df, "src", "dst")
-   result = g.gfql("MATCH (a {id: 'Ada'})-[]->(b)-[]->(c) RETURN c.id AS friend")
-   print(result._nodes["friend"].tolist())  # ['Dee']
+   result = g.gfql("""
+       MATCH (a {id: 'Ada'})
+             -[]->(b)-[]->(c)
+       RETURN c.id AS friend
+   """)
+   print(result._nodes["friend"].tolist())
 
-Only **Ada → Ben → Dee** takes two hops. Cam is one hop away and has no outgoing edges.
+The query prints ``['Dee']``. Return ``b.id`` instead of ``c.id`` to see who connects Ada to Dee.
 
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
 steps. The Cypher syntax, ``g.gfql("MATCH (a)-[e]->(b) ...")``, covers a

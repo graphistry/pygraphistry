@@ -1,26 +1,25 @@
 # PyGraphistry: Turn a dataframe into an interactive graph
 
-Explore 88,234 friendships from [Stanford SNAP](https://snap.stanford.edu/data/ego-Facebook.html).
-Run `pip install graphistry` and [sign in](https://pygraphistry.readthedocs.io/en/latest/index.html#visualization-quickstart) first. `plot()` uploads the graph to your Graphistry server.
+[Open the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) and zoom in to find people who connect clusters. No account needed.
+
+To plot the same 88,234 friendships from [Stanford SNAP](https://snap.stanford.edu/data/ego-Facebook.html), run `pip install graphistry`.
+This example uses a [Graphistry Hub account](https://hub.graphistry.com/). `plot()` uploads the data to Hub.
 
 ```python
+from getpass import getpass
 import graphistry
 import pandas as pd
 
 url = "https://snap.stanford.edu/data/facebook_combined.txt.gz"
 df = pd.read_csv(url, sep=" ", names=["src", "dst"])
+graphistry.register(api=3, server="hub.graphistry.com",
+                    username=input("Username: "), password=getpass())
 graphistry.edges(df, "src", "dst").plot()
 ```
 
 [Visualize your data](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html) · [Query locally with GFQL](https://pygraphistry.readthedocs.io/en/latest/gfql/index.html)
 
-<table style="width:100%;">
-  <tr valign="top">
-    <td align="center"><a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank"><img src="https://i.imgur.com/z8SIh2E.png" alt="Interactive graph of Facebook friendship clusters"></a>
-    <a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank">Open the Facebook demo and look for people who connect clusters</a>
-    </td>
-  </tr>
-</table>
+[![Explore clusters in the Facebook friendship graph](https://i.imgur.com/z8SIh2E.png)](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true)
 
 ![Build Status](https://github.com/graphistry/pygraphistry/workflows/CI%20Tests/badge.svg)
 [![CodeQL](https://github.com/graphistry/pygraphistry/workflows/CodeQL/badge.svg)](https://github.com/graphistry/pygraphistry/actions?query=workflow%3ACodeQL)
