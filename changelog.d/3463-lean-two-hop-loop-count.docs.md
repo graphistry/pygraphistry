@@ -1,0 +1,1 @@
+- **Lean proof for two-hop self-loop counting** (#3463): Adds a standalone Lean 4 proof that one ordinary `MATCH` permits `|I| × |O| - |I ∩ O|` ordered two-hop edge pairs, while separate `MATCH` clauses that permit reuse admit `|I| × |O|`. The Q8 example with `I = [7, 8, 9]` and `O = [7, 8, 10]` is checked as 7 permitted pairs under one `MATCH` and 9 when reuse is permitted.
