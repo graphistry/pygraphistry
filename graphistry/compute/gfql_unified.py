@@ -3,6 +3,7 @@
 
 from collections import OrderedDict
 from dataclasses import replace
+import numbers
 import os
 import re
 import threading
@@ -1235,6 +1236,121 @@ def _apply_graph_residual_filters(
             graph = graph.edges(cast(DataFrameT, edges_df.loc[edge_mask]))
     return graph
 
+def _resolve_deferred_node_quantiles(
+    base_graph: Plottable,
+    chain: Chain,
+    deferred: Sequence[CompiledGraphResidualFilter],
+    *,
+    engine: Union[EngineAbstract, str],
+) -> Chain:
+    """Compute each deferred nodeQuantile threshold once from the target graph.
+
+    The threshold comes from the resolved target graph's native node series BEFORE
+    the chain runs (not from any later filtered subset). Returns a fresh Chain whose
+    matching node op carries a scalar ``>= threshold`` filter; the compiled chain is
+    never mutated.
+    """
+    concrete_engine = resolve_engine(cast(Any, engine), base_graph)
+    if concrete_engine in POLARS_ENGINES:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            "Cypher GRAPH nodeQuantile residuals are not yet supported on polars graph execution",
+            field="graph_constructor",
+            value=[residual.deferred_node_quantile.property for residual in deferred
+                   if residual.deferred_node_quantile is not None],
+            suggestion="Use engine='pandas' or engine='cudf' for GRAPH nodeQuantile residuals.",
+            language="cypher",
+        )
+
+    graph_with_nodes = base_graph
+    if graph_with_nodes._nodes is None:
+        graph_with_nodes = graph_with_nodes.materialize_nodes(engine=EngineAbstract(concrete_engine.value))
+    nodes_df = cast(DataFrameT, graph_with_nodes._nodes)
+
+    from graphistry.compute.predicates.comparison import ge
+
+    ops = list(chain.chain)
+    for residual in deferred:
+        spec = residual.deferred_node_quantile
+        if spec is None:
+            continue
+        if spec.property not in nodes_df.columns:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile property '{spec.property}' is missing from the target graph nodes",
+                field="graph_constructor",
+                value=spec.property,
+                suggestion="Reference a numeric node column present on the graph bound by USE.",
+                language="cypher",
+            )
+        series = nodes_df[spec.property]
+        try:
+            if spec.quantile <= 0.0:
+                threshold_raw = series.min()
+            elif spec.quantile >= 1.0:
+                threshold_raw = series.max()
+            else:
+                threshold_raw = series.quantile(spec.quantile)
+        except Exception as exc:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile could not compute a quantile for '{spec.property}': {exc}",
+                field="graph_constructor",
+                value=spec.property,
+                suggestion="Reference a numeric node column present on the graph bound by USE.",
+                language="cypher",
+            ) from exc
+        if hasattr(threshold_raw, "to_pandas"):
+            threshold_raw = threshold_raw.to_pandas()
+        if threshold_raw is None or pd.isna(threshold_raw):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile needs at least one non-null numeric value for '{spec.property}'",
+                field="graph_constructor",
+                value=spec.property,
+                suggestion="Reference a numeric node column with at least one non-null value.",
+                language="cypher",
+            )
+        if isinstance(threshold_raw, bool) or not isinstance(threshold_raw, numbers.Real):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile threshold for '{spec.property}' must be numeric",
+                field="graph_constructor",
+                value=spec.property,
+                suggestion="Reference a numeric node column present on the graph bound by USE.",
+                language="cypher",
+            )
+        # Keep exact integers as Python ints; never coerce an exact integer boundary to float.
+        threshold = int(threshold_raw) if isinstance(threshold_raw, numbers.Integral) else float(threshold_raw)
+        updated = False
+        for idx, op in enumerate(ops):
+            if isinstance(op, ASTNode) and op._name == spec.alias:
+                filter_dict = dict(op.filter_dict or {})
+                if spec.property in filter_dict:
+                    raise GFQLValidationError(
+                        ErrorCode.E108,
+                        f"Cypher nodeQuantile filter on '{spec.property}' cannot be combined with another filter on the same property",
+                        field="graph_constructor",
+                        value=spec.property,
+                        suggestion="Use a single filter on that property in the GRAPH constructor.",
+                        language="cypher",
+                    )
+                filter_dict[spec.property] = ge(threshold)
+                ops[idx] = ASTNode(filter_dict=filter_dict, name=op._name, query=op.query)
+                updated = True
+                break
+        if not updated:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile alias '{spec.alias}' has no matching node op in the GRAPH constructor",
+                field="graph_constructor",
+                value=spec.alias,
+                suggestion="Use the MATCH node alias from the same GRAPH constructor.",
+                language="cypher",
+            )
+    return Chain(ops, where=chain.where)
+
+
 def _execute_graph_constructor_compiled(
     base_graph: Plottable,
     chain: Chain,
@@ -1253,6 +1369,16 @@ def _execute_graph_constructor_compiled(
             base_graph,
         )
         return ensure_engine_match(result, requested_engine)
+    deferred_quantiles = tuple(
+        residual for residual in graph_residual_filters
+        if residual.deferred_node_quantile is not None
+    )
+    if deferred_quantiles:
+        chain = _resolve_deferred_node_quantiles(base_graph, chain, deferred_quantiles, engine=engine)
+        graph_residual_filters = tuple(
+            residual for residual in graph_residual_filters
+            if residual.deferred_node_quantile is None
+        )
     filtered_graph = _apply_graph_residual_filters(
         base_graph, graph_residual_filters, engine=engine
     )

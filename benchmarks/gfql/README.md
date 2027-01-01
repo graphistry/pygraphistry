@@ -204,8 +204,9 @@ uv run python benchmarks/gfql/where_opt_matrix.py \
 
 ## GFQL filter + PageRank CPU vs GPU
 
-Benchmark a realistic GFQL search -> local Cypher `CALL ... .write()` PageRank -> GFQL search pipeline on large SNAP social graphs, comparing `pandas+igraph` against `cudf+cugraph`.
-The graph is loaded once, then the main pipeline is benchmarked warm on the resident graph.
+Benchmark the single-call GFQL filter -> local Cypher `CALL ... .write()` PageRank -> filter pipeline on large SNAP social graphs, comparing `pandas+graphblas` against `cudf+cugraph`.
+The graph is loaded once, then the whole pipeline runs as one `g.gfql(...)` call on the resident graph: a degree filter (`GRAPH g1`), undirected PageRank (`GRAPH g2`; `damping 0.85` on CPU, `alpha 0.85`, `max_iter 100`, `tol 1e-6` on GPU), and `GRAPH { USE g2 MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }` with a dynamic percentile cutoff.
+New outputs carry `profile: single-gfql-node-quantile`; the numbers below are from the earlier staged profile that timed separate search/enrich and filter calls.
 
 ```bash
 uv run python benchmarks/gfql/filter_pagerank/filter_pagerank_pipeline_cpu_gpu.py \
