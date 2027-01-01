@@ -110,7 +110,7 @@ from graphistry.compute.gfql.expr_parser import (
 from graphistry.compute.gfql.cypher.graph_residuals import (
     CompiledGraphResidualFilter as CompiledGraphResidualFilter,
     CompiledNodeQuantile as CompiledNodeQuantile,
-    node_quantile_residual,
+    node_quantile_residual_for_target,
 )
 from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
 from graphistry.compute.gfql.cypher.ast import (
@@ -7945,30 +7945,8 @@ def _compile_graph_residual_filters(
 
     alias = next(iter(aliases))
     target = alias_targets.get(alias)
-    deferred_node_quantile: Optional[CompiledNodeQuantile] = None
     if isinstance(target, ASTNode):
         kind: Literal["node", "edge"] = "node"
-        if not lowered.row_pre_filters and "nodequantile" in expr.text.lower():
-            row_expr = _parse_row_expr(
-                expr.text, params=params, alias_targets=alias_targets,
-                field="graph_constructor", line=expr.span.line, column=expr.span.column,
-            )
-            deferred_node_quantile = node_quantile_residual(
-                row_expr, alias=alias, expr_text=expr.text,
-                line=expr.span.line, column=expr.span.column,
-            )
-        if deferred_node_quantile is None and not (
-            len(lowered.query) == 1
-            and isinstance(lowered.query[0], ASTNode)
-            and lowered.query[0]._name == alias
-        ):
-            raise _unsupported(
-                "Cypher GRAPH node residual predicates are only supported for single-node GRAPH MATCH masks",
-                field="graph_constructor",
-                value=expr.text,
-                line=expr.span.line,
-                column=expr.span.column,
-            )
     elif isinstance(target, ASTEdge):
         kind = "edge"
     else:
@@ -7976,6 +7954,29 @@ def _compile_graph_residual_filters(
             "Cypher GRAPH residual predicates must target a node or edge alias",
             field="graph_constructor",
             value=alias,
+            line=expr.span.line,
+            column=expr.span.column,
+        )
+    deferred_node_quantile: Optional[CompiledNodeQuantile] = None
+    if "nodequantile" in expr.text.lower():
+        row_expr = _parse_row_expr(
+            expr.text, params=params, alias_targets=alias_targets,
+            field="graph_constructor", line=expr.span.line, column=expr.span.column,
+        )
+        deferred_node_quantile = node_quantile_residual_for_target(
+            row_expr, alias=alias, expr_text=expr.text,
+            line=expr.span.line, column=expr.span.column,
+            target_kind=kind, has_pre_filters=bool(lowered.row_pre_filters),
+        )
+    if kind == "node" and deferred_node_quantile is None and not (
+        len(lowered.query) == 1
+        and isinstance(lowered.query[0], ASTNode)
+        and lowered.query[0]._name == alias
+    ):
+        raise _unsupported(
+            "Cypher GRAPH node residual predicates are only supported for single-node GRAPH MATCH masks",
+            field="graph_constructor",
+            value=expr.text,
             line=expr.span.line,
             column=expr.span.column,
         )

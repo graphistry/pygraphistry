@@ -1244,6 +1244,13 @@ class _ToPandasScalar(Protocol):
         ...
 
 
+def _is_integer_quantile_series(series: SeriesT, concrete_engine: Engine) -> bool:
+    if concrete_engine == Engine.CUDF:
+        from cudf.api.types import is_integer_dtype as is_cudf_integer_dtype
+        return bool(is_cudf_integer_dtype(series.dtype))
+    return bool(pd.api.types.is_integer_dtype(series.dtype))
+
+
 def _resolve_deferred_node_quantiles(
     base_graph: Plottable,
     chain: Chain,
@@ -1302,11 +1309,16 @@ def _resolve_deferred_node_quantiles(
                 language="cypher",
             )
         series = nodes_df[spec.property]
+        integer_series = _is_integer_quantile_series(series, concrete_engine)
+        # Inclusive >= selects the same set at the next order statistic as at exact linear interpolation.
+        use_higher = integer_series and 0.0 < spec.quantile < 1.0
         try:
             if spec.quantile <= 0.0:
                 threshold_native = series.min()
             elif spec.quantile >= 1.0:
                 threshold_native = series.max()
+            elif use_higher:
+                threshold_native = series.quantile(spec.quantile, interpolation="higher")
             else:
                 threshold_native = series.quantile(spec.quantile)
         except Exception as exc:
@@ -1343,7 +1355,18 @@ def _resolve_deferred_node_quantiles(
                 language="cypher",
             )
         # Keep exact integers as Python ints; never coerce an exact integer boundary to float.
-        threshold = int(threshold_raw) if isinstance(threshold_raw, numbers.Integral) else float(threshold_raw)
+        if use_higher and not isinstance(threshold_raw, numbers.Integral):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher nodeQuantile could not preserve an exact integer threshold for '{spec.property}'",
+                field="graph_constructor",
+                value=spec.property,
+                suggestion="Reference an integer node column whose quantile backend returns an integer threshold.",
+                language="cypher",
+            )
+        threshold: Union[int, float] = (
+            int(threshold_raw) if isinstance(threshold_raw, numbers.Integral) else float(threshold_raw)
+        )
         updated = False
         for idx, op in enumerate(ops):
             if isinstance(op, ASTNode) and op._name == spec.alias:

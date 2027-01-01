@@ -148,3 +148,31 @@ def node_quantile_residual(
             "nodeQuantile(...) quantile must be a number between 0 and 1"
         )
     return CompiledNodeQuantile(alias=alias, property=left.property, quantile=float(q_value))
+
+
+def node_quantile_residual_for_target(
+    node: ExprNode,
+    *,
+    alias: str,
+    expr_text: str,
+    line: int,
+    column: int,
+    target_kind: Literal["node", "edge"],
+    has_pre_filters: bool,
+) -> Optional[CompiledNodeQuantile]:
+    spec = node_quantile_residual(
+        node, alias=alias, expr_text=expr_text, line=line, column=column
+    )
+    if spec is None:
+        return None
+    if target_kind != "node":
+        raise _unsupported_shape(
+            "nodeQuantile(...) is only supported on node residuals, not edge residuals",
+            value=expr_text, line=line, column=column,
+        )
+    if has_pre_filters:
+        raise _unsupported_shape(
+            "nodeQuantile(...) cannot be combined with GRAPH residual pre-filters",
+            value=expr_text, line=line, column=column,
+        )
+    return spec
