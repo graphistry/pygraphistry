@@ -657,6 +657,31 @@ def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
     assert out._edges[out._source].tolist() == ["a"]
 
 
+@pytest.mark.parametrize(
+    "ids, message",
+    [
+        ([None, "None"], "non-null edge ids"),
+        ([1.5, float("nan")], "non-null edge ids"),
+        ([1, "1"], "would both be written as '1'"),
+        (["x", "y"], None),
+        (["None", "valid"], None),
+    ],
+)
+def test_to_gexf_bound_edge_ids_stay_distinct(tmp_path, ids, message):
+    edges = pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"], "k": pd.Series(ids, dtype=object)})
+    g = graphistry.edges(edges, "s", "d", edge="k").materialize_nodes()
+    path = tmp_path / "out.gexf"
+    path.write_text("keep")
+
+    if message is None:
+        root = ET.fromstring(g.to_gexf(str(path), version="1.3"))
+        assert [e.get("id") for e in root.findall(".//{*}edge")] == ids
+    else:
+        with pytest.raises(ValueError, match=message):
+            g.to_gexf(str(path), version="1.3")
+        assert path.read_text() == "keep"
+
+
 def _exported_edges(g):
     root = ET.fromstring(g.to_gexf(version="1.2draft"))
     return [(e.attrib["id"], e.attrib["source"], e.attrib["target"]) for e in root.findall(".//{*}edge")]
