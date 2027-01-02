@@ -8,7 +8,7 @@ from .chain import Chain
 from .calls import hypergraph
 from graphistry.models.gfql.types.call import CallMethodName
 from .predicates.is_in import (
-    is_in, IsIn
+    is_in, IsIn, is_not_in, IsNotIn
 )
 from .predicates.categorical import (
     duplicated, Duplicated,
@@ -73,6 +73,7 @@ __all__ = [
     'CallMethodName',
     # Predicates
     'is_in', 'IsIn',
+    'is_not_in', 'IsNotIn',
     'duplicated', 'Duplicated',
     'is_month_start', 'IsMonthStart',
     'is_month_end', 'IsMonthEnd',

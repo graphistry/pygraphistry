@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **GFQL `is_not_in()` predicate** (#966): `g.gfql([n({"type": is_not_in(["bot", "spam"])})])` keeps the nodes whose `type` is not in the list, on pandas and Polars CPU. Nulls follow Cypher `NOT x IN list`: a null value does not match, a null in the list matches nothing, and an empty list keeps every row.
+
 ### Fixed
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.

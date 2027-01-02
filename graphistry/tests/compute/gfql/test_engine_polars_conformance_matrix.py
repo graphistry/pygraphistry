@@ -64,7 +64,7 @@ def test_pandas_oracle_sanity():
 # ---- predicate cross-product (the area that had 2 wrong-answer bugs) ----
 def _predicate_queries():
     from graphistry.compute.predicates.numeric import GT, LT, GE, LE, Between, EQ, NE
-    from graphistry.compute.predicates.is_in import IsIn
+    from graphistry.compute.predicates.is_in import IsIn, IsNotIn
     from graphistry.compute.predicates.str import (
         Contains, Startswith, Endswith, Match, Fullmatch, IsNull, NotNull,
         NeverMatch,
@@ -77,6 +77,7 @@ def _predicate_queries():
         (EQ, "num", {"val": 50}), (NE, "num", {"val": 50}),    # scalar equality / inequality
         (Between, "num", {"lower": 20, "upper": 80}),
         (IsIn, "num", {"options": [1, 2, 3, 50, 51, 52]}),
+        (IsNotIn, "num", {"options": [1, 2, 3, 50, 51, 52]}),
         (Contains, "name", {"pat": "e.1", "regex": False}),   # literal metachar trap
         (Contains, "name", {"pat": "e.1", "regex": True}),
         (Contains, "name", {"pat": "ODE", "regex": False, "case": False}),

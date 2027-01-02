@@ -92,7 +92,7 @@ from graphistry.compute import (
     Chain,
     call, CallMethodName,
 
-    is_in, IsIn,
+    is_in, IsIn, is_not_in, IsNotIn,
 
     duplicated, Duplicated,
 

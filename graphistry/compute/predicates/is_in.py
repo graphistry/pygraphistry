@@ -1,4 +1,4 @@
-from typing import Any, List, Union
+from typing import Any, Dict, List, Union
 from datetime import date, datetime, time
 import numpy as np
 import pandas as pd
@@ -9,7 +9,7 @@ from graphistry.models.gfql.coercions.temporal import to_native
 from graphistry.models.gfql.types.guards import is_any_temporal, is_basic_scalar
 from graphistry.models.gfql.types.predicates import IsInElementInput
 from graphistry.models.gfql.types.temporal import DateTimeWire, DateWire, TemporalWire, TimeWire
-from graphistry.utils.json import assert_json_serializable
+from graphistry.utils.json import JSONVal, assert_json_serializable
 from .ASTPredicate import ASTPredicate
 from .types import NormalizedIsInElement, NormalizedNumeric, NormalizedScalar
 
@@ -212,3 +212,38 @@ class IsIn(ASTPredicate):
 
 def is_in(options: List[IsInElementInput]) -> IsIn:
     return IsIn(options)
+
+
+class IsNotIn(ASTPredicate):
+    """Value is not in the list, with nulls as in Cypher ``NOT x IN list``.
+
+    A null cell never matches, and a null in the list matches nothing: every comparison with it is
+    unknown. An empty list matches every row, null included.
+
+    Not a subclass of IsIn: engines take any IsIn as the list of values to keep.
+    """
+
+    def __init__(self, options: List[IsInElementInput]) -> None:
+        self.is_in = IsIn(options)
+        self.options = self.is_in.options
+
+    @property
+    def has_null_option(self) -> bool:
+        return any(opt is None or opt is pd.NaT for opt in self.options)
+
+    def __call__(self, s: SeriesT) -> SeriesT:
+        mask = ~self.is_in(s)
+        if not self.options:
+            return mask
+        return mask & s.notna() & (not self.has_null_option)
+
+    def _validate_fields(self) -> None:
+        self.is_in._validate_fields()
+
+    def to_json(self, validate: bool = True) -> Dict[str, JSONVal]:
+        return {**self.is_in.to_json(validate), 'type': self.__class__.__name__}
+
+
+def is_not_in(options: List[IsInElementInput]) -> IsNotIn:
+    """Keep values that are not in the list, e.g. ``n({"type": is_not_in(["bot", "spam"])})``."""
+    return IsNotIn(options)

@@ -16,7 +16,7 @@ from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql.lazy.engine.polars.predicates import (
     _filter_singleton_equalities, _filter_small_equalities, filter_by_dict_polars, filter_expr_by_dict_polars,
 )
-from graphistry.compute.predicates.is_in import is_in
+from graphistry.compute.predicates.is_in import is_in, is_not_in
 from graphistry.compute.predicates.numeric import gt
 from graphistry.compute.predicates.str import contains
 from graphistry.tests.compute.gfql.test_endpoint_closure_matrix import _require_engine
@@ -419,3 +419,59 @@ def test_cypher_temporal_relationship_filter_does_not_warn_on_lazy_candidates(da
         warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
         result = g.gfql('MATCH (a)-[r {t: date("2020-03-12")}]->(b) WHERE b.id > 1 RETURN b.id AS id, r.t AS t', engine="polars")
     assert result._nodes.to_dicts() == [{"id": 3, "t": day(2020, 3, 12)}]
+
+
+@pytest.mark.parametrize("column, options, expected", [
+    ("kind", ["bot"], ["b", "d"]),
+    ("kind", ["bot", None], []),
+    ("kind", [None], []),
+    ("kind", ["bot", 2, None], []),
+    ("kind", [], ["a", "b", "c", "d"]),
+    ("score", [1, 4.5], ["b"]),
+    ("day", ["2024-01-02"], ["a", "d"]),
+    ("day", [datetime.date(2024, 1, 2)], ["a", "d"]),
+    ("day", ["2024-01-02", None], []),
+    ("day", [None], []),
+    ("day", [], ["a", "b", "c", "d"]),
+    ("missing", ["x"], []),
+    ("missing", ["x", None], []),
+    ("missing", [], ["a", "b", "c", "d"]),
+])
+@pytest.mark.parametrize("engine", ["pandas", "polars", "polars-lazy"])
+def test_is_not_in_matches_pandas(engine, column, options, expected):
+    nodes = pl.DataFrame({
+        "id": ["a", "b", "c", "d"],
+        "kind": ["bot", "human", None, "admin"],
+        "score": [1.0, 2.0, None, 4.5],
+        "day": [datetime.datetime(2024, 1, 1), datetime.datetime(2024, 1, 2), None, datetime.datetime(2024, 1, 4)],
+    })
+    edges = pl.DataFrame({"s": ["a"], "d": ["b"]})
+    if engine == "pandas":
+        nodes, edges = nodes.to_pandas(), edges.to_pandas()
+    elif engine == "polars-lazy":
+        nodes, edges = nodes.lazy(), edges.lazy()
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.gfql([n({column: is_not_in(options)})], engine=engine.split("-")[0])._nodes
+    out = out.collect() if isinstance(out, pl.LazyFrame) else out
+    assert sorted(out["id"].to_list()) == expected
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("options", [["bot"], ["bot", None], [None], []])
+def test_is_not_in_matches_the_cypher_filter(engine, options):
+    nodes = pl.DataFrame({"id": ["a", "b", "c"], "kind": ["bot", "human", None]})
+    edges = pl.DataFrame({"s": ["a"], "d": ["b"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    g_pandas = graphistry.nodes(nodes.to_pandas(), "id").edges(edges.to_pandas(), "s", "d")
+    # Cypher runs on pandas: Polars declines NOT IN with an empty list or a null in it.
+    literal = ", ".join("null" if opt is None else f"'{opt}'" for opt in options)
+    cypher = g_pandas.gfql(f"MATCH (n) WHERE NOT (n.kind IN [{literal}]) RETURN n.id AS id", engine="pandas")._nodes
+    chain = (g_pandas if engine == "pandas" else g).gfql([n({"kind": is_not_in(options)})], engine=engine)._nodes
+    assert sorted(chain["id"].to_list()) == sorted(cypher["id"].to_list())
+
+
+def test_is_not_in_declines_what_is_in_declines():
+    with pytest.raises(NotImplementedError, match="IsNotIn"):
+        filter_by_dict_polars(pl.DataFrame({"x": ["a"]}), {"x": is_not_in(["a", 1])})
+    with pytest.raises(GFQLSchemaError):
+        filter_by_dict_polars(pl.DataFrame({"x": pl.Series([object()], dtype=pl.Object)}), {"x": is_not_in(["a"])})

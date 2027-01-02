@@ -27,7 +27,7 @@ from .predicates.ASTPredicate import ASTPredicate
 from .predicates.from_json import from_json as predicates_from_json
 
 from .predicates.is_in import (
-    is_in, IsIn
+    is_in, IsIn, is_not_in, IsNotIn
 )
 from .predicates.categorical import (
     duplicated, Duplicated,

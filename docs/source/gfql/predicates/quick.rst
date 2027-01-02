@@ -86,6 +86,9 @@ See :doc:`/gfql/where` (same-path constraints) and :doc:`/gfql/return`
    * - ``is_in(values)``
      - Value is in ``values`` list.
      - ``n({ "type": is_in(["person", "company"]) })``
+   * - ``is_not_in(values)``
+     - Value is not in ``values`` list. Null values do not match, and a null in the list matches nothing; an empty list matches every row.
+     - ``n({ "type": is_not_in(["bot", "spam"]) })``
    * - ``duplicated(keep='first')``
      - Marks duplicated values.
      - ``n({ "email": duplicated() })``

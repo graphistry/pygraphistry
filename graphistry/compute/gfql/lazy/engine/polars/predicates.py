@@ -24,7 +24,7 @@ from graphistry.compute.predicates.numeric import (
     NumericASTPredicate,
 )
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
-from graphistry.compute.predicates.is_in import IsIn
+from graphistry.compute.predicates.is_in import IsIn, IsNotIn
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
 from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent, type_flag_columns
 from graphistry.compute.gfql.strictness import absent_column_matches
@@ -205,6 +205,7 @@ def _is_object_unsupported_predicate(pred: ASTPredicate) -> bool:
             ComparisonBetween,
             NumericBetween,
             IsIn,
+            IsNotIn,
         ),
     ):
         return True
@@ -560,6 +561,17 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
         if opts and _homogeneous_scalar_category(opts) is not None:
             return is_in_values(c, opts, dtype)
         return None
+
+    if isinstance(pred, IsNotIn):
+        if not pred.options:
+            return pl.lit(True)
+        if pred.has_null_option:
+            return pl.lit(False)
+        matched = (
+            _temporal_membership_expr(col, pred.options, dtype) if _dtype_is_temporal(dtype)
+            else predicate_to_expr(col, pred.is_in, dtype)
+        )
+        return None if matched is None else ~matched & c.is_not_null()
 
     if name == "AllOf" and hasattr(pred, "predicates"):
         # Conjunction (n.val > 20 AND n.val < 90 folds to AllOf[GT, LT]): lower each child and
