@@ -1,5 +1,5 @@
 from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING, Hashable, Mapping
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
@@ -39,6 +39,7 @@ from .plugins.backends import available_backends
 from .plugins.gexf import from_gexf, to_gexf
 from .plugins.graphviz import layout_graphviz, render_graphviz
 from .plugins.networkx import compute_networkx
+from .plugins.networkx import convert as networkx_convert
 from graphistry.plugins_types.graphviz_types import (
     Format,
     Prog,
@@ -234,27 +235,6 @@ def _warn_unused_nodes_edges_args(
         msg += " To set bindings, use .bind(" + ", ".join(f"{k}=..." for k in bindings) + ")."
     msg += " These arguments are currently ignored; passing them is deprecated and will raise TypeError in a future release. See https://github.com/graphistry/pygraphistry/issues/2280."
     warnings.warn(msg, FutureWarning, stacklevel=3)
-
-
-def _same_id(value: Hashable, node_id: Hashable) -> bool:
-    """True when an attribute repeats a node id; values with no plain True/False comparison, such as pd.NA, do not"""
-    if value is node_id:
-        return True
-    equal = value == node_id
-    return isinstance(equal, (bool, np.bool_)) and bool(equal)
-
-
-def _property_names(columns: List[str], attributes: Iterable[str], reserved: List[str]) -> Dict[str, str]:
-    """Pick an unused ``<column>_property`` name for each clashing column"""
-    taken = set(attributes) | set(reserved)
-    names: Dict[str, str] = {}
-    for column in columns:
-        name = f'{column}_property'
-        while name in taken:
-            name = f'{name}_'
-        taken.add(name)
-        names[column] = name
-    return names
 
 
 class PlotterBase(Plottable):
@@ -2740,32 +2720,7 @@ class PlotterBase(Plottable):
         Converting with :meth:`from_networkx` does not call this: it keeps such attributes under another name.
         """
 
-        for node, data in g.nodes(data=True):
-            if self._networkx_node_clashes(node, data):
-                error(
-                    'Vertex attribute "%s" differs from the id of node %r. '
-                    'Bind another name first, such as g.bind(node="node_id").' % (self._node, node)
-                )
-        directed = g.is_directed()
-        for u, v, data in g.edges(data=True):
-            if self._networkx_edge_clashes(u, v, data, directed):
-                error(
-                    'Edge attribute "%s" or "%s" differs from the endpoints of edge %r. '
-                    'Bind other names first, such as g.bind(source="from_id", destination="to_id").'
-                    % (self._source, self._destination, (u, v))
-                )
-
-    def _networkx_node_clashes(self, node: Hashable, data: Mapping[str, Hashable]) -> bool:
-        return self._node is not None and self._node in data and not _same_id(data[self._node], node)
-
-    def _networkx_edge_clashes(self, u: Hashable, v: Hashable, data: Mapping[str, Hashable], directed: bool) -> bool:
-        src, dst = self._source, self._destination
-        if src is None or dst is None:
-            return False
-        a, b = data.get(src, u), data.get(dst, v)
-        if _same_id(a, u) and _same_id(b, v):
-            return False
-        return directed or not (_same_id(a, v) and _same_id(b, u))
+        networkx_convert.networkx_checkoverlap(g, self._node, self._source, self._destination)
 
     def networkx2pandas(self, G: Any) -> Tuple[pd.DataFrame, pd.DataFrame]:
         """
@@ -2775,93 +2730,11 @@ class PlotterBase(Plottable):
         destination column, is returned as ``<name>_property`` when it differs from the id it is named after.
         """
 
-        src, dst = self._source, self._destination
-        node_clash = edge_clash = False
-        node_stash: Optional[List[object]] = None
-        src_stash: Optional[List[object]] = None
-        src_orig: List[Tuple[int, object]] = []
-        dst_stash: Optional[List[object]] = None
-        dst_orig: List[Tuple[int, object]] = []
-
-        def get_nodelist() -> Iterable[Dict[Hashable, object]]:
-            nonlocal node_clash, node_stash
-            node_col = self._node
-            for row_idx, (n, data) in enumerate(G.nodes(data=True)):
-                if node_col in data:
-                    if not node_clash and self._networkx_node_clashes(n, data):
-                        node_clash = True
-                    if node_stash is None:
-                        node_stash = [np.nan] * row_idx
-                    node_stash.append(data[node_col])
-                    # Restore the graph key before pandas infers the column dtype.
-                    row: Dict[Hashable, object] = {node_col: n, **data}
-                    row[node_col] = n
-                    yield row
-                    continue
-                elif node_stash is not None:
-                    node_stash.append(np.nan)
-                yield {node_col: n, **data}
-
-        def get_edgelist() -> Iterable[Dict[Hashable, object]]:
-            nonlocal edge_clash, src_stash, dst_stash
-            directed = G.is_directed()
-            for row_idx, (u, v, data) in enumerate(G.edges(data=True)):
-                has_src = src in data
-                has_dst = dst != src and dst in data
-                if has_src or has_dst:
-                    if not edge_clash and self._networkx_edge_clashes(u, v, data, directed):
-                        edge_clash = True
-                    if has_src:
-                        if src_stash is None:
-                            src_stash = [np.nan] * row_idx
-                        src_stash.append(data[src])
-                        src_orig.append((row_idx, u))
-                    elif src_stash is not None:
-                        src_stash.append(np.nan)
-                    if has_dst:
-                        if dst_stash is None:
-                            dst_stash = [np.nan] * row_idx
-                        dst_stash.append(data[dst])
-                        dst_orig.append((row_idx, v))
-                    elif dst_stash is not None:
-                        dst_stash.append(np.nan)
-                else:
-                    if src_stash is not None:
-                        src_stash.append(np.nan)
-                    if dst_stash is not None:
-                        dst_stash.append(np.nan)
-                yield dict({src: u, dst: v}, **data)
-
         self._check_mandatory_bindings(False)
+        assert self._source is not None and self._destination is not None
 
         self._node = self._node or PlotterBase._defaultNodeId
-        nodes = pd.DataFrame(get_nodelist())
-        edges = pd.DataFrame(get_edgelist())
-        # pandas makes a table without columns from no rows at all
-        if len(nodes) == 0:
-            nodes = pd.DataFrame({self._node: []}, dtype='object')
-
-        if node_clash and node_stash is not None:
-            prop_name = _property_names([self._node], [str(c) for c in nodes.columns], [])[self._node]
-            nodes[prop_name] = pd.Series(node_stash, index=nodes.index)
-        if len(edges) == 0:
-            edges = pd.DataFrame({src: nodes[self._node].iloc[:0], dst: nodes[self._node].iloc[:0]})
-        if edge_clash and src is not None and dst is not None:
-            clash_cols = [c for c, stash in ((src, src_stash), (dst, dst_stash)) if stash is not None]
-            renames = _property_names(clash_cols, [str(c) for c in edges.columns], [src, dst])
-            if src_stash is not None:
-                restored_src = edges[src].tolist()
-                for row_idx, val in src_orig:
-                    restored_src[row_idx] = val
-                edges[src] = pd.Series(restored_src, index=edges.index)
-                edges[renames[src]] = pd.Series(src_stash, index=edges.index)
-            if dst_stash is not None:
-                restored_dst = edges[dst].tolist()
-                for row_idx, val in dst_orig:
-                    restored_dst[row_idx] = val
-                edges[dst] = pd.Series(restored_dst, index=edges.index)
-                edges[renames[dst]] = pd.Series(dst_stash, index=edges.index)
-        return (edges, nodes)
+        return networkx_convert.networkx2pandas(G, self._node, self._source, self._destination)
 
     def from_networkx(self, G) -> Plottable:
         """
@@ -2935,17 +2808,7 @@ class PlotterBase(Plottable):
                 g.plot()
         """
 
-        g = (self
-            .nodes(None, 'n' if self._node is None else self._node)
-            .edges(
-                None,
-                'src' if self._source is None else self._source,
-                'dst' if self._destination is None else self._destination
-            )
-        )
-        
-        e_df, n_df = g.networkx2pandas(G)
-        return g.edges(e_df).nodes(n_df)
+        return networkx_convert.from_networkx(self, G)
 
 
     compute_networkx = compute_networkx
