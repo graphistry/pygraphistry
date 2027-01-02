@@ -42,6 +42,7 @@ from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_
 from graphistry.compute.gfql.identifiers import identifier_tokens
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
+from graphistry.compute.gfql.edge_row_identity import drop_edge_row_numbers, number_edge_rows
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
 from graphistry.compute.gfql.cypher.lowering import (
     ConnectedMatchJoinPlan,
@@ -3511,6 +3512,48 @@ def _chain_dispatch(
     _ast_validated: bool = False,
 ) -> Plottable:
     reject_alias_named_like_binding(g, chain_obj, include_edge_endpoint_aliases=True)
+    concrete_engine = resolve_engine(EngineAbstract(engine) if isinstance(engine, str) else engine, g)
+    numbered = None if concrete_engine in POLARS_ENGINES else number_edge_rows(g, chain_obj.chain, concrete_engine)
+    if numbered is not None:
+        numbered_g, ops = numbered
+        result = _run_numbered_chain(numbered_g, Chain(ops, where=chain_obj.where), engine, policy, context, start_nodes)
+        return drop_edge_row_numbers(result, g)
+    return _run_chain(g, chain_obj, engine, policy, context, start_nodes, _ast_validated)
+
+
+def _run_numbered_chain(
+    g: Plottable,
+    chain_obj: Chain,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    context: ExecutionContext,
+    start_nodes: Optional[DataFrameT],
+) -> Plottable:
+    """Match on the numbered edge rows, then run the row steps with the user's edge id bound again."""
+    ops = chain_obj.chain
+    by_row = g.bind(edge=EDGE_IDENTITY_COLUMN)
+    if chain_obj.where:
+        return _run_chain(by_row, chain_obj, engine, policy, context, start_nodes, row_steps_edge=g._edge)
+    first_call, rows_call = next((i, op) for i, op in enumerate(ops) if isinstance(op, ASTCall))
+    # Binding rows already walk edges by position, so only an edge table needs its match numbered.
+    if first_call == 0 or rows_call.params.get("table") != "edges":
+        return _run_chain(g, chain_obj, engine, policy, context, start_nodes)
+    matched = chain_impl(by_row, ops[:first_call], engine, policy=policy, context=context, start_nodes=start_nodes)
+    matched = attach_row_exec_context(matched.bind(edge=g._edge), start_nodes=start_nodes, rows_base_graph=g)
+    return clear_row_exec_context(
+        chain_impl(matched, ops[first_call:], engine, policy=policy, context=context, start_nodes=start_nodes))
+
+
+def _run_chain(
+    g: Plottable,
+    chain_obj: Chain,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    context: ExecutionContext,
+    start_nodes: Optional[DataFrameT] = None,
+    _ast_validated: bool = False,
+    row_steps_edge: Optional[str] = None,
+) -> Plottable:
     engine_name = engine.value if hasattr(engine, "value") else str(engine)
     if chain_obj.where and engine_name in (Engine.POLARS.value, Engine.POLARS_GPU.value):
         # Cross-entity / same-path WHERE routes through DFSamePathExecutor
@@ -3562,7 +3605,10 @@ def _chain_dispatch(
                 if binding.kind == "edge"
             }
             matched = _materialize_split_alias_columns(executor.run(), executor)
-            matched = attach_row_exec_context(matched, rows_base_graph=_split_match_rows_base(g, matched))
+            rows_base = _split_match_rows_base(g, matched)
+            if row_steps_edge is not None:
+                matched, rows_base = matched.bind(edge=row_steps_edge), rows_base.bind(edge=row_steps_edge)
+            matched = attach_row_exec_context(matched, rows_base_graph=rows_base)
             return clear_row_exec_context(chain_impl(matched, row_suffix, engine, policy=policy, context=context))
         validate_chain_schema(g, chain_obj.chain, collect_all=False)
         inputs = build_same_path_inputs(

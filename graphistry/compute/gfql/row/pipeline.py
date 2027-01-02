@@ -674,17 +674,15 @@ class RowPipelineMixin:
         source_table_df = table_df[alias_cols].copy().rename(
             columns={col: col[len(prefix):] for col in alias_cols}
         )
-        present = None
-        for col in source_table_df.columns:
-            col_present = ~source_table_df[col].isna()
-            present = col_present if present is None else (present | col_present)
-        if present is None:
-            return None
-        source_alias = self._gfql_fresh_col_name(
-            source_table_df.columns, "__gfql_edge_alias_present__"
-        )
-        source_table_df[source_alias] = present.where(present, pd.NA)
-        return source_table_df, source_alias
+        return self._gfql_mark_present_rows(source_table_df) if alias_cols else None
+
+    def _gfql_mark_present_rows(self, frame: DataFrameT) -> Tuple[DataFrameT, str]:
+        """``frame`` with a marker column that is null where every other column is, and the marker's name."""
+        present = ~frame[frame.columns[0]].isna()
+        for col in frame.columns[1:]:
+            present = present | ~frame[col].isna()
+        marker = self._gfql_fresh_col_name(frame.columns, "__gfql_edge_alias_present__")
+        return frame.assign(**{marker: present.where(present, pd.NA)}), marker
 
     def _gfql_alias_marker_like(self, table_df: DataFrameT, name: str) -> bool:
         """A boolean column that is a MATCH alias marker, not a boolean value projected by a WITH."""
@@ -2254,6 +2252,10 @@ class RowPipelineMixin:
                 else:
                     # A bare binding alias marks presence; prefixed fields retain real properties.
                     excluded_entity_fields.append(source_alias_name)
+                if fn == "__edge_entity__" and source_alias == entity_id:
+                    # A matched relationship may hold a null edge id, so any value on its row marks presence.
+                    excluded_entity_fields.append(source_alias)
+                    source_table_df, source_alias = self._gfql_mark_present_rows(source_table_df)
                 out = self._gfql_format_entity_series(
                     source_table_df,
                     alias_col=source_alias,
@@ -5584,7 +5586,7 @@ class RowPipelineMixin:
         if base_edges_frame is not None:
             identified_edges = base_edges_frame.copy(deep=False)
             identified_edges[ident_col] = range(len(base_edges_frame))
-            base_graph = base_graph.edges(identified_edges)
+            base_graph = base_graph.edges(identified_edges, edge=ident_col)
             # same rows, same order, one column added: the resident adjacency stays valid
             from graphistry.compute.gfql.index import get_registry, set_registry
             registry = get_registry(base_graph)
