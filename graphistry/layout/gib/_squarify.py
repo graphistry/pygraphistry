@@ -14,7 +14,10 @@ ease of verification. Pure Python — no external dependencies.
 
 from __future__ import annotations
 
-from typing import List
+from typing import Dict, Iterable, List, SupportsFloat, Tuple
+
+_Rectangle = Dict[str, float]
+_Bounds = Tuple[float, float, float, float]
 
 
 # ---------------------------------------------------------------------------
@@ -22,11 +25,11 @@ from typing import List
 # ---------------------------------------------------------------------------
 
 
-def _layoutrow(sizes: List[float], x: float, y: float, dx: float, dy: float) -> List[dict]:
+def _layoutrow(sizes: List[float], x: float, y: float, dx: float, dy: float) -> List[_Rectangle]:
     """Place a strip of rects filling the full height dy (dx >= dy case)."""
     covered_area = sum(sizes)
     width = covered_area / dy
-    rects: List[dict] = []
+    rects: List[_Rectangle] = []
     y_cursor = y
     for size in sizes:
         cell_dy = size / width
@@ -35,11 +38,11 @@ def _layoutrow(sizes: List[float], x: float, y: float, dx: float, dy: float) -> 
     return rects
 
 
-def _layoutcol(sizes: List[float], x: float, y: float, dx: float, dy: float) -> List[dict]:
+def _layoutcol(sizes: List[float], x: float, y: float, dx: float, dy: float) -> List[_Rectangle]:
     """Place a strip of rects filling the full width dx (dx < dy case)."""
     covered_area = sum(sizes)
     height = covered_area / dx
-    rects: List[dict] = []
+    rects: List[_Rectangle] = []
     x_cursor = x
     for size in sizes:
         cell_dx = size / height
@@ -48,25 +51,25 @@ def _layoutcol(sizes: List[float], x: float, y: float, dx: float, dy: float) -> 
     return rects
 
 
-def _layout(sizes: List[float], x: float, y: float, dx: float, dy: float) -> List[dict]:
+def _layout(sizes: List[float], x: float, y: float, dx: float, dy: float) -> List[_Rectangle]:
     if dx >= dy:
         return _layoutrow(sizes, x, y, dx, dy)
     return _layoutcol(sizes, x, y, dx, dy)
 
 
-def _leftoverrow(sizes: List[float], x: float, y: float, dx: float, dy: float):
+def _leftoverrow(sizes: List[float], x: float, y: float, dx: float, dy: float) -> _Bounds:
     covered_area = sum(sizes)
     width = covered_area / dy
     return x + width, y, dx - width, dy
 
 
-def _leftovercol(sizes: List[float], x: float, y: float, dx: float, dy: float):
+def _leftovercol(sizes: List[float], x: float, y: float, dx: float, dy: float) -> _Bounds:
     covered_area = sum(sizes)
     height = covered_area / dx
     return x, y + height, dx, dy - height
 
 
-def _leftover(sizes: List[float], x: float, y: float, dx: float, dy: float):
+def _leftover(sizes: List[float], x: float, y: float, dx: float, dy: float) -> _Bounds:
     if dx >= dy:
         return _leftoverrow(sizes, x, y, dx, dy)
     return _leftovercol(sizes, x, y, dx, dy)
@@ -83,7 +86,7 @@ def _worst_ratio(sizes: List[float], x: float, y: float, dx: float, dy: float) -
 # ---------------------------------------------------------------------------
 
 
-def normalize_sizes(sizes, dx: float, dy: float) -> List[float]:
+def normalize_sizes(sizes: Iterable[SupportsFloat], dx: float, dy: float) -> List[float]:
     """Normalize sizes so that sum(result) == dx * dy.
 
     Parameters
@@ -107,7 +110,7 @@ def normalize_sizes(sizes, dx: float, dy: float) -> List[float]:
     return [v * scale for v in arr]
 
 
-def squarify(sizes, x: float, y: float, dx: float, dy: float) -> List[dict]:
+def squarify(sizes: Iterable[float], x: float, y: float, dx: float, dy: float) -> List[_Rectangle]:
     """Compute squarified treemap rectangles.
 
     Parameters
