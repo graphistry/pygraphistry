@@ -30,6 +30,7 @@
     "graphistry/compute/gfql/cypher/edge_property_columns.py": 77.0,
     "graphistry/compute/gfql/cypher/entity_identity.py": 91.55,
     "graphistry/compute/gfql/cypher/expression_text.py": 84.62,
+    "graphistry/compute/gfql/cypher/local_names.py": 100.0,
     "graphistry/compute/gfql/cypher/lowering.py": 89.05,
     "graphistry/compute/gfql/cypher/optional_aggregate_guards.py": 100.0,
     "graphistry/compute/gfql/cypher/parser.py": 88.35,

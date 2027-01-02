@@ -67,6 +67,7 @@ from graphistry.compute.predicates.logical import all_of
 from graphistry.compute.predicates.str import (
     always_null, contains as str_contains, endswith, fullmatch, never_match, startswith,
 )
+from graphistry.compute.gfql.cypher.local_names import enter_local_scope, property_ref_text
 from graphistry.compute.gfql.cypher.parser import _mask_quoted_backticked_and_commented_for_scan
 from graphistry.compute.gfql.cypher.aggregate_bindings import (
     aggregate_runtime_spec as _aggregate_runtime_spec,
@@ -1171,7 +1172,7 @@ def _validate_with_projection_aliasing(stage: ProjectionStage) -> None:
 
 def _rewrite_expr_identifiers(node: ExprNode, replacements: Mapping[str, str]) -> ExprNode:
     if isinstance(node, Identifier):
-        return Identifier(replacements.get(node.name, node.name), quoted=node.quoted)
+        return Identifier(replacements[node.name]) if node.name in replacements else node
     if isinstance(node, CaseWhen):
         return CaseWhen(
             _rewrite_expr_identifiers(node.condition, replacements),
@@ -1179,28 +1180,20 @@ def _rewrite_expr_identifiers(node: ExprNode, replacements: Mapping[str, str]) -
             _rewrite_expr_identifiers(node.when_false, replacements),
         )
     if isinstance(node, QuantifierExpr):
-        shadowed = {
-            name: replacement
-            for name, replacement in replacements.items()
-            if name != node.var and not name.startswith(f"{node.var}.")
-        }
+        var, inner = enter_local_scope(node.var, [node.predicate], replacements)
         return QuantifierExpr(
             node.fn,
-            node.var,
-            _rewrite_expr_identifiers(node.source, shadowed),
-            _rewrite_expr_identifiers(node.predicate, shadowed),
+            var,
+            _rewrite_expr_identifiers(node.source, replacements),
+            _rewrite_expr_identifiers(node.predicate, inner),
         )
     if isinstance(node, ListComprehension):
-        shadowed = {
-            name: replacement
-            for name, replacement in replacements.items()
-            if name != node.var and not name.startswith(f"{node.var}.")
-        }
+        var, inner = enter_local_scope(node.var, [node.predicate, node.projection], replacements)
         return ListComprehension(
-            node.var,
-            _rewrite_expr_identifiers(node.source, shadowed),
-            predicate=None if node.predicate is None else _rewrite_expr_identifiers(node.predicate, shadowed),
-            projection=None if node.projection is None else _rewrite_expr_identifiers(node.projection, shadowed),
+            var,
+            _rewrite_expr_identifiers(node.source, replacements),
+            predicate=None if node.predicate is None else _rewrite_expr_identifiers(node.predicate, inner),
+            projection=None if node.projection is None else _rewrite_expr_identifiers(node.projection, inner),
         )
     return _rebuild_expr_node(
         node,
@@ -4937,6 +4930,16 @@ def _lower_match_alias_stage(
         row_steps.append(with_(plan.projection_items, extend=True))
     if stage.clause.distinct:
         row_steps.append(distinct())
+    # In extend mode each value is already a column under its output name, so "property" would qualify it twice.
+    extend_mode = bool(scope.allowed_match_aliases)
+    next_projected_columns = {
+        column.output_name: _StageColumnBinding(
+            kind="expr" if extend_mode else column.kind,
+            source_name=column.output_name if extend_mode else column.source_name,
+        )
+        for column in plan.projection_columns
+        if column.source_name is not None and column.kind != "whole_row"
+    }
     if stage.where is not None:
         where_expr = stage.where
         if not plan.whole_row_output_names:
@@ -4952,6 +4955,18 @@ def _lower_match_alias_stage(
                     column=stage.where.span.column,
                 ),
                 span=stage.where.span,
+            )
+        elif not extend_mode:
+            where_expr = _rewrite_expr_to_projected_sources(
+                stage.where,
+                projected_columns={
+                    name: replace(binding, kind="expr", source_name=property_ref_text(plan.source_alias, binding.source_name))
+                    if binding.kind == "property" else binding
+                    for name, binding in next_projected_columns.items()
+                },
+                params=params,
+                alias_targets=scope.alias_targets,
+                field="with.where",
             )
         _validate_row_expr_scope(
             stage.where.text,
@@ -4993,20 +5008,6 @@ def _lower_match_alias_stage(
         row_steps.append(return_([(name, name) for name, _ in plan.projection_items]))
 
     if plan.whole_row_output_names:
-        # In extend mode (bindings-row path), scalar columns land in the DataFrame under
-        # their output_name after with_(extend=True).  Using kind="property" would cause the
-        # next stage to form f"{active_alias}.{source_name}" as the runtime expression, which
-        # double-qualifies the column (e.g. "tag.cd" instead of "cd").  Use kind="expr" with
-        # source_name=output_name so the next stage resolves it as a direct DataFrame column.
-        extend_mode = bool(scope.allowed_match_aliases)
-        next_projected_columns = {
-            column.output_name: _StageColumnBinding(
-                kind="expr" if extend_mode else cast(Literal["property", "expr"], column.kind),
-                source_name=column.output_name if extend_mode else cast(str, column.source_name),
-            )
-            for column in plan.projection_columns
-            if column.source_name is not None and column.kind in {"property", "expr"}
-        }
         next_scope = _StageScope(
             mode="match_alias",
             alias_targets=scope.alias_targets,
