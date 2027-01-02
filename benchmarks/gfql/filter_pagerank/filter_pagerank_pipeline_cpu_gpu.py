@@ -85,12 +85,6 @@ def build_nodes(edges, degree_quantile: float):
     return nodes, float(cutoff)
 
 
-def from_engine_scalar(value) -> float:
-    if hasattr(value, "to_pandas"):
-        value = value.to_pandas()
-    return float(value)
-
-
 def count_rows(df) -> int:
     return int(len(df))
 
@@ -111,36 +105,18 @@ def prepare_graph(dataset: str, engine: str, degree_quantile: float, data_dir: P
 
 
 def backend_name(engine: str) -> str:
-    return "igraph" if engine == "pandas" else "cugraph"
+    return "graphblas" if engine == "pandas" else "cugraph"
 
 
-def compound_search_enrich_query(engine: str) -> str:
-    """Stages 1 + 2 as a single compound GRAPH { } expression."""
-    backend = backend_name(engine)
-    return (
-        "GRAPH g1 = GRAPH { "
-        "MATCH (n)-[e]-(m) "
-        "WHERE n.degree >= $degree_cutoff "
-        "} "
-        "GRAPH { "
-        "USE g1 "
-        f"CALL graphistry.{backend}.pagerank.write() "
-        "}"
-    )
-
-
-def final_search_query() -> str:
-    """Stage 3: graph-preserving search on the PageRank-enriched graph."""
-    return (
-        "GRAPH { "
-        "MATCH (n)-[e]-(m) "
-        "WHERE n.pagerank >= $pagerank_cutoff "
-        "}"
-    )
+def pagerank_write_config(engine: str) -> str:
+    """Undirected PageRank options for the measured single-pipeline runs."""
+    if engine == "cudf":
+        return "{directed: false, params: {alpha: 0.85, max_iter: 100, tol: 1.0e-6}}"
+    return "{directed: false, params: {damping: 0.85}}"
 
 
 def full_pipeline_query(engine: str) -> str:
-    """Full 3-stage compound pipeline as a single expression (requires known cutoffs)."""
+    """Full 3-stage pipeline as one expression with a percentileCont cutoff over scored nodes."""
     backend = backend_name(engine)
     return (
         "GRAPH g1 = GRAPH { "
@@ -149,44 +125,41 @@ def full_pipeline_query(engine: str) -> str:
         "} "
         "GRAPH g2 = GRAPH { "
         "USE g1 "
-        f"CALL graphistry.{backend}.pagerank.write() "
+        f"CALL graphistry.{backend}.pagerank.write({pagerank_write_config(engine)}) "
         "} "
         "GRAPH { "
-        "USE g2 "
-        "MATCH (n)-[e]-(m) "
-        "WHERE n.pagerank >= $pagerank_cutoff "
+        "USE g2 MATCH (s) "
+        "WITH percentileCont(s.pagerank, $pagerank_quantile) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE n.pagerank >= cutoff "
         "}"
     )
 
 
+PROFILE = "single-gfql-percentile-cont"
+
+
 def run_pipeline_once(g, engine: str, degree_cutoff: float, pagerank_quantile: float):
-    # Stages 1+2: compound search + PageRank enrichment
+    """Time one g.gfql() call for the full pipeline (query and params built first)."""
+    query = full_pipeline_query(engine)
+    params = {
+        "degree_cutoff": degree_cutoff,
+        "pagerank_quantile": pagerank_quantile,
+    }
+    synchronize = None
+    if engine == "cudf":
+        import cupy  # lazy: only needed for the GPU timed path
+        synchronize = cupy.cuda.runtime.deviceSynchronize
+    if synchronize is not None:
+        synchronize()
     t1 = time.perf_counter()
-    g2 = g.gfql(
-        compound_search_enrich_query(engine),
-        params={"degree_cutoff": degree_cutoff},
-        engine=engine,
-    )
+    out = g.gfql(query, params=params, engine=engine)
+    if synchronize is not None:
+        synchronize()
     t2 = time.perf_counter()
-
-    # Dynamic PageRank cutoff, then stage 3
-    pr_cutoff = from_engine_scalar(g2._nodes["pagerank"].quantile(pagerank_quantile))
-    g3 = g2.gfql(
-        final_search_query(),
-        params={"pagerank_cutoff": pr_cutoff},
-        engine=engine,
-    )
-    t3 = time.perf_counter()
-
     return {
-        "search_enrich_s": t2 - t1,
-        "gfql_filter2_s": t3 - t2,
-        "pipeline_total_s": t3 - t1,
-        "pagerank_cutoff": pr_cutoff,
-        "stage2_nodes": count_rows(g2._nodes),
-        "stage2_edges": count_rows(g2._edges),
-        "stage3_nodes": count_rows(g3._nodes),
-        "stage3_edges": count_rows(g3._edges),
+        "pipeline_total_s": t2 - t1,
+        "final_nodes": count_rows(out._nodes),
+        "final_edges": count_rows(out._edges),
     }
 
 
@@ -204,35 +177,26 @@ def benchmark(dataset: str, engine: str, degree_quantile: float, pagerank_quanti
     first = rows[0]
 
     return {
+        "profile": PROFILE,
         "dataset": dataset,
         "engine": engine,
         "backend": backend_name(engine),
         "degree_quantile": degree_quantile,
         "pagerank_quantile": pagerank_quantile,
         **prep,
-        "pagerank_cutoff": first["pagerank_cutoff"],
         "warm_runs": runs,
         "warmup_runs": warmup,
-        "cold_total_first_s": round(prep["load_prepare_s"] + first["pipeline_total_s"], 4),
         "pipeline_total_first_s": round(first["pipeline_total_s"], 4),
-        "search_enrich_first_s": round(first["search_enrich_s"], 4),
-        "search_enrich_median_s": round(median([r["search_enrich_s"] for r in rows]), 4),
-        "gfql_filter2_median_s": round(median([r["gfql_filter2_s"] for r in rows]), 4),
         "pipeline_total_median_s": round(median([r["pipeline_total_s"] for r in rows]), 4),
         "pipeline_total_runs_s": [round(r["pipeline_total_s"], 4) for r in rows],
-        "stage2_nodes": first["stage2_nodes"],
-        "stage2_edges": first["stage2_edges"],
-        "stage3_nodes": first["stage3_nodes"],
-        "stage3_edges": first["stage3_edges"],
+        "final_nodes": first["final_nodes"],
+        "final_edges": first["final_edges"],
     }
 
 
 def summarize(cpu: Dict, gpu: Dict) -> Dict[str, float]:
     return {
-        "cold_speedup_x": round(cpu["cold_total_first_s"] / gpu["cold_total_first_s"], 2),
         "warm_speedup_x": round(cpu["pipeline_total_median_s"] / gpu["pipeline_total_median_s"], 2),
-        "search_enrich_speedup_x": round(cpu["search_enrich_median_s"] / gpu["search_enrich_median_s"], 2),
-        "gfql_filter2_speedup_x": round(cpu["gfql_filter2_median_s"] / gpu["gfql_filter2_median_s"], 2),
     }
 
 
@@ -261,7 +225,7 @@ if __name__ == "__main__":
         results.append(result)
         by_engine[engine] = result
 
-    payload = {"results": results}
+    payload = {"profile": PROFILE, "results": results}
     if "pandas" in by_engine and "cudf" in by_engine:
         payload["speedup_summary"] = summarize(by_engine["pandas"], by_engine["cudf"])
         print(json.dumps({"speedup_summary": payload["speedup_summary"]}, indent=2, sort_keys=True), flush=True)

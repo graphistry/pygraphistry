@@ -80,11 +80,58 @@ Summary-only log for notable benchmark runs. Raw per-scenario outputs live in
 | 2026-01-22 | 33efd7a4 + wip (feat/where-clause-executor) | `GRAPHISTRY_NON_ADJ_WHERE_DOMAIN_SEMIJOIN_AUTO=1 run_realdata_benchmarks.py --datasets redteam50k --ndv-probes --ndv-log --skip-chain --where-filter ndv_ --runs 3 --warmup 1 --max-scenario-seconds 5 --opt-max-call-ms 0 --non-adj-mode auto` | NDV probes + auto + domain semijoin (redteam50k): ndv_lo/ndv_hi match+mismatch ~171–185ms. | Raw output: `plans/pr-886-where/benchmarks/phase-43-ndv-redteam-auto-domain-auto.md` |
 | 2026-01-22 | 33efd7a4 + wip (feat/where-clause-executor) | `GRAPHISTRY_EDGE_WHERE_SEMIJOIN=1 GRAPHISTRY_NON_ADJ_WHERE_DOMAIN_SEMIJOIN_AUTO=1 run_realdata_benchmarks.py --datasets redteam50k,transactions,facebook_combined,twitter_demo,lesmiserables,twitter_congress --runs 3 --warmup 1 --non-adj-mode auto --opt-max-call-ms 0` | Real-data sweep (auto + domain semijoin + edge fast path): all WHERE scenarios < 400ms; score ~74.5ms. | Raw output: `plans/pr-886-where/benchmarks/phase-44-realdata-auto-sweep.md` |
 | 2026-01-22 | 33efd7a4 + wip (feat/where-clause-executor) | `run_chain_vs_samepath.py --runs 3 --warmup 1 --non-adj-mode auto --non-adj-domain-semijoin-auto` | Synthetic auto mode: yannakakis wins most cases; dense multi-clause still favors regular (medium_dense/large_dense multi scenarios). | Raw output: `plans/pr-886-where/benchmarks/phase-45-synth-auto.md` |
-| 2026-03-15 | 3e661f5f + wip (feat/gfql-gpu-pagerank-benchmark) | `filter_pagerank_pipeline_cpu_gpu.py` on SNAP GPlus (`degree_q=0.995`, `pagerank_q=0.9995`) | Warm pipeline: CPU `83.61s` vs GPU `3.41s` (`24.51x`). This rerun measures local Cypher `GRAPH { MATCH ... }` search stages around local Cypher `CALL graphistry.{igraph,cugraph}.pagerank.write()`. Stage medians: Search1 `50.06s` vs `2.36s`, PageRank `21.92s` vs `0.47s`, Search2 `11.63s` vs `0.57s`. Cold totals: CPU `93.78s`, GPU `7.29s` (`12.87x`). Final graph differs slightly: CPU `41,147/1,341,817`, GPU `42,002/1,278,572`. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/gplus_q995_pr9995_summary.md`; DGX config: `dgx-spark`, `GB10`, driver `580.126.09`, container `graphistry/test-gpu:latest` |
-| 2026-03-15 | 3e661f5f + wip (feat/gfql-gpu-pagerank-benchmark) | `filter_pagerank_pipeline_neo4j.py` on SNAP Twitter (`degree_q=0.99`, `pagerank_q=0.99`) | Warm pipeline: Neo4j `13.51s`. Exact same-shape Graphistry comparison after the local Cypher `GRAPH { }` rerun: CPU `2.36s`, GPU `0.25s`, so Graphistry is `5.72x` / `54.48x` faster. Neo4j stage medians: filter1 `5.74s`, pagerank `3.20s`, filter2 `3.51s`. Stage 1 matches at `44,273/873,810`; final graph is `43,068/667,484`. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/twitter_neo4j_tracked_q99_pr99.json`, `plans/gfql-gpu-pagerank-benchmark/results/twitter_cpu_gpu_q99_pr99.json` |
-| 2026-03-15 | DGX exploratory (feat/gfql-gpu-pagerank-benchmark) | `neo4j_pipeline_probe.py` Neo4j+GDS analog on SNAP GPlus | GPlus exact analog (`degree_q=0.995`, `pagerank_q=0.9995`) exceeded `3m07s` before the main transaction even finished closing, even after batching seed/core expansion to avoid transaction-memory OOM. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/neo4j_summary.md` |
+| 2026-03-15 | 3e661f5f + wip (feat/gfql-gpu-pagerank-benchmark) | `filter_pagerank_pipeline_cpu_gpu.py` on SNAP GPlus (`degree_q=0.995`, `pagerank_q=0.9995`) | **[Stale, non-comparable](#historical-pagerank-measurements).** Warm pipeline: CPU `83.61s` vs GPU `3.41s` (`24.51x`). This rerun measures local Cypher `GRAPH { MATCH ... }` search stages around local Cypher `CALL graphistry.{igraph,cugraph}.pagerank.write()`. Stage medians: Search1 `50.06s` vs `2.36s`, PageRank `21.92s` vs `0.47s`, Search2 `11.63s` vs `0.57s`. Cold totals: CPU `93.78s`, GPU `7.29s` (`12.87x`). Final graph differs slightly: CPU `41,147/1,341,817`, GPU `42,002/1,278,572`. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/gplus_q995_pr9995_summary.md`; DGX config: `dgx-spark`, `GB10`, driver `580.126.09`, container `graphistry/test-gpu:latest` |
+| 2026-03-15 | 3e661f5f + wip (feat/gfql-gpu-pagerank-benchmark) | `filter_pagerank_pipeline_neo4j.py` on SNAP Twitter (`degree_q=0.99`, `pagerank_q=0.99`) | **[Stale, non-comparable](#historical-pagerank-measurements).** Warm pipeline: Neo4j `13.51s`. Graphistry local Cypher `GRAPH { }` rerun with different final graphs: CPU `2.36s`, GPU `0.25s`. Unverified historical ratios of `5.72x` / `54.48x` do not establish a speedup. Neo4j stage medians: filter1 `5.74s`, pagerank `3.20s`, filter2 `3.51s`. Stage 1 matches at `44,273/873,810`; final graph is `43,068/667,484`. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/twitter_neo4j_tracked_q99_pr99.json`, `plans/gfql-gpu-pagerank-benchmark/results/twitter_cpu_gpu_q99_pr99.json` |
+| 2026-03-15 | DGX exploratory (feat/gfql-gpu-pagerank-benchmark) | `neo4j_pipeline_probe.py` Neo4j+GDS analog on SNAP GPlus | **[Stale, non-comparable](#historical-pagerank-measurements).** GPlus exploratory run (`degree_q=0.995`, `pagerank_q=0.9995`) exceeded `3m07s` before the main transaction even finished closing, even after batching seed/core expansion to avoid transaction-memory OOM. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/neo4j_summary.md` |
 | 2026-03-15 | wip (`feat/gfql-gpu-pagerank-benchmark`) | `load_prepare_cpu_gpu.py` on SNAP Twitter (`degree_q=0.99`) | Cached prep median: CPU `0.2756s` vs GPU `0.1013s` (`2.72x`). Read `0.2156s` vs `0.0862s`; node prep `0.0620s` vs `0.0148s`; bind negligible. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/twitter_load_prepare_infer.json` |
 | 2026-03-15 | wip (`feat/gfql-gpu-pagerank-benchmark`) | `load_prepare_cpu_gpu.py` on SNAP GPlus (`degree_q=0.995`) | Cached prep median: CPU `8.7160s` vs GPU `3.9323s` (`2.22x`). Read `6.9096s` vs `3.0395s`; node prep `1.8097s` vs `0.8613s`; bind negligible. | Raw output: `plans/gfql-gpu-pagerank-benchmark/results/gplus_load_prepare_infer.json`; explicit integer-dtype probe rejected because Twitter regressed slightly and GPlus pandas overflowed. |
 | 2026-07-01 | 1257dac9 (dev/gfql-seeded-traversal-index) | `index_perf.py` ENGINES=pandas,polars NS=1e4,1e5,1e6 DEG=8 REPS=10 SEEDS=1 (local CPU, small-run proof) | Seeded warm FLAT ~0.30–0.33ms across N=1e4→1e6 (edges 80k→8M); scan O(E): pandas 8.6→808ms (28×→2451×), polars 2.2→45.5ms (7×→145×). warm floor engine-independent (~0.3ms=numpy searchsorted). Parity via 41-passed test suite. | Raw: `plans/gfql-1658-seeded-index/receipts/p1-{pandas,polars}.jsonl` |
 | 2026-07-01 | 1257dac9 (dev/gfql-seeded-traversal-index) | `explicit_vs_auto_sweep.py` (frontier sweep, pandas+polars, N=1e5 E=8e5, guarded match=True) | Index crossover engine-dependent: pandas wins to ~frac 0.5, polars scan ~18× faster → crossover ~frac 0.02. **DECISION: default `use`.** Finding F1(IMPORTANT): cost gate 0.5·n_keys miscalibrated for polars → resident index 0.4–0.5× (2× slower) in F≈1k–50k mid-band; fix=engine-aware gate. | Decision: `plans/gfql-1658-seeded-index/receipts/decision-explicit-vs-auto.md`; raw: `…/p3-explicit-vs-auto.jsonl` |
 | 2026-07-01 | 1257dac9 (dev/gfql-seeded-traversal-index) | `lookup_probe.py` [D-index-wiring] point/range, N=500k M=2M id=1..N, pandas+polars CPU | Bug confirmed (node_id index ignored by filter path, 1.01× w/ index) BUT filter is sub-ms (pandas 0.79ms/polars 0.34ms); the point-lookup cost is the **Cypher RETURN row-pipeline**: RETURN a = pandas 94.7ms vs polars 1.2ms. DECISION: **REJECT node_id→filter wiring** (saves <1ms vs ~94ms RETURN); real lever = pandas RETURN path / use polars-cudf. | `plans/gfql-1658-seeded-index/receipts/lookup-finding.md` |
+
+## Historical PageRank measurements
+
+**Stale, non-comparable, unverified historical reports.**
+The log above dates the SNAP GPlus and Twitter measurements to **2026-03-15**.
+The engines returned different final graphs. Do not use these ratios to compare
+engines or predict performance for the single-call GFQL pipeline.
+The [remeasurement tracker](https://github.com/graphistry/pyg-bench/issues/338)
+covers later documentation measurements from July through September 2026.
+It does not explicitly cover these March reports.
+
+### GPlus
+
+The README reported the same warm totals as the GPlus row above, but different
+stage medians. The table below preserves the README figures separately.
+The measurement date of this variant is unconfirmed.
+
+| Stage | CPU (pandas + igraph) | GPU (cuDF + cuGraph) | Unverified ratio |
+| --- | ---: | ---: | ---: |
+| Search 1 | 57.3711s | 2.5435s | 21.18x |
+| PageRank write | 22.1346s | 0.4668s | 46.28x |
+| Search 2 | 10.48s | 0.5696s | 20.28x |
+
+None of those ratios follows from the displayed stage medians. On 2026-03-16,
+the README changed the reported warm ratio from `25.14x` to `17.53x`
+without changing the totals. Neither ratio agrees with those totals.
+The dated log retains its own reported ratio.
+
+Both engines started with 107,614 nodes and 30,494,866 edges. After the first
+search, both had 73,010 nodes and 11,755,106 edges. The dated row records the
+different final counts and the GPU configuration. The README listed Python
+3.12.12, pandas 2.3.3, cuDF 25.12.00, cuGraph 25.12.02 and igraph 1.0.0.
+
+The exploratory Neo4j run used string IDs. Expanding seeds in one transaction
+exhausted transaction memory. Batching avoided that error, but the logged
+elapsed time is a lower bound, not a completed pipeline time.
+
+### Twitter
+
+The first search returned the same counts on all three engines. The dated
+Twitter row records the warm totals, Neo4j stages and Neo4j final counts.
+The README also reported these Graphistry stage medians and final counts.
+
+| Engine | Search 1 | PageRank | Search 2 | Final nodes | Final edges |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pandas + igraph | 0.84s | 1.18s | 0.33s | 42,217 | 618,212 |
+| cuDF + cuGraph | 0.14s | 0.02s | 0.09s | 42,372 | 586,116 |
