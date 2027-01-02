@@ -307,6 +307,7 @@ class GraphConstructor:
     use: Optional[UseClause]
     span: SourceSpan
     call: Optional[CallClause] = None
+    with_stage: Optional[ProjectionStage] = None
 
 
 @dataclass(frozen=True)

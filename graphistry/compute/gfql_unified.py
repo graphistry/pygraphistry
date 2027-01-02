@@ -3,12 +3,15 @@
 
 from collections import OrderedDict
 from dataclasses import replace
+import math
+import numbers
+import numpy as np
 import os
 import re
 import threading
 import pandas as pd
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Protocol, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast, runtime_checkable
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
@@ -35,7 +38,7 @@ from graphistry.compute.gfql.same_path_types import (
     normalize_where_entries,
     parse_where_json,
 )
-from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.exceptions import ErrorCode, GFQLUnsupportedError, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.cypher.ast import CypherParams
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
@@ -43,6 +46,11 @@ from graphistry.compute.gfql.identifiers import identifier_tokens
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
+from graphistry.compute.gfql.cypher.graph_residuals import (
+    CompiledNodeAggregateThreshold,
+    NodeAggregateThresholdOp,
+)
+from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.gfql.cypher.lowering import (
     ConnectedMatchJoinPlan,
     CompiledCypherGraphQuery,
@@ -1205,7 +1213,7 @@ def _apply_graph_residual_filters(
         return base_graph
     concrete_engine = resolve_engine(cast(Any, engine), base_graph)
     if concrete_engine in POLARS_ENGINES:
-        raise GFQLValidationError(
+        raise GFQLUnsupportedError(
             ErrorCode.E108,
             "Cypher GRAPH residual predicates are not yet supported on polars graph execution",
             field="graph_constructor",
@@ -1235,6 +1243,882 @@ def _apply_graph_residual_filters(
             graph = graph.edges(cast(DataFrameT, edges_df.loc[edge_mask]))
     return graph
 
+@runtime_checkable
+class _ToPandasScalar(Protocol):
+    """Narrow runtime protocol for cuDF-style scalars exposing to_pandas()."""
+
+    def to_pandas(self) -> numbers.Real:
+        ...
+
+
+def _node_threshold_dtype_kind(
+    series: SeriesT, concrete_engine: Engine
+) -> Optional[Literal["integer", "float"]]:
+    dtype = series.dtype
+    if concrete_engine == Engine.CUDF:
+        from cudf.api.types import is_bool_dtype as is_cudf_bool_dtype
+        from cudf.api.types import is_float_dtype as is_cudf_float_dtype
+        from cudf.api.types import is_integer_dtype as is_cudf_integer_dtype
+        if is_cudf_bool_dtype(dtype):
+            return None
+        if is_cudf_integer_dtype(dtype):
+            return "integer"
+        if is_cudf_float_dtype(dtype):
+            return "float"
+        return None
+    if pd.api.types.is_bool_dtype(dtype):
+        return None
+    if pd.api.types.is_integer_dtype(dtype):
+        return "integer"
+    if pd.api.types.is_float_dtype(dtype):
+        if isinstance(dtype, np.dtype):
+            if dtype.itemsize > 8:
+                return None
+            return "float"
+        if isinstance(dtype, pd.SparseDtype):
+            subtype = dtype.subtype
+            if not isinstance(subtype, np.dtype) or subtype.itemsize > 8:
+                return None
+            return "float"
+        if isinstance(dtype, pd.api.extensions.ExtensionDtype):
+            numpy_dtype = dtype.numpy_dtype
+            if isinstance(numpy_dtype, np.dtype) and numpy_dtype.itemsize <= 8:
+                return "float"
+        return None
+    return None
+
+
+#: Largest integer magnitude float64 represents exactly (2**53).
+_NODE_THRESHOLD_INT_EXACT_MAX = 2 ** 53
+#: Largest signed int64 (guards numpy/pandas integer sums against silent overflow).
+_NODE_THRESHOLD_INT64_MAX = 2 ** 63 - 1
+
+
+_ThresholdScalar = Union[int, float, np.generic, _ToPandasScalar, None]
+
+
+def _node_threshold_scalar(raw: _ThresholdScalar) -> Union[int, float, bool, None]:
+    """Normalize a pandas/cuDF aggregate scalar to a Python int/float (None if missing)."""
+    if isinstance(raw, (bool, np.bool_)):
+        return bool(raw)
+    if isinstance(raw, numbers.Integral):
+        return int(raw)
+    if isinstance(raw, numbers.Real):
+        return float(raw)
+    if isinstance(raw, _ToPandasScalar):
+        converted = raw.to_pandas()
+        if isinstance(converted, (bool, np.bool_)):
+            return bool(converted)
+        if isinstance(converted, numbers.Integral):
+            return int(converted)
+        if isinstance(converted, numbers.Real):
+            return float(converted)
+        return None
+    return None
+
+
+def _node_series_non_null_count(series: SeriesT) -> int:
+    count_raw = _node_threshold_scalar(series.count())
+    if count_raw is None or isinstance(count_raw, bool):
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            "Cypher aggregate threshold could not count the target graph node property",
+            field="graph_constructor",
+            value=count_raw,
+            suggestion="Reference a numeric node column present on the graph bound by USE.",
+            language="cypher",
+        )
+    return int(count_raw)
+
+
+def _node_series_abs_bound(series: SeriesT) -> Union[int, float]:
+    """Largest absolute node value from native min/max (abs() would overflow signed minima)."""
+    bounds: List[Union[int, float]] = []
+    for raw in (series.min(), series.max()):
+        value = _node_threshold_scalar(raw)
+        if value is None:
+            continue
+        if isinstance(value, float) and math.isnan(value):
+            continue
+        if isinstance(value, bool):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                "Cypher aggregate threshold requires a numeric node property",
+                field="graph_constructor",
+                value=value,
+                suggestion="Reference a numeric node column present on the graph bound by USE.",
+                language="cypher",
+            )
+        bounds.append(abs(value))
+    if not bounds:
+        return 0
+    return max(bounds)
+
+
+def _threshold_interpolation(
+    spec: CompiledNodeAggregateThreshold, dtype_kind: Literal["integer", "float"],
+) -> Literal["linear", "higher", "lower"]:
+    """Only same-property integer inequalities can use exact order statistics."""
+    interpolation: Literal["linear", "higher", "lower"] = "linear"
+    if dtype_kind == "integer" and spec.source_property == spec.target_property:
+        if spec.op in (">=", "<"):
+            interpolation = "higher"
+        elif spec.op in (">", "<="):
+            interpolation = "lower"
+    return interpolation
+
+
+def _cudf_graph_percentile(
+    series: SeriesT, quantile: float, interpolation: Literal["linear", "higher", "lower"],
+) -> Optional[Union[int, float]]:
+    """Preserve exact integer order statistics and staged linear interpolation without moving the sample to the host."""
+    import cupy as cp
+
+    clean = series.dropna()
+    size = len(clean)
+    if size == 0:
+        return None
+    # Device values only. Avoid sorting an index or sorting twice for two ranks.
+    values = clean.values
+    if not isinstance(values, cp.ndarray):
+        raise TypeError("Expected a cuDF device array")
+    ordered = cp.sort(values)
+    position = (size - 1) * quantile
+    rank = math.floor(position)
+    if interpolation in ("lower", "higher"):
+        index = rank if interpolation == "lower" else math.ceil(position)
+        result = ordered[index:index + 1].item()
+        if type(result) is not int:
+            raise TypeError("Expected exact integer order statistic")
+        return result
+    weight = position - rank
+    low = ordered[rank:rank + 1]
+    if weight == 0.0:
+        return float(low.item())
+    high = ordered[rank + 1:rank + 2]
+    # Float32 subtraction rounds before widening. Widen integers before subtraction.
+    if values.dtype.kind in "iu":
+        low = low.astype(cp.float64)
+        high = high.astype(cp.float64)
+    delta = cp.subtract(high, low).astype(cp.float64, copy=False)
+    if weight < 0.5:
+        step = cp.multiply(delta, weight)
+        return float(cp.add(low.astype(cp.float64, copy=False), step).item())
+    step = cp.multiply(delta, 1.0 - weight)
+    return float(cp.subtract(high.astype(cp.float64, copy=False), step).item())
+
+
+def _node_aggregate_threshold(
+    spec: CompiledNodeAggregateThreshold,
+    series: SeriesT,
+    dtype_kind: Literal["integer", "float"],
+) -> _ThresholdScalar:
+    """Compute one ungrouped node aggregate scalar from the target graph node series."""
+    aggregate = spec.aggregate
+    if aggregate == "min":
+        return series.min()
+    if aggregate == "max":
+        return series.max()
+    if aggregate == "avg":
+        return series.mean()
+    if aggregate == "stDev":
+        return 0.0 if _node_series_non_null_count(series) < 2 else series.std(ddof=1)
+    if aggregate == "stDevP":
+        return 0.0 if _node_series_non_null_count(series) < 2 else series.std(ddof=0)
+    quantile = spec.quantile
+    if quantile is None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            f"Cypher {aggregate} cutoff needs a quantile",
+            field="graph_constructor",
+            value=aggregate,
+            suggestion="Pass a numeric quantile between 0 and 1.",
+            language="cypher",
+        )
+    if aggregate == "percentileDisc":
+        if quantile <= 0.0:
+            return series.min()
+        if quantile >= 1.0:
+            return series.max()
+        count = _node_series_non_null_count(series)
+        if count <= 0:
+            return float("nan")
+        rank = max(1, math.floor(quantile * count))
+        if rank / count < quantile:
+            rank += 1
+        rank = min(rank, count)
+        return series.dropna().nsmallest(rank).iloc[-1]
+    if quantile <= 0.0:
+        return series.min()
+    if quantile >= 1.0:
+        return series.max()
+    interpolation = _threshold_interpolation(spec, dtype_kind)
+    from graphistry.Engine import is_cudf_series
+
+    if is_cudf_series(series):
+        return _cudf_graph_percentile(series, quantile, interpolation)
+    return series.quantile(quantile, interpolation=interpolation)
+
+
+def _node_threshold_predicate(
+    op: NodeAggregateThresholdOp,
+    threshold: Union[int, float],
+) -> ASTPredicate:
+    from graphistry.compute.predicates.comparison import eq, ge, gt, le, lt, ne
+
+    if op == ">=":
+        return ge(threshold)
+    if op == ">":
+        return gt(threshold)
+    if op == "<=":
+        return le(threshold)
+    if op == "<":
+        return lt(threshold)
+    if op == "=":
+        return eq(threshold)
+    return ne(threshold)
+
+
+def _resolve_deferred_node_thresholds(
+    base_graph: Plottable,
+    chain: Chain,
+    deferred: Sequence[CompiledGraphResidualFilter],
+    *,
+    engine: Union[EngineAbstract, str],
+) -> Chain:
+    """Compute each deferred node aggregate threshold once from the target graph.
+
+    The threshold comes from the resolved target graph's native node series BEFORE
+    the chain runs (not from any later filtered subset). Returns a fresh Chain whose
+    matching node op carries the scalar comparison filter; the compiled chain is
+    never mutated.
+    """
+    abstract_engine = engine if isinstance(engine, EngineAbstract) else EngineAbstract(engine)
+    concrete_engine = resolve_engine(abstract_engine, base_graph)
+    if concrete_engine in POLARS_ENGINES:
+        return _resolve_deferred_node_thresholds_polars(
+            base_graph,
+            chain,
+            deferred,
+            engine=abstract_engine,
+            concrete_engine=concrete_engine,
+        )
+
+    graph_with_nodes = base_graph
+    if graph_with_nodes._nodes is None:
+        graph_with_nodes = graph_with_nodes.materialize_nodes(engine=abstract_engine)
+    nodes_df = graph_with_nodes._nodes
+    if nodes_df is None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            "Cypher aggregate cutoff needs a target graph with nodes",
+            field="graph_constructor",
+            value=graph_with_nodes,
+            suggestion="Bind node data on the graph before using the aggregate cutoff.",
+            language="cypher",
+        )
+
+    ops = list(chain.chain)
+    abs_bounds: Dict[str, Union[int, float]] = {}
+
+    def _abs_bound_for(column: str, series: SeriesT) -> Union[int, float]:
+        if column not in abs_bounds:
+            abs_bounds[column] = _node_series_abs_bound(series)
+        return abs_bounds[column]
+
+    for residual in deferred:
+        spec = residual.deferred_node_threshold
+        if spec is None:
+            continue
+        for column in (spec.source_property, spec.target_property):
+            if column not in nodes_df.columns:
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff property '{column}' is missing from the target graph nodes",
+                    field="graph_constructor",
+                    value=column,
+                    suggestion="Reference a numeric node column present on the graph bound by USE.",
+                    language="cypher",
+                )
+        source_series = nodes_df[spec.source_property]
+        target_series = nodes_df[spec.target_property]
+        source_kind = _node_threshold_dtype_kind(source_series, concrete_engine)
+        if source_kind is None:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff requires a real integer or float node property for '{spec.source_property}'",
+                field="graph_constructor",
+                value=spec.source_property,
+                suggestion="Reference a real integer or standard float node column on the graph bound by USE.",
+                language="cypher",
+            )
+        target_kind = _node_threshold_dtype_kind(target_series, concrete_engine)
+        if target_kind is None:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff requires a real integer or float node property for '{spec.target_property}'",
+                field="graph_constructor",
+                value=spec.target_property,
+                suggestion="Reference a real integer or standard float node column on the graph bound by USE.",
+                language="cypher",
+            )
+        try:
+            threshold_native = _node_aggregate_threshold(spec, source_series, source_kind)
+        except GFQLValidationError:
+            raise
+        except Exception as exc:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff could not compute a value for '{spec.source_property}': {exc}",
+                field="graph_constructor",
+                value=spec.source_property,
+                suggestion="Reference a numeric node column present on the graph bound by USE.",
+                language="cypher",
+            ) from exc
+        threshold_raw = _node_threshold_scalar(threshold_native)
+        if threshold_raw is None or (isinstance(threshold_raw, float) and math.isnan(threshold_raw)):
+            if spec.aggregate in ("stDev", "stDevP"):
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff for '{spec.source_property}' is not finite",
+                    field="graph_constructor",
+                    value=spec.source_property,
+                    suggestion="Use finite numeric node values.",
+                    language="cypher",
+                )
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff needs at least one non-null numeric value for '{spec.source_property}'",
+                field="graph_constructor",
+                value=spec.source_property,
+                suggestion="Reference a numeric node column with at least one non-null value.",
+                language="cypher",
+            )
+        if isinstance(threshold_raw, bool):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff threshold for '{spec.source_property}' must be numeric",
+                field="graph_constructor",
+                value=spec.source_property,
+                suggestion="Reference a numeric node column present on the graph bound by USE.",
+                language="cypher",
+            )
+        uses_exact_order_stat = (
+            source_kind == "integer"
+            and spec.aggregate == "percentileCont"
+            and spec.source_property == spec.target_property
+            and spec.op in (">=", "<", ">", "<=")
+            and spec.quantile is not None
+            and 0.0 < spec.quantile < 1.0
+        )
+        if uses_exact_order_stat and not isinstance(threshold_raw, int):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff could not preserve an exact integer threshold for '{spec.source_property}'",
+                field="graph_constructor",
+                value=spec.source_property,
+                suggestion="Reference an integer node column whose quantile backend returns an integer threshold.",
+                language="cypher",
+            )
+        threshold: Union[int, float] = threshold_raw
+        if isinstance(threshold, float) and not math.isfinite(threshold):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff threshold for '{spec.source_property}' is not finite",
+                field="graph_constructor",
+                value=spec.source_property,
+                suggestion="Use finite numeric node values or an aggregate whose value stays finite.",
+                language="cypher",
+            )
+        if isinstance(threshold, float):
+            for kind, series_for_guard, column in (
+                (source_kind, source_series, spec.source_property),
+                (target_kind, target_series, spec.target_property),
+            ):
+                if kind == "integer" and _abs_bound_for(column, series_for_guard) > _NODE_THRESHOLD_INT_EXACT_MAX:
+                    raise GFQLValidationError(
+                        ErrorCode.E108,
+                        f"Cypher {spec.aggregate} cutoff cannot compare a fractional threshold against large integer property '{column}'",
+                        field="graph_constructor",
+                        value=column,
+                        suggestion="Use a float node property or integer values within the exact float64 range.",
+                        language="cypher",
+                    )
+        elif target_kind == "float" and abs(threshold) > _NODE_THRESHOLD_INT_EXACT_MAX:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff cannot compare integer threshold {threshold} against float property '{spec.target_property}' without losing precision",
+                field="graph_constructor",
+                value=spec.target_property,
+                suggestion="Use a float node property or integer values within the exact float64 range.",
+                language="cypher",
+            )
+        if source_kind == "integer" and spec.aggregate in ("avg", "stDev", "stDevP"):
+            source_count = _node_series_non_null_count(source_series)
+            source_max_abs_int = int(_abs_bound_for(spec.source_property, source_series))
+            if source_count * source_max_abs_int > _NODE_THRESHOLD_INT64_MAX:
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff integer sum for '{spec.source_property}' could overflow int64",
+                    field="graph_constructor",
+                    value=spec.source_property,
+                    suggestion="Use a float node property or smaller integer values.",
+                    language="cypher",
+                )
+        if isinstance(threshold, float) and threshold.is_integer() and abs(threshold) <= _NODE_THRESHOLD_INT_EXACT_MAX:
+            threshold = int(threshold)
+        predicate = _node_threshold_predicate(spec.op, threshold)
+        updated = False
+        for idx, op in enumerate(ops):
+            if isinstance(op, ASTNode) and op._name == spec.alias:
+                filter_dict = dict(op.filter_dict or {})
+                if spec.target_property in filter_dict:
+                    raise GFQLValidationError(
+                        ErrorCode.E108,
+                        f"Cypher {spec.aggregate} cutoff filter on '{spec.target_property}' cannot be combined with another filter on the same property",
+                        field="graph_constructor",
+                        value=spec.target_property,
+                        suggestion="Use a single filter on that property in the GRAPH constructor.",
+                        language="cypher",
+                    )
+                filter_dict[spec.target_property] = predicate
+                ops[idx] = ASTNode(filter_dict=filter_dict, name=op._name, query=op.query)
+                updated = True
+                break
+        if not updated:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {spec.aggregate} cutoff alias '{spec.alias}' has no matching node op in the GRAPH constructor",
+                field="graph_constructor",
+                value=spec.alias,
+                suggestion="Use the MATCH node alias from the same GRAPH constructor.",
+                language="cypher",
+            )
+    return Chain(ops, where=chain.where)
+
+
+_POLARS_THRESHOLD_SAFE_AGGREGATES = frozenset({
+    "min", "max", "avg", "percentileDisc", "percentileCont", "stDev", "stDevP",
+})
+
+
+def _require_polars_threshold_stack(concrete_engine: Engine) -> None:
+    """Clean dependency errors mirroring the chain pre-coercion guard (compute/chain.py)."""
+    import importlib.util
+
+    try:
+        import polars  # noqa: F401
+    except ImportError as e:
+        raise ImportError(
+            f"GFQL engine={concrete_engine.value!r} requires the 'polars' package; "
+            "install it with `pip install polars` (or use engine='pandas')."
+        ) from e
+    if concrete_engine == Engine.POLARS_GPU and importlib.util.find_spec("cudf_polars") is None:
+        raise ImportError(
+            "GFQL engine='polars-gpu' requires the RAPIDS cudf_polars stack (NVIDIA GPU). "
+            "Install RAPIDS/cudf_polars, or use engine='polars' for native CPU execution."
+        )
+
+
+def _polars_node_threshold_dtype_kind(dtype: Any) -> Optional[Literal["integer", "float"]]:  # hygiene-ok: explicit-any -- polars DataType, imported lazily
+    from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_float, is_int
+
+    if is_int(dtype):
+        return "integer"
+    if is_float(dtype):
+        return "float"
+    return None
+
+
+def _polars_threshold_schema(frame: Any) -> Any:  # hygiene-ok: explicit-any -- polars DataFrame/LazyFrame schema
+    from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_lazy
+
+    return frame.collect_schema() if is_lazy(frame) else frame.schema
+
+
+class _PolarsNodeThresholdColumn:
+    """Native polars node-column reductions (eager or lazy) collected under the active target.
+
+    Float columns coerce NaN to null first (pandas/cuDF aggregates skip NaN, polars treats
+    NaN as a value). No host vector: every reduction is one native polars expression plan.
+    """
+
+    def __init__(
+        self,
+        frame: Any,  # hygiene-ok: explicit-any -- polars DataFrame or LazyFrame
+        column: str,
+        dtype: Any,  # hygiene-ok: explicit-any -- polars DataType
+        kind: Literal["integer", "float"],
+    ) -> None:
+        from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_lazy
+
+        self._lazy = frame if is_lazy(frame) else frame.lazy()
+        self._column = column
+        self._dtype = dtype
+        self._kind = kind
+
+    def _value_expr(self) -> Any:  # hygiene-ok: explicit-any -- polars Expr
+        import polars as pl
+
+        expr = pl.col(self._column)
+        if self._kind == "float":
+            expr = expr.fill_nan(None)
+        return expr
+
+    def _collect_scalar(self, expr: Any) -> Union[int, float, bool, None]:  # hygiene-ok: explicit-any -- polars Expr
+        from graphistry.compute.gfql.lazy import collect
+
+        out = collect(self._lazy.select(expr.alias("__gfql_threshold_value__")))
+        if out.height == 0:
+            return None
+        return _node_threshold_scalar(out.get_column("__gfql_threshold_value__").item())
+
+    def count(self) -> int:
+        raw = self._collect_scalar(self._value_expr().count())
+        if raw is None or isinstance(raw, bool):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                "Cypher aggregate threshold could not count the target graph node property",
+                field="graph_constructor",
+                value=raw,
+                suggestion="Reference a numeric node column present on the graph bound by USE.",
+                language="cypher",
+            )
+        return int(raw)
+
+    def minimum(self) -> _ThresholdScalar:
+        return self._collect_scalar(self._value_expr().min())
+
+    def maximum(self) -> _ThresholdScalar:
+        return self._collect_scalar(self._value_expr().max())
+
+    def mean(self) -> _ThresholdScalar:
+        return self._collect_scalar(self._value_expr().mean())
+
+    def min_max(self) -> Tuple[_ThresholdScalar, _ThresholdScalar]:
+        """One native plan for both bounds (signed minima never reach Python abs())."""
+        import polars as pl
+        from graphistry.compute.gfql.lazy import collect
+
+        expr = self._value_expr()
+        out = collect(self._lazy.select(
+            expr.min().alias("__gfql_threshold_min__"),
+            expr.max().alias("__gfql_threshold_max__"),
+        ))
+        if out.height == 0:
+            return None, None
+        return (
+            _node_threshold_scalar(out.get_column("__gfql_threshold_min__").item()),
+            _node_threshold_scalar(out.get_column("__gfql_threshold_max__").item()),
+        )
+
+    def stdev(self, func: str) -> _ThresholdScalar:
+        from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _agg_expr
+
+        expr = _agg_expr(func, self._column, [self._column], "__gfql_std__", {self._column: self._dtype})
+        if expr is None:
+            raise NotImplementedError(f"Unsupported Polars reduction: {func}")
+        return self._collect_scalar(expr)
+
+    def _percentile(
+        self,
+        func: Literal["percentilecont", "percentiledisc"],
+        quantile: float,
+        interpolation: Literal["linear", "higher", "lower"] = "linear",
+    ) -> _ThresholdScalar:
+        """Shared L3 ``_percentile_plan`` over one global key (one-row base, left join)."""
+        import polars as pl
+        from graphistry.compute.gfql.lazy import collect
+        from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import (
+            _collection_join,
+            _percentile_plan,
+        )
+
+        key = "__gfql_threshold_key__"
+        existing = set(self._lazy.collect_schema().names())
+        while key in existing:
+            key += "_"
+        alias = "__gfql_threshold_value__"
+        operand = self._lazy.with_columns(pl.lit(0).alias(key))
+        # Exactly one row even for an empty node table; missing groups left-join to null.
+        base = operand.select(pl.len().alias(key)).with_columns(pl.lit(0).alias(key))
+        if func == "percentiledisc":
+            part = _percentile_plan(operand, [key], self._column, alias, func, quantile, self._dtype)
+        else:
+            part = _percentile_plan(
+                operand, [key], self._column, alias, func, quantile, self._dtype, interpolation=interpolation,
+            )
+        out = collect(_collection_join(base, part, [key], "left"))
+        if out.height == 0:
+            return None
+        return _node_threshold_scalar(out.get_column(alias).item())
+
+
+def _polars_node_aggregate_threshold(
+    spec: CompiledNodeAggregateThreshold,
+    column: _PolarsNodeThresholdColumn,
+) -> _ThresholdScalar:
+    aggregate = spec.aggregate
+    if aggregate == "min":
+        return column.minimum()
+    if aggregate == "max":
+        return column.maximum()
+    if aggregate == "avg":
+        return column.mean()
+    if aggregate in ("stDev", "stDevP"):
+        return column.stdev(aggregate.lower())
+    if aggregate in ("percentileDisc", "percentileCont"):
+        quantile = spec.quantile
+        if quantile is None:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"Cypher {aggregate} cutoff needs a quantile",
+                field="graph_constructor",
+                value=aggregate,
+                suggestion="Pass a numeric quantile between 0 and 1.",
+                language="cypher",
+            )
+        if quantile <= 0.0:
+            return column.minimum()
+        if quantile >= 1.0:
+            return column.maximum()
+        if aggregate == "percentileDisc":
+            return column._percentile("percentiledisc", quantile)
+        interpolation = _threshold_interpolation(spec, column._kind)
+        return column._percentile("percentilecont", quantile, interpolation)
+    raise GFQLUnsupportedError(
+        ErrorCode.E108,
+        f"Cypher {aggregate} cutoff is unsupported on polars graph execution",
+        field="graph_constructor",
+        value=aggregate,
+        suggestion="Use engine='pandas' or engine='cudf' for this aggregate.",
+        language="cypher",
+    )
+
+
+def _resolve_deferred_node_thresholds_polars(
+    base_graph: Plottable,
+    chain: Chain,
+    deferred: Sequence[CompiledGraphResidualFilter],
+    *,
+    engine: EngineAbstract,
+    concrete_engine: Engine,
+) -> Chain:
+    """Polars branch of the deferred node aggregate threshold resolver.
+
+    Percentiles use a single global key and one-row base. All reductions are native Polars
+    expressions collected under ``target_mode`` for the requested engine
+    (``engine='polars-gpu'`` raises / NIEs on non-GPU plans; never a CPU result).
+    """
+    from graphistry.compute.gfql.lazy import target_mode
+
+    _require_polars_threshold_stack(concrete_engine)
+    target = _fast_path_execution_target(engine)
+    with target_mode(target):
+        graph_with_nodes = base_graph
+        if graph_with_nodes._nodes is None:
+            if concrete_engine == Engine.POLARS_GPU:
+                raise NotImplementedError(
+                    "polars-gpu graph aggregate cutoffs require explicitly bound nodes; "
+                    "bind a node table before the query (for example graph.nodes(nodes_df)) "
+                    "and retry with engine='polars-gpu'."
+                )
+            graph_with_nodes = graph_with_nodes.materialize_nodes(engine=engine)
+        nodes_df = graph_with_nodes._nodes
+        if nodes_df is None:
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                "Cypher aggregate cutoff needs a target graph with nodes",
+                field="graph_constructor",
+                value=graph_with_nodes,
+                suggestion="Bind node data on the graph before using the aggregate cutoff.",
+                language="cypher",
+            )
+        if not is_polars_df(nodes_df):
+            raise GFQLUnsupportedError(
+                ErrorCode.E108,
+                "Native polars aggregate thresholds require polars node frames",
+                field="graph_constructor", value=type(nodes_df).__name__, language="cypher",
+            )
+        schema = _polars_threshold_schema(nodes_df)
+        ops = list(chain.chain)
+        abs_bounds: Dict[str, Union[int, float]] = {}
+
+        def _abs_bound_for(
+            column_name: str,
+            accessor: _PolarsNodeThresholdColumn,
+        ) -> Union[int, float]:
+            if column_name not in abs_bounds:
+                bounds: List[Union[int, float]] = []
+                for raw in accessor.min_max():
+                    value = _node_threshold_scalar(raw)
+                    if value is None or (isinstance(value, float) and math.isnan(value)):
+                        continue
+                    if isinstance(value, bool):
+                        raise GFQLValidationError(
+                            ErrorCode.E108,
+                            "Cypher aggregate threshold requires a numeric node property",
+                            field="graph_constructor",
+                            value=value,
+                            suggestion="Reference a numeric node column present on the graph bound by USE.",
+                            language="cypher",
+                        )
+                    bounds.append(abs(value))
+                abs_bounds[column_name] = max(bounds) if bounds else 0
+            return abs_bounds[column_name]
+
+        for residual in deferred:
+            spec = residual.deferred_node_threshold
+            if spec is None:
+                continue
+            if spec.aggregate not in _POLARS_THRESHOLD_SAFE_AGGREGATES:
+                raise GFQLUnsupportedError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff is unsupported on polars graph execution",
+                    field="graph_constructor",
+                    value=spec.aggregate,
+                    suggestion="Use engine='pandas' or engine='cudf' for this aggregate.",
+                    language="cypher",
+                )
+            for column_name in (spec.source_property, spec.target_property):
+                if column_name not in schema:
+                    raise GFQLValidationError(
+                        ErrorCode.E108,
+                        f"Cypher {spec.aggregate} cutoff property '{column_name}' is missing from the target graph nodes",
+                        field="graph_constructor",
+                        value=column_name,
+                        suggestion="Reference a numeric node column present on the graph bound by USE.",
+                        language="cypher",
+                    )
+            source_dtype = schema[spec.source_property]
+            target_dtype = schema[spec.target_property]
+            source_kind = _polars_node_threshold_dtype_kind(source_dtype)
+            if source_kind is None:
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff requires a real integer or float node property for '{spec.source_property}'",
+                    field="graph_constructor",
+                    value=spec.source_property,
+                    suggestion="Reference a real integer or standard float node column on the graph bound by USE.",
+                    language="cypher",
+                )
+            target_kind = _polars_node_threshold_dtype_kind(target_dtype)
+            if target_kind is None:
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff requires a real integer or float node property for '{spec.target_property}'",
+                    field="graph_constructor",
+                    value=spec.target_property,
+                    suggestion="Reference a real integer or standard float node column on the graph bound by USE.",
+                    language="cypher",
+                )
+            source_column = _PolarsNodeThresholdColumn(
+                nodes_df, spec.source_property, source_dtype, source_kind,
+            )
+            target_column = _PolarsNodeThresholdColumn(
+                nodes_df, spec.target_property, target_dtype, target_kind,
+            )
+            try:
+                threshold_native = _polars_node_aggregate_threshold(spec, source_column)
+            except GFQLValidationError:
+                raise
+            except GFQLUnsupportedError:
+                raise
+            except NotImplementedError:
+                raise
+            except Exception as exc:
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff could not compute a value for '{spec.source_property}': {exc}",
+                    field="graph_constructor",
+                    value=spec.source_property,
+                    suggestion="Reference a numeric node column present on the graph bound by USE.",
+                    language="cypher",
+                ) from exc
+            threshold_raw = _node_threshold_scalar(threshold_native)
+            if threshold_raw is None or (isinstance(threshold_raw, float) and math.isnan(threshold_raw)):
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff needs at least one non-null numeric value for '{spec.source_property}'",
+                    field="graph_constructor",
+                    value=spec.source_property,
+                    suggestion="Reference a numeric node column with at least one non-null value.",
+                    language="cypher",
+                )
+            if isinstance(threshold_raw, bool):
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff threshold for '{spec.source_property}' must be numeric",
+                    field="graph_constructor",
+                    value=spec.source_property,
+                    suggestion="Reference a numeric node column present on the graph bound by USE.",
+                    language="cypher",
+                )
+            threshold: Union[int, float] = threshold_raw
+            if isinstance(threshold, float) and not math.isfinite(threshold):
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff threshold for '{spec.source_property}' is not finite",
+                    field="graph_constructor",
+                    value=spec.source_property,
+                    suggestion="Use finite numeric node values or an aggregate whose value stays finite.",
+                    language="cypher",
+                )
+            if isinstance(threshold, float):
+                for kind, column_name, accessor in (
+                    (source_kind, spec.source_property, source_column),
+                    (target_kind, spec.target_property, target_column),
+                ):
+                    if kind == "integer" and _abs_bound_for(column_name, accessor) > _NODE_THRESHOLD_INT_EXACT_MAX:
+                        raise GFQLValidationError(
+                            ErrorCode.E108,
+                            f"Cypher {spec.aggregate} cutoff cannot compare a fractional threshold against large integer property '{column_name}'",
+                            field="graph_constructor",
+                            value=column_name,
+                            suggestion="Use a float node property or integer values within the exact float64 range.",
+                            language="cypher",
+                        )
+            elif target_kind == "float" and abs(threshold) > _NODE_THRESHOLD_INT_EXACT_MAX:
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff cannot compare integer threshold {threshold} against float property '{spec.target_property}' without losing precision",
+                    field="graph_constructor",
+                    value=spec.target_property,
+                    suggestion="Use a float node property or integer values within the exact float64 range.",
+                    language="cypher",
+                )
+            if isinstance(threshold, float) and threshold.is_integer() and abs(threshold) <= _NODE_THRESHOLD_INT_EXACT_MAX:
+                threshold = int(threshold)
+            predicate = _node_threshold_predicate(spec.op, threshold)
+            updated = False
+            for idx, op in enumerate(ops):
+                if isinstance(op, ASTNode) and op._name == spec.alias:
+                    filter_dict = dict(op.filter_dict or {})
+                    if spec.target_property in filter_dict:
+                        raise GFQLValidationError(
+                            ErrorCode.E108,
+                            f"Cypher {spec.aggregate} cutoff filter on '{spec.target_property}' cannot be combined with another filter on the same property",
+                            field="graph_constructor",
+                            value=spec.target_property,
+                            suggestion="Use a single filter on that property in the GRAPH constructor.",
+                            language="cypher",
+                        )
+                    filter_dict[spec.target_property] = predicate
+                    ops[idx] = ASTNode(filter_dict=filter_dict, name=op._name, query=op.query)
+                    updated = True
+                    break
+            if not updated:
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    f"Cypher {spec.aggregate} cutoff alias '{spec.alias}' has no matching node op in the GRAPH constructor",
+                    field="graph_constructor",
+                    value=spec.alias,
+                    suggestion="Use the MATCH node alias from the same GRAPH constructor.",
+                    language="cypher",
+                )
+    return Chain(ops, where=chain.where)
+
+
 def _execute_graph_constructor_compiled(
     base_graph: Plottable,
     chain: Chain,
@@ -1253,6 +2137,16 @@ def _execute_graph_constructor_compiled(
             base_graph,
         )
         return ensure_engine_match(result, requested_engine)
+    deferred_thresholds = tuple(
+        residual for residual in graph_residual_filters
+        if residual.deferred_node_threshold is not None
+    )
+    if deferred_thresholds:
+        chain = _resolve_deferred_node_thresholds(base_graph, chain, deferred_thresholds, engine=engine)
+        graph_residual_filters = tuple(
+            residual for residual in graph_residual_filters
+            if residual.deferred_node_threshold is None
+        )
     filtered_graph = _apply_graph_residual_filters(
         base_graph, graph_residual_filters, engine=engine
     )

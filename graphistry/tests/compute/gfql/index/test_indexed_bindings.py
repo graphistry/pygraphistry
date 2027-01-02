@@ -1193,7 +1193,7 @@ def test_explicit_polars_gpu_declines_indexed_helper() -> None:
     fall-back test so it runs wherever polars does, instead of being lost behind a GPU gate."""
     import graphistry.compute.gfql.index.bindings as indexed_bindings
 
-    g = _graph("polars-gpu")
+    g = _graph("polars")
     ops = [
         n({"public": 100}, name="a"),
         e_forward({"type": "A"}),

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     import polars as pl
     from graphistry.compute.ast import ASTObject
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
-    from graphistry.compute.typing import PolarsFrame
+    from graphistry.compute.typing import PolarsT
 
 from .dtypes import is_lazy
 from .membership import is_in_ids
@@ -27,13 +27,16 @@ from .row_pipeline import _active_table, _rewrap
 
 
 def alias_node_id_with_property_polars(
-    frame: "PolarsFrame", alias: str, node_id: str,
-) -> "PolarsFrame":
+    frame: "PolarsT", alias: str, node_id: str,
+) -> "PolarsT":
     """Add an alias marker and native ID, preserving only a colliding user property."""
     import polars as pl
 
     columns = frame.collect_schema().names() if is_lazy(frame) else frame.columns
     if alias != node_id:
+        from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect_active
+        if isinstance(frame, pl.DataFrame) and active_target() == ExecutionTarget.GPU:
+            return collect_active(alias_node_id_with_property_polars(frame.lazy(), alias, node_id))
         exprs = []
         if alias in columns:
             exprs.append(pl.col(node_id).alias(f"{alias}.{node_id}"))

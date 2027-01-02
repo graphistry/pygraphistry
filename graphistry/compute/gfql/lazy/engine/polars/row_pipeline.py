@@ -2639,8 +2639,6 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
     return _rewrap(g, table.sort(exprs, descending=descending, nulls_last=nulls_last))
 
 
-# Native aggs: count/sum/avg/min/max/count_distinct/collect/collect_distinct; stdev/percentile
-# etc. return None → caller declines (NIE).
 def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str,
               schema: Optional[Mapping[str, "pl.DataType"]] = None,
               is_all_null: Optional[Callable[[str], bool]] = None,
@@ -2696,6 +2694,21 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
         return polars_conform_agg_dtype(col.sum(), func, dtype, alias)
     if func in ("avg", "mean"):
         return col.mean().alias(alias)
+    if func in ("stdev", "stdevp"):
+        # Only a low non-null count warrants zero. Preserve nonfinite results otherwise.
+        if dtype == pl.Duration:
+            # Neo4j restricts stDev/stDevP to INTEGER|FLOAT -- no DURATION.
+            raise_non_numeric_aggregation(func, expr, str(dtype), alias)
+        ddof = 1 if func == "stdev" else 0
+        values = col
+        if dtype is not None and dtype.is_integer():
+            # Anchor at the point in the group range nearest zero to avoid signed overflow.
+            anchor = col.min().clip(lower_bound=0)
+            if dtype.is_signed_integer():
+                anchor = anchor + col.max().clip(upper_bound=0)
+            values = col - anchor
+        std = values.cast(pl.Float64).std(ddof=ddof)
+        return pl.when(col.count() < 2).then(0.0).otherwise(std).alias(alias)
     if func == "min":
         return col.min().alias(alias)
     if func == "max":
@@ -2830,6 +2843,86 @@ def _gpu_collection_aggregates(
     return base[[*keys, *output_aliases]]
 
 
+def _percentile_plan(
+    operands: "pl.LazyFrame", keys: List[str], source: str, alias: str,
+    func: str, q: float, dtype: "pl.DataType", *,
+    interpolation: Literal["row", "higher", "lower", "linear"] = "row",
+) -> "pl.LazyFrame":
+    """Select exact order statistics via sorted offsets, without lists or Python UDFs."""
+    import polars as pl
+
+    # Internal names are local to the projection. Only grouping keys survive it.
+    prefix = "__gfql_pct_"
+    while any(name.startswith(prefix) for name in [*keys, alias]):
+        prefix += "_"
+    value, row, start, size, low, high, weight = [
+        prefix + name for name in ("value", "row", "start", "size", "low", "high", "weight")
+    ]
+    operand = pl.col(source)
+    if _dtype_is_float(dtype):
+        operand = operand.fill_nan(None)
+    ranked = (
+        operands.select(*keys, operand.alias(value))
+        .filter(pl.col(value).is_not_null())
+        .sort([*keys, value])
+        .with_row_index(row)
+        .with_columns(pl.col(row).cast(pl.Int64))
+    )
+    groups = ranked.group_by(keys).agg(
+        pl.col(row).min().alias(start), pl.len().cast(pl.Int64).alias(size),
+    )
+    n = pl.col(size)
+    offset = pl.col(start)
+    lookup = ranked.select(row, value)
+    if func == "percentiledisc":
+        # Earliest 1-based rank whose cumulative fraction reaches q.
+        rank = (n * q).cast(pl.Int64)
+        rank = pl.when(rank < 1).then(pl.lit(1, dtype=pl.Int64)).otherwise(rank)
+        index = offset + rank - 1 + (rank / n < q).cast(pl.Int64)
+        return groups.with_columns(index.alias(row)).join(
+            lookup, on=row, how="left",
+        ).select(*keys, pl.col(value).alias(alias))
+
+    span = n - 1
+    raw = span * q
+    # Keep integer comparisons exact by selecting the original value at the unadjusted index.
+    if interpolation in ("higher", "lower"):
+        pick = raw.ceil() if interpolation == "higher" else raw.floor()
+        return groups.with_columns((offset + pick.cast(pl.Int64)).alias(row)).join(
+            lookup, on=row, how="left",
+        ).select(*keys, pl.col(value).alias(alias))
+    nearest = raw.round(0)
+    denominator = pl.when(span == 0).then(pl.lit(1, dtype=pl.Int64)).otherwise(span)
+    position = pl.when(nearest / denominator == q).then(nearest).otherwise(raw)
+    if interpolation == "linear":
+        position = raw
+    lower = position.cast(pl.Int64)
+    groups = groups.with_columns(
+        (offset + lower).alias(row), (position - lower).alias(weight),
+    )
+    groups = groups.join(lookup.rename({value: low}), on=row, how="left")
+    groups = groups.with_columns(
+        (pl.col(row) + (pl.col(weight) > 0).cast(pl.Int64)).alias(row),
+    ).join(lookup.rename({value: high}), on=row, how="left")
+    a, b, w = pl.col(low).cast(pl.Float64), pl.col(high).cast(pl.Float64), pl.col(weight)
+    if interpolation == "linear":
+        # Interpolate from the nearer endpoint to match NumPy at equality boundaries.
+        delta = ((pl.col(high) - pl.col(low)).cast(pl.Float64)
+                 if _dtype_is_float(dtype) else b - a)
+        from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+        if active_target() == ExecutionTarget.GPU:
+            # Separate products and sums to avoid unsupported fused arithmetic in cudf-polars 26.02.
+            left, right = prefix + "from_low", prefix + "from_high"
+            groups = groups.with_columns(
+                (delta * w).alias(left), (delta * (1 - w)).alias(right),
+            )
+            linear = pl.when(w < 0.5).then(a + pl.col(left)).otherwise(b - pl.col(right))
+        else:
+            linear = pl.when(w < 0.5).then(a + delta * w).otherwise(b - delta * (1 - w))
+        return groups.select(*keys, pl.when(w == 0).then(a).otherwise(linear).alias(alias))
+    return groups.select(*keys, pl.when(w == 0).then(a).otherwise(a * (1 - w) + b * w).alias(alias))
+
+
 def group_by_polars(
     g: Plottable,
     keys: Sequence[str],
@@ -2895,6 +2988,9 @@ def group_by_polars(
         alias = str(spec[0])
         output_aliases.append(alias)
         func = str(spec[1])
+        if func.lower() in ("stdev", "stdevp"):
+            _group_by_decline()
+            return None
         expr = spec[2] if len(spec) == 3 else None
         if isinstance(expr, str) and expr not in cols and not (func.lower() == "count" and expr == "*"):
             source_expr = expr
