@@ -1,7 +1,9 @@
 # Dependency profiles for GFQL in the browser
 
 This check shows which dependency sets can run a GFQL query. Each profile
-starts in an empty browser context and loads only its own packages.
+starts in an empty Chrome context and loads its own packages in Pyodide.
+The `full-desktop` profile uses the desktop dependency list in the browser.
+Run the separate Python probe below to check a native installation.
 
 From `demos/gfql/pyodide`, with Node 22 or later, Google Chrome and network
 access:

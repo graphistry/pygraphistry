@@ -113,7 +113,8 @@ try {
     }
     const outcome = result.ok ? 'passes' : `fails at ${result.stage}: ${result.error.missing ?? result.error.type}` +
       ` (${result.error.at ?? 'no GFQL line'})`
-    console.error(`${found.length ? 'FAIL' : 'ok  '} ${name}: ${outcome}, ${total('transferred')} B` +
+    const status = found.length ? 'FAIL' : result.ok ? 'PASS' : 'UNSUPPORTED'
+    console.error(`${status} ${name}: ${outcome}, ${total('transferred')} B` +
       `${note ? `, ${note}` : ''}${found.length ? ` -- ${found.join('; ')}` : ''}`)
   }
   console.log(JSON.stringify(report, null, 2))
