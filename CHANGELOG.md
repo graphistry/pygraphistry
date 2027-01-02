@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GEXF edge id binding and `weight` attribute collisions** (#3248): `from_gexf()` now binds structural XML edge ids (`edge_id`, or the collision-safe column recorded in `meta["edge_id_col"]`) when every edge has a non-null id, so `to_gexf()` round trips preserve edge ids without manual rebinding. When an edge has a structural `weight` attribute alongside an `<attribute title="weight">` definition, `gexf_to_dfs()` moves the structural weight to a collision-safe column (`meta["weight_col"]`) and `from_gexf()` binds `edge_weight` to it, keeping both values intact.
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
 ### Tests

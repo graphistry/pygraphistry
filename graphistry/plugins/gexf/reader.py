@@ -254,7 +254,24 @@ def gexf_to_dfs(
         meta["edge_id_col"] = edge_id_output_col
     else:
         edge_id_output_col = edge_id_col
+    edges_elem = graph_elem.find("{*}edges")
+    edge_elems = edges_elem.findall("{*}edge") if edges_elem is not None else []
+    has_structural_weight = any(edge.attrib.get("weight") is not None for edge in edge_elems)
+    if has_structural_weight and "weight" in edge_attr_titles:
+        reserved_weight_names = reserved_endpoint_names | {
+            source_output_col,
+            destination_output_col,
+            edge_id_output_col,
+        }
+        weight_output_col = generate_safe_column_name_from(
+            "weight", reserved_weight_names, prefix="__gexf_", suffix="__", start=1
+        )
+        meta["weight_col"] = weight_output_col
+    else:
+        weight_output_col = "weight"
     occupied_edge_fields = {source_output_col, destination_output_col, edge_id_output_col}
+    if has_structural_weight:
+        occupied_edge_fields.add(weight_output_col)
     resolved_edge_attr_defs: Dict[str, AttrDef] = {}
     for attr_id, (title, attr_type, default) in edge_attr_defs.items():
         output_title = title
@@ -286,27 +303,25 @@ def gexf_to_dfs(
     if nodes_df[node_output_col].duplicated().any():
         raise ValueError("Invalid GEXF: duplicate node ids")
     node_ids = set(nodes_df[node_output_col].astype(str))
-    edges_elem = graph_elem.find("{*}edges")
     edge_rows: List[Dict[str, ScalarValue]] = []
-    if edges_elem is not None:
-        for edge in edges_elem.findall("{*}edge"):
-            src = edge.attrib.get("source")
-            dst = edge.attrib.get("target")
-            if src is None or dst is None:
-                raise ValueError("Invalid GEXF: edge missing source/target")
-            row = {source_output_col: str(src), destination_output_col: str(dst)}
-            edge_id = edge.attrib.get("id")
-            if edge_id is not None:
-                row[edge_id_output_col] = str(edge_id)
-            label = edge.attrib.get("label")
-            if label is not None:
-                row["label"] = label
-            weight = edge.attrib.get("weight")
-            if weight is not None:
-                row["weight"] = _coerce_value(weight, "float")
-            _apply_attvalues(edge, edge_attr_defs, row)
-            _parse_viz(edge, row, "edge")
-            edge_rows.append(row)
+    for edge in edge_elems:
+        src = edge.attrib.get("source")
+        dst = edge.attrib.get("target")
+        if src is None or dst is None:
+            raise ValueError("Invalid GEXF: edge missing source/target")
+        row = {source_output_col: str(src), destination_output_col: str(dst)}
+        edge_id = edge.attrib.get("id")
+        if edge_id is not None:
+            row[edge_id_output_col] = str(edge_id)
+        label = edge.attrib.get("label")
+        if label is not None:
+            row["label"] = label
+        weight = edge.attrib.get("weight")
+        if weight is not None:
+            row[weight_output_col] = _coerce_value(weight, "float")
+        _apply_attvalues(edge, edge_attr_defs, row)
+        _parse_viz(edge, row, "edge")
+        edge_rows.append(row)
 
     edges_df = pd.DataFrame(edge_rows) if edge_rows else pd.DataFrame(columns=[source_output_col, destination_output_col])
 
@@ -332,12 +347,15 @@ def from_gexf(
     node_id_col = meta.get("node_col") or "node_id"
     edge_source_col = meta.get("source_col") or "source"
     edge_destination_col = meta.get("destination_col") or "target"
+    edge_id_col = meta.get("edge_id_col") or "edge_id"
     g = self.edges(edges_df, edge_source_col, edge_destination_col).nodes(nodes_df, node_id_col)
     bindings: Dict[str, str] = {
         "node": node_id_col,
         "source": edge_source_col,
         "destination": edge_destination_col,
     }
+    if edge_id_col in edges_df.columns and edges_df[edge_id_col].notna().all():
+        bindings["edge"] = edge_id_col
 
     node_viz = _normalize_viz_fields(bind_node_viz, GEXF_NODE_VIZ_ALLOWED, "node")
     edge_viz = _normalize_viz_fields(bind_edge_viz, GEXF_EDGE_VIZ_ALLOWED, "edge")
@@ -351,9 +369,18 @@ def from_gexf(
     for viz_key, binding_key, col in edge_specs:
         if col in edges_df.columns and (viz_key is None or viz_key in edge_viz):
             bindings[binding_key] = col
-    if "weight" in edges_df.columns:
-        bindings["edge_weight"] = "weight"
+    edge_weight_col = meta.get("weight_col") or "weight"
+    if edge_weight_col in edges_df.columns:
+        bindings["edge_weight"] = edge_weight_col
 
+    # Replace automatic bindings from the previous import, retaining caller overrides.
+    if isinstance(self._edges, pd.DataFrame):
+        if g._edge == self._edges.attrs.get("gexf_edge_id_col"):
+            g._edge = None
+        if g._edge_weight == self._edges.attrs.get("gexf_edge_weight_col"):
+            g._edge_weight = None
+    edges_df.attrs["gexf_edge_id_col"] = bindings.get("edge")
+    edges_df.attrs["gexf_edge_weight_col"] = bindings.get("edge_weight")
     g = g.bind(**bindings)
 
     if "position" in node_viz and "viz_x" in nodes_df.columns and "viz_y" in nodes_df.columns:
