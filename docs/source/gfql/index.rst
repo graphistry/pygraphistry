@@ -6,12 +6,10 @@ Install both GFQL and PyGraphistry with ``pip install gfql``.
 If you already use PyGraphistry, call ``g.gfql(...)`` on your existing graph.
 
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
-steps. The Cypher syntax, ``g.gfql("MATCH (a)-[e]->(b) ...")``, covers a
-bounded subset of Cypher, the graph query language popularized by Neo4j. Both
-compile to vectorized dataframe operations, so one machine handles graphs of
-100M+ edges in interactive time. See the comparisons with
-:doc:`Neo4j + GDS <benchmark_filter_pagerank>` and
-:doc:`Apache Spark GraphFrames <benchmark_graphframes>`.
+steps. For :doc:`Cypher <cypher>`, pass the query directly to ``g.gfql()``.
+Both compile to vectorized dataframe operations. Compare GFQL with
+:doc:`Apache Spark GraphFrames <benchmark_graphframes>` or
+:doc:`Neo4j + GDS <benchmark_filter_pagerank>`.
 
 Where to start
 --------------
