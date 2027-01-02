@@ -192,6 +192,14 @@ untouched input IDs. When a formatted label becomes a key, test collisions
 both before and after formatting. Record which cases already fail on base.
 Tie performance comparisons to correct results and observed dispatch.
 
+### Multi-hop rewrites
+
+With two A→B edges and one B→A edge, a directed two-hop return from A
+has two paths and one distinct endpoint. For a node C whose only edge is
+a self-loop, using it twice gives zero paths in one `MATCH` and one across
+two independent `MATCH` clauses. Compare counts before `DISTINCT`. A pushed
+filter must preserve any error raised by an intervening expression.
+
 ### Check temporary names across calls
 
 Trace temporary columns, join keys and bindings through cleanup. Prefer
