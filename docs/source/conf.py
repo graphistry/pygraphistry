@@ -795,6 +795,8 @@ def assert_external_images_removed(app, doctree, fromdocname):
 def _copy_gfql_worker(app: Sphinx, exception: "Exception | None") -> None:
     if exception is None and app.builder.name == "html":
         source = Path(app.srcdir).parents[1] / "demos" / "gfql" / "pyodide"
+        if not source.is_dir():  # The docs Docker image stages demos under /docs/source.
+            source = Path(app.srcdir) / "demos" / "gfql" / "pyodide"
         for name in ("index.js", "worker.js"):
             copyfile(source / name, Path(app.outdir) / "_static" / "gfql" / name)
 
