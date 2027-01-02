@@ -125,6 +125,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `g.collapse(node="a", column="k", attribute=1)` now preserves isolated nodes and the final bindings when a filter leaves an empty edge table (#3295).
 
 - **GFQL indexes on Polars keep the dataset ID** (#3283): adding a local index to unchanged Polars tables, for example `g.gfql_index_all(engine="polars")`, no longer clears `g._dataset_id`, the URL and the file IDs. They are still cleared when a table is converted or its `NaN` values become null.
+- **pandas tables indexed by their own id column** (#3284): with `nodes.set_index("id", drop=False)`, or an edge table indexed by its bound edge id, `hop()`, `get_degrees()`, `collapse()`, `from_igraph()` and queries such as `MATCH (a)-[r]->(b) RETURN a.id, b.city` raised `ValueError: 'id' is both an index level and a column label`. They now give the same result as without the index.
 
 ### Docs
 
