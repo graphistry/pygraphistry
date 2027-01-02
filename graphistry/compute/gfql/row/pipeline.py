@@ -4997,13 +4997,16 @@ class RowPipelineMixin:
     rows = row_frame_ops.rows
 
     @staticmethod
-    def _gfql_bindings_error(message: str) -> NoReturn:
+    def _gfql_bindings_error(
+        message: str,
+        suggestion: str = "Use a single connected scalar path or a simpler Cypher projection.",
+    ) -> NoReturn:
         raise GFQLValidationError(
             ErrorCode.E108,
             message,
             field="rows",
             value="binding_ops",
-            suggestion="Use a single connected scalar path or a simpler Cypher projection.",
+            suggestion=suggestion,
             language="cypher",
         )
 

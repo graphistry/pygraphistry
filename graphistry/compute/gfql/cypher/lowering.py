@@ -149,7 +149,7 @@ from graphistry.compute.gfql.cypher.call_procedures import (
     ProcedureOutputColumn as CompiledProcedureOutputColumn,
     compile_cypher_call,
 )
-from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows
+from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows, unaliased_match_rows
 from graphistry.compute.gfql.cypher.pattern_where_properties import (
     expr_property_access_node_aliases as _expr_property_access_node_aliases,
     where_pattern_property_columns as _where_pattern_property_columns,
@@ -4752,7 +4752,7 @@ def _build_initial_row_scope(
     seed_rows = query.match is None
 
     if active_match_alias is None:
-        row_steps: List[ASTObject] = [rows(table="nodes")]
+        row_steps: List[ASTObject] = [unaliased_match_rows(lowered.query, query, params)]
         scope_mode: Literal["match_alias", "row_columns"] = "row_columns"
     elif binding_row_aliases or lowered.row_pre_filters:
         row_steps = [binding_rows(lowered.query, query, alias_targets, params)]
@@ -7317,7 +7317,7 @@ def _lower_general_row_projection(
         aggregate_specs[0] = replace(aggregate_specs[0], expr_text=None)
     bindings_row_path = bool(binding_row_aliases) or count_match_rows
     if active_match_alias is None and not count_match_rows:
-        row_steps: List[ASTObject] = [rows(table="nodes")]
+        row_steps: List[ASTObject] = [unaliased_match_rows(lowered.query, query, params)]
     elif bindings_row_path or active_match_alias is None:
         row_steps = [
             rows(

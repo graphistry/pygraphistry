@@ -95,6 +95,8 @@ def _directed_fixed_point_binding_rows_polars(
     state_cols: List[str],
     *,
     min_hops: int,
+    trail_cols_in: Optional[List[str]] = None,
+    ident_col: str = DEFAULT_ROW_EDGE_IDENTITY_COL,
 ) -> Tuple["pl.LazyFrame", List[str]]:
     """Unbounded DIRECTED variable-length binding rows (``-[*0..]->`` / ``-[*]->``), #1709.
 
@@ -159,10 +161,15 @@ def _directed_fixed_point_binding_rows_polars(
         depth = hop
     if not exhausted:
         RowPipelineMixin._gfql_bindings_error(
-            "Cypher multi-alias row bindings currently require terminating variable-length segments"
+            "Cypher multi-alias row bindings currently require terminating variable-length segments",
+            suggestion=(
+                "Use engine='pandas', or give the path a maximum length, such as [*1..5], "
+                "if that covers the paths you need."
+            ),
         )
 
     # (b) the SAME bounded expansion the `-[*1..k]->` arm runs, with max_hops = depth.
     return _directed_varlen_reachable_polars(
-        state, pairs_lf, state_cols, min_hops=min_hops, max_hops=depth
+        state, pairs_lf, state_cols, min_hops=min_hops, max_hops=depth,
+        trail_cols_in=trail_cols_in, ident_col=ident_col,
     )

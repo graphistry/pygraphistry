@@ -331,6 +331,28 @@ def test_grouped_agg_lane_consistent(engine):
     assert got == [("b1", 1), ("b2", 1), ("c", 2), ("d", 2)]
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("edges,query,expected", [
+    # The undirected hop has used the only relationship: 0-1 and 1-0, each with a zero-length tail.
+    ([(0, 1, "R")], "MATCH (a)--()-[*0..]->() RETURN count(*) AS c", 2),
+    ([(0, 1, "R")], "MATCH (a)<--()-[*]->() RETURN count(*) AS c", 0),
+    # After 0->1 only 0->2 is left; after 0->2, 0->1 and 0->1->2; after 1->2, nothing.
+    ([(0, 1, "R"), (1, 2, "R"), (0, 2, "R")], "MATCH (a)<--()-[*]->() RETURN count(*) AS c", 3),
+    # The A relationship closes the cycle outside the unbounded path: 0-1-2-0 and 1-2-0-1.
+    ([(0, 1, "B"), (1, 2, "A"), (2, 0, "B")], "MATCH (a)-->()-->()-[:B*]->() RETURN count(*) AS c", 2),
+    # A second MATCH may use the relationship again.
+    ([(0, 1, "R")], "MATCH (a)--(b) MATCH (b)-[*]->() RETURN count(*) AS c", 1),
+], ids=["undirected", "reversed", "reversed-triangle", "typed-cycle", "second-match"])
+def test_unbounded_path_does_not_reuse_earlier_relationships(edges, query, expected, engine):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    frame = pd.DataFrame(edges, columns=["s", "d", "type"])
+    if engine == "polars":
+        g = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(frame), "s", "d")
+    else:
+        g = graphistry.nodes(nodes, "id").edges(frame, "s", "d")
+    assert g.gfql(query, engine=engine)._nodes["c"].to_list() == [expected]
+
+
 # ===========================================================================
 # Residual pins (strict xfail, #1903)
 # ===========================================================================
