@@ -112,6 +112,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Check the ordering of object keys in the GFQL index against `np.argsort` on the installed NumPy version, including 2.6 (#3296).
 
+### Performance
+
+- GraphBLAS `betweenness_centrality` searches many sources at once on NumPy arrays, which is much faster on unweighted graphs.
+
 ## [0.63.2] - 2026-12-29
 
 ### Fixed
