@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **Browser GFQL package and no-install try page** (#3496, #3471): `demos/gfql/pyodide/` runs real GFQL Cypher queries on local data with Pyodide using the published `gfql` and `graphistry` 0.63.4 wheels, exposes it as the experimental `@graphistry/gfql` npm package with a smoke page and packed-module browser test, and `docs/source/static/gfql/try.html` shows precomputed one- and two-hop Ada query results so the homepage stays useful before the runtime loads.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance
