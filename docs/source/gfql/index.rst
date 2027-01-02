@@ -1,10 +1,14 @@
 GFQL: Graph query language and algorithms for dataframes
 ========================================================
 
-Query dataframes in Cypher or Python without a graph database.
-``pip install gfql`` includes PyGraphistry. Existing PyGraphistry users can call ``g.gfql(...)`` directly.
+Start with 20 edges on CPU or GPU. GFQL ran a one-hop CPU query on a graph
+with :doc:`nearly 2 billion edges in seconds <benchmark_graphframes>`.
 
-Vectorized CPU and GPU execution scales from 20 edges to :doc:`nearly 2 billion <benchmark_graphframes>`.
+GFQL is a graph query language that runs directly on Python dataframes. It
+runs Cypher or Python on your node and edge tables and returns dataframes.
+No graph database required.
+
+``pip install gfql`` includes PyGraphistry. Existing PyGraphistry users can call ``g.gfql(...)`` directly.
 
 **Find friends of friends.** The only two-hop path from Ada is **Ada → Ben → Dee**.
 
