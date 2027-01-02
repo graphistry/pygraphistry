@@ -141,6 +141,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
 
+### Fixed
+
+- `to_dot()` and `to_mermaid()` write each whole-number float ID as an integer in node, index and endpoint columns alike, so missing or fractional values no longer drop edges or duplicate nodes, and Arrow-backed float IDs no longer raise.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues
