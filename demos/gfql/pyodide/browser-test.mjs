@@ -199,6 +199,7 @@ try {
   const { repeatMs, versions, ...cold } = await load(browser, origin,
     () => browser.call('Page.navigate', { url: `${origin}/index.html` }), repeats)
   assert(!versions.igraph && !versions.python_graphblas)
+  for (const name of ['setuptools', 'pyparsing', 'palettable']) assert(!versions[name], name)
   assert(cold.externalRequests > 0, 'no runtime download was observed, so the deferral check proves nothing')
   const { repeatMs: _, versions: reloadVersions, assets, ...reload } = await load(browser, origin, () => browser.call('Page.reload'), 0)
 

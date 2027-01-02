@@ -45,7 +45,7 @@ workflow file reaches the default branch, `master`.
 ## Embed it
 
 Import from a module script. Call the initializer on demand and reuse its
-result. The first run downloads roughly 26 MiB from jsDelivr and PyPI.
+result. The first run downloads roughly 25 MiB from jsDelivr and PyPI.
 Queries run synchronously and can block the page. Use small trusted examples.
 
 ```js
@@ -96,7 +96,7 @@ blocks the calling thread, so use a Web Worker for an interactive page.
 
 For local hosting pass `{ indexURL: '/pyodide/', wheelURL: '/wheels/' }`.
 Serve Pyodide 314.0.8 and its package files under the first directory and
-the four core wheel filenames in [index.js](index.js) under the second. Use
+the three core wheel filenames in [index.js](index.js) under the second. Use
 trailing slashes. Relative wheel paths resolve against the Pyodide directory.
 
 Keep optional wheels separate from the npm bundle. Mirror the named wheels

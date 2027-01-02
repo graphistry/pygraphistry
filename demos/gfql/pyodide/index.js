@@ -1,8 +1,7 @@
 const wheels = [
   '6a/ca/896aa63d30fb142e54eb7feebe4cddc00e622060223d282a15b7739edd14/gfql-0.63.4-py3-none-any.whl',
   '6a/03/a6fcbed8f20b798a35de77dbcc2a3044b9d3ea5d1da33cb013159eed3284/graphistry-0.63.4-py3-none-any.whl',
-  '82/3d/14ce75ef66813643812f3093ab17e46d3a206942ce7376d31ec2d36229e7/lark-1.3.1-py3-none-any.whl',
-  'cf/f7/3367feadd4ab56783b0971c9b7edfbdd68e0c70ce877949a5dd2117ed4a0/palettable-3.3.3-py2.py3-none-any.whl'
+  '82/3d/14ce75ef66813643812f3093ab17e46d3a206942ce7376d31ec2d36229e7/lark-1.3.1-py3-none-any.whl'
 ]
 
 const graphblasWheels = [
@@ -32,7 +31,7 @@ export async function createGFQL({
   const py = await loadPyodide({
     indexURL: root.href,
     packageBaseUrl: root.href,
-    packages: ['pandas', 'pyarrow', 'requests', 'packaging', 'typing-extensions', 'setuptools', ...wheels.map(url)]
+    packages: ['pandas', 'pyarrow', 'requests', 'packaging', 'typing-extensions', ...wheels.map(url)]
   })
 
   const loads = new Map()
