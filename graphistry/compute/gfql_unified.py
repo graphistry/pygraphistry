@@ -540,6 +540,7 @@ def _apply_connected_optional_match(
     base_graph: Plottable,
     plan: ConnectedOptionalMatchPlan,
     *,
+    output_columns: Sequence[str],
     engine: Union[EngineAbstract, str],
     policy: Optional[PolicyDict],
     context: ExecutionContext,
@@ -713,7 +714,7 @@ def _apply_connected_optional_match(
 
     if joined is None or len(joined) == 0:
         out = base_graph.bind()
-        out._nodes = df_ctor()
+        out._nodes = df_ctor({column: [] for column in output_columns})
         out._edges = df_ctor()
         return out
 
@@ -1757,6 +1758,12 @@ def _execute_compiled_query_via_physical_plan(
         joined_result = _apply_connected_optional_match(
             base_graph,
             connected_optional_match,
+            # Whole-entity projection consumes intermediate bindings, not final RETURN names.
+            output_columns=(
+                tuple(compiled_extras.scope_stack[-1].schema.columns)
+                if compiled_query.result_projection is None and compiled_extras is not None and compiled_extras.scope_stack
+                else ()
+            ),
             engine=engine,
             policy=policy,
             context=context,

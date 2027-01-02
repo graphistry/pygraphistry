@@ -1,0 +1,1 @@
+- **GFQL Cypher empty required `MATCH` followed by `OPTIONAL MATCH`** (#2978): `MATCH (a {id: 99}) OPTIONAL MATCH (a)-[:F]->(b) RETURN a.id AS a, b.id AS b` now returns an empty frame with columns `a` and `b` in written order, rather than an empty frame with no columns.
