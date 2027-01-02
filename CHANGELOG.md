@@ -141,6 +141,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
 
+### Fixed
+
+- `drop_nodes()` works on Polars graphs instead of raising `AttributeError`, and returns Polars frames.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues

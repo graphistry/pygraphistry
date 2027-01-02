@@ -22,6 +22,7 @@ python -m pytest --version
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
     graphistry/tests/test_dot_export.py
+    graphistry/tests/compute/test_drop_nodes_polars.py
     # rows() results drop the upload identity on both engines (#3278).
     graphistry/tests/test_dataset_id_invalidation.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.

@@ -1,8 +1,8 @@
 import numpy as np
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Union
 from typing_extensions import Literal
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, is_polars_df, resolve_input_engine, df_to_engine, df_concat, safe_merge
 from graphistry.compute.dataframe_utils import comparable_endpoints
 from graphistry.compute.device_order import (
     attach_ordered_node_columns,
@@ -197,6 +197,30 @@ def _degree_agg(edges: Any, key_col: str, out_name: str, node_id: str) -> Any:
         .reset_index(name=out_name)
         .rename(columns={key_col: node_id})
     )
+
+
+def _drop_nodes_polars(g: "Plottable", nodes: "Union[Iterable[object], Dict[str, object]]") -> "Plottable":
+    """``drop_nodes`` for Polars graphs, which have no ``Series.isin``."""
+    import polars as pl
+
+    if isinstance(nodes, dict):
+        raise ValueError("drop_nodes() does not take a dictionary on Polars graphs")
+    if isinstance(nodes, pl.Series):
+        ids = nodes.to_list()
+    elif isinstance(nodes, (pd.Series, pd.Index, np.ndarray)):
+        ids = nodes.tolist()
+    else:
+        ids = list(nodes)
+
+    def kept(column: str) -> "pl.Expr":
+        # a null id matches nothing, so its row stays, as with pandas
+        return ~pl.col(column).is_in(ids).fill_null(False)
+
+    if g._nodes is not None:
+        assert g._node is not None
+        g = g.nodes(g._nodes.filter(kept(g._node)))
+    assert g._source is not None and g._destination is not None
+    return g.edges(g._edges.filter(kept(g._source) & kept(g._destination)))
 
 
 class ComputeMixin(Plottable):
@@ -487,6 +511,9 @@ class ComputeMixin(Plottable):
 
         if len(nodes) == 0:
             return g
+
+        if is_polars_df(g._edges) or is_polars_df(g._nodes):
+            return _drop_nodes_polars(g, nodes)
 
         g2 = g
 
