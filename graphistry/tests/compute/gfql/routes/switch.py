@@ -15,6 +15,7 @@ ROUTES = (
     "polars-open-endpoint",
     "polars-single-pass-hop",
     "polars-open-node",
+    "polars-khop",
 )
 
 
@@ -57,10 +58,14 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "indexed-kernel" in routes:
         out.append((bindings, "_try_indexed_connected_bindings_state"))
     if "cypher-fast" in routes:
+        import graphistry.compute.gfql_fast_paths as gfql_fast_paths
         out += [(unified, name) for name in (
             "_execute_seeded_node_lookup_fast_path", "_execute_seeded_typed_hop_fast_path",
             "_execute_single_hop_grouped_aggregate_fast_path", "_execute_two_hop_count_fast_path",
             "_execute_single_node_grouped_fast_path")]
+        out += [(gfql_fast_paths, name) for name in (
+            "_seeded_two_hop_distinct_count_polars",
+            "_seeded_two_hop_grouped_aggregate_polars")]
     if "cross-alias-or" in routes or "cypher-fast" in routes:
         out.append((or_bindings, "prepare_indexed_or_bindings"))
     if "bindings-skip-traversal" in routes:
@@ -96,6 +101,8 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "polars-open-node" in routes:
         import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
         out.append((row_pipeline, "_defers_destination_check"))
+    if "polars-khop" in routes:
+        out.append((pchain, "try_khop_ball"))
     return out
 
 

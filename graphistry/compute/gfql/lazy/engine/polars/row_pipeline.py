@@ -380,12 +380,12 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         start_node = node.args[1]
         length_node = node.args[2] if len(node.args) == 3 else None
         if not (isinstance(start_node, Literal) and isinstance(start_node.value, int)
-                and not isinstance(start_node.value, bool) and start_node.value >= 0):
+                and not isinstance(start_node.value, bool) and 0 <= start_node.value <= 2147483647):
             return None
         length_val = None
         if length_node is not None:
             if not (isinstance(length_node, Literal) and isinstance(length_node.value, int)
-                    and not isinstance(length_node.value, bool) and length_node.value >= 0):
+                    and not isinstance(length_node.value, bool) and 0 <= length_node.value <= 2147483647):
                 return None
             length_val = length_node.value
         if _expr_output_dtype(args[0]) != pl.String:
@@ -621,7 +621,7 @@ def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -
     parsed as pandas parses it, so both engines compare the same instant; None to decline."""
     import polars as pl
     from graphistry.compute.gfql.expr_parser import Literal
-    from .predicates import _parse_temporal_filter_scalar
+    from .predicates import _parse_temporal_filter_scalar, _temporal_ns_tick_count
     literal_on_left = _is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns)
     literal_on_right = _is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns)
     if literal_on_left == literal_on_right:
@@ -643,6 +643,13 @@ def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -
             return None
         if dtype.time_unit == "ms" and parsed.microsecond % 1000:
             return None
+        if dtype.time_unit == "ns":
+            ticks = _temporal_ns_tick_count(parsed)
+            if ticks is None:
+                return None
+            col_ticks = column.cast(pl.Int64)
+            lit_ticks = pl.lit(ticks, dtype=pl.Int64)
+            return _apply_binop(node.op, lit_ticks, col_ticks) if literal_on_left else _apply_binop(node.op, col_ticks, lit_ticks)
     value = pl.lit(parsed, dtype=dtype)
     return _apply_binop(node.op, value, column) if literal_on_left else _apply_binop(node.op, column, value)
 
@@ -2048,6 +2055,21 @@ def _defers_destination_check(
     )
 
 
+def _endpoint_ids(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
+    """The caller checked that the endpoint and ID dtypes match."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    if (
+        active_target() is ExecutionTarget.CPU
+        and len(ids) == 1
+        and ids.dtype in (pl.Int32, pl.Int64, pl.UInt32, pl.UInt64, pl.String)
+        and ids.null_count() == 0
+    ):
+        return expr == pl.lit(ids.item(), dtype=ids.dtype)
+    return is_in_ids(expr, ids)
+
+
 def _seed_first_restrict(
     edges_f: "pl.LazyFrame", state: "pl.LazyFrame", candidates: "pl.LazyFrame", from_col: str, node_count: int,
     edge_rows: int, has_other_prefilter: bool,
@@ -2066,7 +2088,7 @@ def _seed_first_restrict(
     seeds = _lazy_collect_cpu(state.select(WALK_CURRENT_COL).unique())
     if seeds.height >= node_count:
         return None
-    return edges_f.filter(is_in_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
+    return edges_f.filter(_endpoint_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
 
 
 def _destination_first_id_cap(edge_rows: int) -> int:
@@ -2076,7 +2098,7 @@ def _destination_first_id_cap(edge_rows: int) -> int:
 def _destination_first_restrict(
     oriented: "pl.LazyFrame", next_nodes: "pl.LazyFrame", node_id: str, edge_rows: int,
 ) -> "Optional[pl.LazyFrame]":
-    """Keep the edges ending on the filtered destination ids with a membership filter; None to decline.
+    """Keep the edges ending on the filtered destination ids with a filter on that column; None to decline.
 
     Same rows as the semi join it replaces: a filter tests one column, where the join hashes every edge row."""
     import polars as pl
@@ -2091,7 +2113,7 @@ def _destination_first_restrict(
     ids = _lazy_collect_cpu(next_nodes.select(node_id).head(cap + 1))
     if ids.height > cap:
         return None
-    return oriented.filter(is_in_ids(pl.col(WALK_TO_COL), ids.get_column(node_id).unique()))
+    return oriented.filter(_endpoint_ids(pl.col(WALK_TO_COL), ids.get_column(node_id).unique()))
 
 
 def _orient_alias_edges(
@@ -2684,9 +2706,9 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
         from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
         if active_target() == ExecutionTarget.GPU:
-            from graphistry.compute.gfql.cudf_compat import cudf_version
+            from graphistry.compute.gfql.cudf_compat import cudf_polars_version
 
-            if cudf_version() >= (26, 10):
+            if cudf_polars_version() >= (26, 10):
                 # RAPIDS 26.10 cudf-polars rejects HasNulls in grouped
                 # aggregations. Polars 1.32 also undercounts grouped n_unique,
                 # so count its null-free unique list on that release only.

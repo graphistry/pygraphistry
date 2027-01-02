@@ -5,7 +5,7 @@
 from types import FrameType
 from typing import TYPE_CHECKING, Any, Dict, Hashable, List, Optional, Sequence, Tuple
 from typing_extensions import Literal
-from .Engine import Engine, EngineAbstractType, DataframeLike, DataframeLocalLike, resolve_input_engine, df_to_engine
+from .Engine import Engine, EngineAbstractType, DataframeLike, DataframeLocalLike, POLARS_ENGINES, resolve_input_engine, df_to_engine
 import numpy as np, pandas as pd, pyarrow as pa, sys, warnings
 from .util import setup_logger
 logger = setup_logger(__name__)
@@ -431,18 +431,21 @@ def format_hyperedges(
         if drop_na:
             logger.debug('dropping na [ %s ] from available [ %s]  (fields: [ %s ])', col, raw.columns, fields)
             raw = raw.dropna(subset=[col])
-        raw = raw.copy()
-        if is_using_categories:
-            raw[defs.edge_type] = col2cat(cat_lookup, col)
-            raw[defs.category] = col
-        else:
-            raw[defs.edge_type] = col
+        # Read the entity before writing: ``col`` can have the name of a column written here.
         try:
-            raw[defs.attrib_id] = (col2cat(cat_lookup, col) + defs.delim) + raw[col].astype(str).fillna(defs.null_val).astype(str)
+            attrib_ids = (col2cat(cat_lookup, col) + defs.delim) + raw[col].astype(str).fillna(defs.null_val).astype(str)
         except NotImplementedError:
             logger.warning('Did not create hyperedges for column %s as does not support astype(str)', col)
             continue
-        if drop_edge_attrs:
+        written = {
+            defs.edge_type: col2cat(cat_lookup, col) if is_using_categories else col,
+            **({defs.category: col} if is_using_categories else {}),
+            defs.attrib_id: attrib_ids,
+        }
+        raw = raw.copy()
+        for name, values in written.items():
+            raw[name] = values
+        if drop_edge_attrs and col not in written:
             logger.debug('dropping val col [ %s ] from [ %s ]', col, raw.columns)
             raw = raw.drop(columns=[col])
             logger.debug('dropped => [ %s ]', raw.columns)
@@ -501,16 +504,21 @@ def format_direct_edges(
             raw = events[ fields ]
             if drop_na:
                 raw = raw.dropna(subset=[col1, col2])
+            # Read both entities before writing: a column can have the name of one written here.
+            written = {
+                defs.edge_type: (
+                    col2cat(cat_lookup, col1) + defs.delim + col2cat(cat_lookup, col2)
+                    if is_using_categories else col1 + defs.delim + col2
+                ),
+                **({defs.category: col1 + defs.delim + col2} if is_using_categories else {}),
+                defs.source: (col2cat(cat_lookup, col1) + defs.delim) + raw[col1].astype(str).fillna(defs.null_val),
+                defs.destination: (col2cat(cat_lookup, col2) + defs.delim) + raw[col2].astype(str).fillna(defs.null_val),
+            }
             raw = raw.copy()
-            if is_using_categories:
-                raw[defs.edge_type] = col2cat(cat_lookup, col1) + defs.delim + col2cat(cat_lookup, col2)
-                raw[defs.category] = col1 + defs.delim + col2
-            else:
-                raw[defs.edge_type] = col1 + defs.delim + col2
-            raw[defs.source] = (col2cat(cat_lookup, col1) + defs.delim) + raw[col1].astype(str).fillna(defs.null_val)
-            raw[defs.destination] = (col2cat(cat_lookup, col2) + defs.delim) + raw[col2].astype(str).fillna(defs.null_val)
+            for name, values in written.items():
+                raw[name] = values
             if drop_edge_attrs:
-                raw = raw.drop(columns=[col1, col2])
+                raw = raw.drop(columns=[col for col in (col1, col2) if col not in written])
             if debug and (engine in [Engine.DASK, Engine.DASK_CUDF]):
                 raw = raw.persist()
                 raw.compute()
@@ -672,7 +680,7 @@ def df_coercion(  # noqa: C901
             return df.map_partitions(cudf.from_pandas)  # FIXME How does this get the right type?
         raise ValueError('dask_cudf engine mode requires pd.DataFrame/cudf.DataFrame/dask.dataframe.DataFrame/dask_cudf.DataFrame input, received: %s' % str(type(df)))
 
-    return ValueError('Did not get a value Engine type: %s' % engine)
+    raise ValueError('Did not get a value Engine type: %s' % engine)
 
 
 def _caller_stacklevel() -> int:
@@ -856,6 +864,11 @@ def hypergraph(
         engine_resolved = resolve_input_engine(engine, raw_events)  # hypergraph computes in pandas/cudf; polars is input
     else:
         engine_resolved = engine
+    if engine_resolved in POLARS_ENGINES:
+        raise ValueError(
+            f"hypergraph() does not support engine='{engine_resolved.value}'. "
+            "Polars frames work with engine='auto' or 'pandas', which compute in pandas."
+        )
     # Coerce input-format types (Arrow, Spark, Polars, dask) to the resolved engine's native type
     if raw_events is not None and engine_resolved == Engine.PANDAS and not isinstance(raw_events, pd.DataFrame):
         raw_events = df_to_engine(raw_events, Engine.PANDAS)

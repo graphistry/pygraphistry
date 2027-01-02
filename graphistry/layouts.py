@@ -1,5 +1,6 @@
 from typing import Callable, cast, List, Optional, Union
 import math
+import numpy as np
 import pandas as pd
 from functools import wraps
 from .Engine import Engine, is_polars_df
@@ -17,6 +18,7 @@ from .layout import (
     time_ring as time_ring_base
 )
 from .layout.graph import Graph
+from .layout.layered import has_cycle, layered_layout
 from .util import deprecated, setup_logger
 logger = setup_logger(__name__)
 
@@ -87,9 +89,13 @@ class LayoutsMixin(Plottable):
                     *args,
                     **kwargs):
         """
-            Improved tree layout based on the Sugiyama algorithm.
-            With nonempty edges, all nodes must belong to a single connected component.
+            Layered layout based on the Sugiyama algorithm, for trees, DAGs and cyclic graphs.
+            Disconnected components and isolated nodes are placed side by side.
+            Equal inputs give equal positions.
 
+            * level_col: node column that receives the level, 0 at the top
+            * allow_cycles: when False, raise ValueError if the graph has a cycle
+            * root: node to put alone at the top of its component
             * rotate: rotates the layout by the given angle (in degrees)
         """
         g: Plottable = self
@@ -123,40 +129,38 @@ class LayoutsMixin(Plottable):
         g2 = g.materialize_nodes()
         if not isinstance(g2._edges, pd.DataFrame):
             raise TypeError
-        graph = SugiyamaLayout.graph_from_pandas(g2._edges, g2._source, g2._destination)
-        if not graph.connected():
-            raise ValueError("tree_layout() requires a single connected component")
-        if not allow_cycles and SugiyamaLayout.has_cycles(graph):
-            raise ValueError
-
-        triples = SugiyamaLayout.arrange(graph, topological_coordinates=True, include_levels=True, root=root)
-        # Isolated nodes in an explicit node table have no entry in the edge-based layout.
-        node_ids = g2._nodes[g2._node]
-        try:
-            levels = [triples[node_id][2] for node_id in node_ids]
-        except KeyError as exc:
-            raise ValueError("tree_layout() requires a single connected component without isolated nodes") from exc
+        parts = [g2._nodes[g2._node], g2._edges[g2._source], g2._edges[g2._destination]]
+        # Avoid converting mixed signed and unsigned identifiers to float64.
+        if (any(pd.api.types.is_unsigned_integer_dtype(p.dtype) and p.dtype.itemsize == 8 for p in parts)
+                and any(pd.api.types.is_signed_integer_dtype(p.dtype) for p in parts)):
+            parts = [part.astype(object) for part in parts]
+        codes, ids = pd.factorize(pd.concat(parts, ignore_index=True))
+        node_codes, src, dst = np.split(codes, [len(g2._nodes), len(g2._nodes) + len(g2._edges)])
+        linked = (src >= 0) & (dst >= 0)
+        src, dst = src[linked], dst[linked]
+        if not allow_cycles and has_cycle(src, dst, len(ids)):
+            raise ValueError("tree_layout() found a cycle and allow_cycles is False")
+        root_codes = np.flatnonzero(ids == root) if root is not None else np.array([], dtype=int)
+        # The extra last node holds rows whose id is null (code -1).
+        layout = layered_layout(src, dst, len(ids) + 1, int(root_codes[0]) if len(root_codes) else None)
+        level, x = layout.level[node_codes], layout.x[node_codes]
+        spread = np.ptp(x)
+        x = (x - x.min()) / spread if spread > 0 else np.zeros(len(x))
 
         # One assign, one copy: writing through g2._nodes mutates the CALLER's
         # bound frame (materialize_nodes returns self when nodes exist).
         g2 = g2.nodes(g2._nodes.assign(**{
-            level_col: levels,
-            y_col: [triples[node_id][1] * height for node_id in node_ids],
+            level_col: level,
+            y_col: (layout.level.max() - level) * height,
+            x_col: x * width,
         }))
-        
+
         if (g2._nodes is None) or (len(g2._nodes) == 0):
             return g2
-        # ============================================================
-        #  y-values
-        # ============================================================
         if level_sort_values_by is not None:
             g2 = g2.nodes(g2._nodes.sort_values(
                 by = level_sort_values_by,
                 ascending = level_sort_values_by_ascending))
-
-        g2 = g2.nodes(g2._nodes.assign(**{
-            x_col: [triples[id][0] * width for id in g2._nodes[g2._node]],
-        }))
 
         if rotate is not None:
             g2 = cast(LayoutsMixin, g2).rotate(rotate)
@@ -167,26 +171,41 @@ class LayoutsMixin(Plottable):
     def rotate(self, degree: float = 0):
         """
             Rotates the layout by the given angle.
+
+            Only the x/y position columns change. Polars nodes are rotated in Polars,
+            and a LazyFrame stays lazy.
         """
         g = self
 
         angle = math.radians(degree)
+        cos, sin = math.cos(angle), math.sin(angle)
 
-        if g._point_x is None or g._point_y is None:
+        x, y = g._point_x, g._point_y
+        if x is None or y is None:
             raise ValueError("No point bindings set yet for x/y")
-        if g._nodes is None:
+        nodes = g._nodes
+        if nodes is None:
             raise ValueError("No points set yet")
-        if g._point_x not in g._nodes or g._point_y not in g._nodes:
-            raise ValueError(f'Did not find position columns {g._point_x} or {g._point_y} in nodes')
+        columns = nodes.collect_schema().names() if is_polars_df(nodes) else nodes
+        if x not in columns or y not in columns:
+            raise ValueError(f'Did not find position columns {x} or {y} in nodes')
 
-        g2 = g.nodes(
-            g._nodes.assign(
+        if is_polars_df(nodes):
+            import polars as pl
+            # Select by position: pl.col() reads names such as "*" or "^x$" as patterns
+            names = nodes.collect_schema().names()
+            px, py = pl.nth(names.index(x)), pl.nth(names.index(y))
+            # a dict so that, as with pandas, y wins when both bindings name one column
+            rotated = {x: px * cos + py * sin, y: px * -sin + py * cos}
+            return g.nodes(nodes.with_columns([expr.alias(name) for name, expr in rotated.items()]))
+
+        return g.nodes(
+            nodes.assign(
                 **{
-                    g._point_x: g._nodes[g._point_x] * math.cos(angle) + g._nodes[g._point_y] * math.sin(angle),
-                    g._point_y: -g._nodes[g._point_x] * math.sin(angle) + g._nodes[g._point_y] * math.cos(angle)
+                    x: nodes[x] * cos + nodes[y] * sin,
+                    y: -nodes[x] * sin + nodes[y] * cos
                 }
             ))
-        return g2
 
     def mercator_layout(self, *args, **kwargs):
         return _mercator_layout(self, *args, **kwargs)

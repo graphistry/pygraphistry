@@ -1,0 +1,19 @@
+/* Benchmark result tables (the bench-board directive): a value and its unit stay on one line, and the query column stays in view while the
+   table scrolls sideways on a narrow screen. */
+table.gfql-bench-board { font-size: 0.85rem; }
+table.gfql-bench-board th, table.gfql-bench-board td { padding: 0.35rem 0.45rem; }
+table.gfql-bench-board code.literal { white-space: nowrap; }
+
+table.gfql-bench-board th:first-child,
+table.gfql-bench-board td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 9rem;
+  background-color: var(--pst-color-background);
+}
+
+@media (max-width: 600px) {
+  table.gfql-bench-board { font-size: 0.8rem; }
+  table.gfql-bench-board th:first-child, table.gfql-bench-board td:first-child { min-width: 7.5rem; }
+}
