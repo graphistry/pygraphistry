@@ -385,6 +385,8 @@ def time_ring(
         sf_min: np.int64 = time_start_rounded.astype('datetime64[ns]').astype('int64')
         scalar = (max_r - min_r) / (sf_max - sf_min)
         r = ((sf - sf_min) * scalar + min_r).where(s_valid)
+        # rounding the ring times can leave the earliest or latest node outside the radius limits
+        r = r.clip(lower=min_r if time_start is None else None, upper=max_r if time_end is None else None)
 
         #print('round_unit', round_unit)
         #print('rounded_step_dur', rounded_step_dur)

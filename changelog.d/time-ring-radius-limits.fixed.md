@@ -1,0 +1,1 @@
+- `time_ring_layout()` keeps every node between `min_r` and `max_r`. When the ring times were rounded past the data, the earliest node was placed inside the first ring (radius 40 with `min_r=100`) and the latest could land beyond `max_r`.

@@ -160,8 +160,8 @@ class Test_time_ring(NoAuthTestCase):
             min_g2 = g2_r.min()
             max_g2 = g2_r.max()
             #g2_delta = -100  # extra ring
-            assert math.isclose(min_g1 - MIN_R_DEFAULT, MAX_R_DEFAULT - max_g2)
-            assert math.isclose(min_g2 - MIN_R_DEFAULT, (MAX_R_DEFAULT - max_g1))
+            assert math.isclose(min_g1 - MIN_R_DEFAULT, MAX_R_DEFAULT - max_g2, abs_tol=1e-9)
+            assert math.isclose(min_g2 - MIN_R_DEFAULT, (MAX_R_DEFAULT - max_g1), abs_tol=1e-9)
 
     def test_ring_pd_num_rings(self):
 
@@ -477,3 +477,19 @@ class Test_time_ring_degenerate(NoAuthTestCase):
             g.time_ring_layout('t', time_unit='d', num_rings=3)
         with pytest.raises(ValueError, match='time_unit'):
             find_round_bin_width(np.timedelta64(3, 'D'), time_unit='d')
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('times,kwargs', [
+    (['00:40', '03:00', '05:00'], {'time_unit': 'h'}),
+    (['00:40', '03:00', '05:20'], {'time_unit': 'h'}),
+    (['00:40', '03:00', '05:20'], {'num_rings': 5}),
+    (['00:10', '03:00', '05:40'], {'num_rings': 6}),
+], ids=['first_rounds_up', 'last_past_ring_count', 'explicit_rings', 'last_rounds_down'])
+def test_time_ring_keeps_nodes_between_min_r_and_max_r(times, kwargs, reverse):
+    nodes = pd.DataFrame({'n': [0, 1, 2], 't': pd.to_datetime([f'2020-01-01 {t}' for t in times])})
+    g = LGFull().edges(pd.DataFrame({'s': [0], 'd': [1]}), 's', 'd').nodes(nodes, 'n')
+
+    out = g.time_ring_layout(reverse=reverse, **kwargs)
+
+    assert out._nodes['r'].between(MIN_R_DEFAULT, MAX_R_DEFAULT).all()
