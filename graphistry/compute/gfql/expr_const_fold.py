@@ -216,6 +216,8 @@ DENIED_AGGREGATE: FrozenSet[str] = frozenset({
     "min",
     "max",
     "avg",
+    "percentilecont",
+    "percentiledisc",
     "mean",
     "collect",
     "collect_distinct",

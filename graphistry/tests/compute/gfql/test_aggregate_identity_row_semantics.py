@@ -241,10 +241,8 @@ def test_aggregate_in_order_by_is_a_validation_error_on_both_engines(query, engi
 @pytest.mark.parametrize("query", [
     "MATCH (m) RETURN stDev(m.age) AS s",
     "MATCH (m) RETURN stDevP(m.age) AS s",
-    "MATCH (m) RETURN percentileCont(m.age, 0.5) AS s",
-    "MATCH (m) RETURN percentileDisc(m.age, 0.5) AS s",
     "MATCH (m) WITH m.city AS city, stDev(m.age) AS s RETURN city, s",
-], ids=["stdev", "stdevp", "percentile_cont", "percentile_disc", "with_stage"])
+], ids=["stdev", "stdevp", "with_stage"])
 def test_unsupported_aggregate_functions_are_validation_errors_on_both_engines(query, engine):
     """Same shape: an openCypher aggregate the local compiler does not lower is a
     compile-time GFQLValidationError [unsupported-cypher-query], not an execution

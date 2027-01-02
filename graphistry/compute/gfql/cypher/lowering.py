@@ -69,6 +69,7 @@ from graphistry.compute.predicates.str import (
 )
 from graphistry.compute.gfql.cypher.parser import _mask_quoted_backticked_and_commented_for_scan
 from graphistry.compute.gfql.cypher.aggregate_bindings import (
+    AggregateSpec as _AggregateSpec,
     aggregate_runtime_spec as _aggregate_runtime_spec,
     distinct_aggregate_expr_text as _distinct_aggregate_expr_text,
     is_anonymous_endpoint_count as _is_anonymous_endpoint_count,
@@ -79,7 +80,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
 from graphistry.compute.gfql.cypher.aggregate_identity import (
     aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
 )
-from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
+from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS, GFQL_PERCENTILES, valid_percentile
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities, _relationship_type_calls_to_properties
 from graphistry.compute.gfql.cypher.return_order import return_columns_as_written, written_return_order
 from graphistry.compute.gfql.expr_parser import (
@@ -480,17 +481,6 @@ class _ProjectionPlan:
 
 
 @dataclass(frozen=True)
-class _AggregateSpec:
-    source_text: str
-    output_name: str
-    func: str
-    expr_text: Optional[str]
-    distinct: bool
-    span_line: int
-    span_column: int
-
-
-@dataclass(frozen=True)
 class _PostAggregateExprPlan:
     output_name: str
     expr: ExpressionText
@@ -541,8 +531,8 @@ _CYPHER_CHAINED_COMPARISON_RE = re.compile(
     r"^\s*(?P<left>.+?)\s*(?P<op1><=|>=|<>|!=|=|<|>)\s*(?P<middle>.+?)\s*(?P<op2><=|>=|<>|!=|=|<|>)\s*(?P<right>.+?)\s*$",
     re.DOTALL,
 )
-_CYPHER_AGGREGATES = frozenset({"count", "sum", "min", "max", "avg", "collect"})
-_CYPHER_UNSUPPORTED_AGGREGATES = frozenset({"stdev", "stdevp", "percentilecont", "percentiledisc"})
+_CYPHER_AGGREGATES = frozenset({"count", "sum", "min", "max", "avg", "collect"}) | GFQL_PERCENTILES
+_CYPHER_UNSUPPORTED_AGGREGATES = frozenset({"stdev", "stdevp"})
 _CYPHER_BARE_WHERE_GROUPED_ALIAS_RE = re.compile(r"^\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)$")
 
 
@@ -1909,7 +1899,11 @@ def _aggregate_spec(
     )
     if not isinstance(node, FunctionCall) or node.name not in _CYPHER_AGGREGATES:
         return None
-
+    if node.name in GFQL_PERCENTILES:
+        return _aggregate_spec_from_function_call(
+            node, source_text=item.expression.text, output_name=item.alias or item.expression.text,
+            span_line=item.span.line, span_column=item.span.column,
+        )
     if len(node.args) == 0:
         raise _unsupported(
             "Cypher aggregate functions require an argument or '*'",
@@ -2013,7 +2007,16 @@ def _aggregate_spec_from_function_call(
             line=span_line,
             column=span_column,
         )
-    if len(node.args) != 1:
+    percentile = None
+    if node.name in GFQL_PERCENTILES:
+        q = node.args[1] if len(node.args) == 2 else None
+        if not isinstance(q, ExprLiteral) or not valid_percentile(q.value):
+            raise _unsupported(
+                f"{node.name} requires a value and a numeric percentile literal or parameter in [0, 1]",
+                field="return.item", value=source_text, line=span_line, column=span_column,
+            )
+        percentile = float(q.value)
+    elif len(node.args) != 1:
         raise _unsupported(
             "Cypher local aggregate lowering currently supports single-argument aggregate functions only",
             field="return.item",
@@ -2054,6 +2057,7 @@ def _aggregate_spec_from_function_call(
     return _AggregateSpec(
         source_text=source_text,
         output_name=output_name,
+        percentile=percentile,
         func=node.name,
         expr_text=expr_text,
         distinct=node.distinct,
@@ -4191,6 +4195,9 @@ def _lower_order_by_outputs(
                 column=item.span.column,
             )
             _reject_order_by_aggregate(item, expr_text=order_key, params=params)
+        if order_key in available_columns and isinstance(order_node, FunctionCall) and order_node.name in GFQL_PERCENTILES:
+            keys.append((render_cypher_identifier(order_key), item.direction))
+            continue
         if order_key != item.expression.text and order_key in available_columns:
             order_key = render_cypher_identifier(order_key)
         if order_key not in available_columns:
@@ -5248,7 +5255,7 @@ def _lower_match_alias_aggregate_stage(
                     ),
                 )
             )
-            aggregations.append((agg_spec.output_name, runtime_func, temp_name))
+            aggregations.append(agg_spec.column_spec(runtime_func, temp_name))
         available_columns.add(agg_spec.output_name)
         _add_output_mapping(
             expr_to_output,
@@ -5809,7 +5816,7 @@ def _lower_row_column_aggregate_stage(
         if runtime_func == "count_distinct" and runtime_expr in scope.node_entity_columns:
             temp_name = _fresh_temp_name(temp_names, "__cypher_agg__")
             pre_items.append((temp_name, entity_id_column(runtime_expr)))
-            aggregations.append((agg_spec.output_name, runtime_func, temp_name))
+            aggregations.append(agg_spec.column_spec(runtime_func, temp_name))
         elif runtime_expr is None:
             aggregations.append((agg_spec.output_name, runtime_func))
         else:
@@ -5846,7 +5853,7 @@ def _lower_row_column_aggregate_stage(
                     ),
                 )
             )
-            aggregations.append((agg_spec.output_name, runtime_func, temp_name))
+            aggregations.append(agg_spec.column_spec(runtime_func, temp_name))
         available_columns.add(agg_spec.output_name)
         _add_output_mapping(
             expr_to_output,
@@ -7271,7 +7278,7 @@ def _lower_general_row_projection(
                                 and isinstance(alias_targets.get(agg_arg), ASTNode)
                             )
                             or (  # (b) clean property aggregate over a node alias
-                                agg_spec.func in ("avg", "sum", "min", "max", "count")
+                                agg_spec.func in ({"avg", "sum", "min", "max", "count"} | GFQL_PERCENTILES)
                                 and prop_alias is not None
                                 and isinstance(alias_targets.get(prop_alias), ASTNode)
                             )
@@ -7543,7 +7550,7 @@ def _lower_general_row_projection(
                         ),
                     )
                 )
-                aggregations.append((agg_spec.output_name, runtime_func, temp_name))
+                aggregations.append(agg_spec.column_spec(runtime_func, temp_name))
             available_columns.add(agg_spec.output_name)
             _add_output_mapping(
                 expr_to_output,

@@ -2,7 +2,7 @@
 
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
-from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
+from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS, GFQL_PERCENTILES, valid_percentile
 from graphistry.utils.json import JSONVal
 
 
@@ -16,8 +16,9 @@ other JSON scalar is a constant literal (e.g. synthetic ``__cypher_group__=1``).
 Validator: ``is_projection_items``."""
 OrderKey = Union[Tuple[str, str], List[str]]
 """Sort key: ``(expr, 'asc'|'desc')``. Validator: ``is_order_keys``."""
-AggSpec = Union[Tuple[str, str], Tuple[str, str, Optional[str]], List[Optional[str]]]
+AggSpec = Union[Tuple[str, str], Tuple[str, str, Optional[str]], Tuple[str, str, str, float], List[Optional[str]], List[Union[str, float]]]
 """Aggregation spec: ``(alias, func[, expr])``; ``expr`` None/omitted only for count(*).
+Percentiles require a fourth argument, the numeric quantile.
 Validator: ``is_list_of_agg_specs``."""
 
 
@@ -118,7 +119,7 @@ def is_list_of_agg_specs(v: object) -> bool:
     if not isinstance(v, list):
         return False
     for item in v:
-        if not isinstance(item, (list, tuple)) or len(item) not in {2, 3}:
+        if not isinstance(item, (list, tuple)) or len(item) not in {2, 3, 4}:
             return False
         alias = item[0]
         func = item[1]
@@ -130,13 +131,18 @@ def is_list_of_agg_specs(v: object) -> bool:
         if func_l not in GFQL_AGGREGATION_FUNCTIONS:
             return False
         if func_l == "count":
+            if len(item) == 4:
+                return False
             if len(item) == 2:
                 continue
             expr = item[2]
             if not (expr is None or expr == "*" or is_non_empty_string(expr)):
                 return False
             continue
-        if len(item) != 3:
+        if func_l in GFQL_PERCENTILES:
+            if len(item) != 4 or not valid_percentile(item[3]):
+                return False
+        elif len(item) != 3:
             return False
         expr = item[2]
         if not is_non_empty_string(expr):

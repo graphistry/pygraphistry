@@ -455,7 +455,7 @@ def _group_by_requires_node_cols(
         validate_aggregation_output(bool(out) or has_prefix_keys, False)
     if isinstance(aggregations, list):
         for item in aggregations:
-            if not isinstance(item, (list, tuple)) or len(item) != 3:
+            if not isinstance(item, (list, tuple)) or len(item) not in (3, 4):
                 continue
             expr = item[2]
             if isinstance(expr, str) and expr != "*":
