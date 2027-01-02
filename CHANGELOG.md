@@ -12,6 +12,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
+- **Indexed undirected hops leave out the start node** (#3337): on the path 0-1-2-3 from node 0, `g.gfql_index_all().hop(nodes=seeds, hops=3, direction="undirected", return_as_wave_front=True)` returned nodes `[0, 1, 2, 3]`. It now returns `[1, 2, 3]`, the same as without an index, and so does `to_fixed_point=True`. A start node is still returned when a cycle or another start node leads back to it.
+
 ### Tests
 
 - **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.

@@ -1349,19 +1349,11 @@ def test_both_sides_of_the_edge_mask_cost_boundary_agree(typed_graph, engine, sh
     # The two forms must agree with each other EXACTLY — that is the boundary property this
     # test exists for, and it holds on nodes as well as edges.
     assert node_ids(candidate) == node_ids(whole_column), f"[{shape}] node sets differ"
+    assert node_ids(candidate) == node_ids(scan), f"[{shape}] node set differs from the scan"
 
 
 @pytest.mark.parametrize("engine", _cpu_engines())
-@pytest.mark.parametrize("shape", [
-    "one_hop",
-    "two_hop",
-    "fixed_point",
-    pytest.param("undirected", marks=pytest.mark.xfail(strict=True, reason=(
-        "known divergence: for an undirected to_fixed_point wave-front hop the indexed path "
-        "keeps the SEED in `_nodes` while the scan drops it when the walk never returns to it "
-        "(edges are identical; 1957 indexed node rows vs 1956 scanned). Strict, so it flips "
-        "the moment the wave-front seed handling is unified."))),
-])
+@pytest.mark.parametrize("shape", ["one_hop", "two_hop", "fixed_point", "undirected"])
 @pytest.mark.route_engaged("index-hop")
 def test_indexed_wavefront_node_set_matches_the_scan(typed_graph, engine, shape):
     """The index must not change WHICH NODES a wave-front hop reports, only how fast it
@@ -2545,6 +2537,182 @@ def test_index_edge_only_membership_declines_unrepresentable_id(engine, node_typ
         return_as_wave_front=False,
     )
     assert result is None
+
+
+_WAVEFRONT_PATH = [(0, 1), (1, 2), (2, 3)]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("id_type", ["int", "str"])
+@pytest.mark.parametrize("reach", [dict(hops=3), dict(to_fixed_point=True)], ids=["hops3", "fixed_point"])
+@pytest.mark.parametrize("pairs,seeds,expected", [
+    pytest.param(_WAVEFRONT_PATH, [0], [1, 2, 3], id="path"),
+    pytest.param(_WAVEFRONT_PATH, [1], [0, 2, 3], id="seed_inside_path"),
+    pytest.param([(1, 0), (1, 2), (3, 2)], [0], [1, 2, 3], id="path_mixed_arrows"),
+    pytest.param(_WAVEFRONT_PATH, [0, 2], [0, 1, 2, 3], id="two_seeds_on_path"),
+    pytest.param([(0, 1), (1, 2), (2, 0)], [0], [0, 1, 2], id="cycle"),
+    pytest.param([(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)], [0], [0, 1, 2, 3, 4], id="long_cycle"),
+    pytest.param([(0, 0), (0, 1)], [0], [0, 1], id="self_loop"),
+    pytest.param([(0, 1), (0, 1), (1, 2)], [0], [0, 1, 2], id="parallel_edges"),
+    pytest.param(_WAVEFRONT_PATH, [4], [], id="isolated_seed"),
+])
+def test_index_undirected_wavefront_seed_matches_scan(engine, id_type, reach, pairs, seeds, expected):
+    from graphistry.compute.gfql.index import index_trace
+
+    if id_type == "str" and engine == "cudf":
+        pytest.skip("cuDF adjacency indexes need numeric ids")
+
+    def as_id(i):
+        return f"n{i}" if id_type == "str" else i
+
+    nodes = pd.DataFrame({"id": [as_id(i) for i in [4, 3, 1, 0, 2]], "score": [40, 30, 10, 0, 20]})
+    edges = pd.DataFrame([(as_id(s), as_id(d)) for s, d in pairs], columns=["s", "d"])
+    graph = _to_engine_frames(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    kwargs = dict(
+        nodes=nodes[nodes["id"].isin([as_id(i) for i in seeds])], direction="undirected",
+        return_as_wave_front=True, engine=engine, **reach,
+    )
+    with index_trace() as steps:
+        out = _nodeset(_force(graph, engine).hop(**kwargs))
+
+    assert [step.get("decision_code") for step in steps] == ["index_selected"]
+    assert sorted(zip(out["id"], out["score"])) == [(as_id(i), i * 10) for i in expected]
+    assert sorted(_nodeset(graph.hop(**kwargs))["id"]) == sorted(out["id"])
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_wavefront_drops_seed_of_each_separate_path(engine):
+    starts = range(0, 512, 4)
+    nodes = pd.DataFrame({"id": range(512)})
+    edges = pd.DataFrame([(a + k, a + k + 1) for a in starts for k in range(3)], columns=["s", "d"])
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    kwargs = dict(nodes=pd.DataFrame({"id": starts}), hops=3, direction="undirected", engine=engine)
+
+    out = indexed.hop(return_as_wave_front=True, **kwargs)
+    assert sorted(_nodeset(out)["id"]) == [i for i in range(512) if i % 4]
+    assert out._edges.shape[0] == 384
+    assert len(_nodeset(indexed.hop(return_as_wave_front=False, **kwargs))) == 512
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_wavefront_seed_ignores_cycle_closed_by_unmatched_edge(engine):
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0], "kind": ["a", "a", "b"]})
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    kwargs = dict(nodes=nodes[:1], hops=3, direction="undirected", return_as_wave_front=True, engine=engine)
+
+    assert sorted(_nodeset(indexed.hop(**kwargs))["id"]) == [0, 1, 2]
+    assert sorted(_nodeset(indexed.hop(edge_match={"kind": "a"}, **kwargs))["id"]) == [1, 2]
+
+
+def _seeds_found_without_reusing_an_edge(pairs, seeds):
+    """Exhaustive search over every walk that uses each edge at most once."""
+    found = set()
+    stack = [(seed, frozenset()) for seed in seeds]
+    done = set(stack)
+    while stack:
+        at, used = stack.pop()
+        for i, (s, d) in enumerate(pairs):
+            if i in used or at not in (s, d):
+                continue
+            state = (d if at == s else s, used | {i})
+            found.update({state[0]} & set(seeds))
+            if state not in done:
+                done.add(state)
+                stack.append(state)
+    return found
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_wavefront_drops_seed_on_bridge_between_cycles(engine):
+    pairs = [(3, 2), (2, 3), (1, 5), (2, 1), (4, 5), (5, 4)]
+    assert _seeds_found_without_reusing_an_edge(pairs, [1]) == set()
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5]})
+    indexed = _force(graphistry.nodes(nodes, "id").edges(pd.DataFrame(pairs, columns=["s", "d"]), "s", "d"), engine)
+    out = indexed.hop(
+        nodes=nodes[:1], to_fixed_point=True, direction="undirected", return_as_wave_front=True, engine=engine)
+    assert sorted(_nodeset(out)["id"]) == [2, 3, 4, 5]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("reach", [dict(hops=2), dict(to_fixed_point=True)], ids=["hops2", "fixed_point"])
+def test_index_undirected_wavefront_seeds_match_exhaustive_search(engine, reach):
+    rng = np.random.default_rng(0)
+    kept = dropped = 0
+    for _ in range(60):
+        size = int(rng.integers(2, 8))
+        nodes = pd.DataFrame({"id": range(size)})
+        edges = pd.DataFrame(rng.integers(0, size, (int(rng.integers(2, 9)), 2)), columns=["src", "dst"])
+        seeds = set(rng.integers(0, size, int(rng.integers(1, 3))).tolist())
+        out = _force(graphistry.nodes(nodes, "id").edges(edges, "src", "dst"), engine).hop(
+            nodes=nodes[nodes["id"].isin(seeds)], direction="undirected",
+            return_as_wave_front=True, engine=engine, **reach)
+        reached, walked = _sig(out)
+        found = _seeds_found_without_reusing_an_edge(walked, seeds)
+        assert reached == sorted({end for pair in walked for end in pair} - (seeds - found)), (walked, seeds)
+        kept += bool(found)
+        dropped += bool(walked) and found != seeds
+    assert kept > 10 and dropped > 10
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_wavefront_min_hops_zero_keeps_seed(engine):
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame(_WAVEFRONT_PATH, columns=["s", "d"])
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    out = indexed.hop(
+        nodes=nodes[:1], min_hops=0, hops=3, direction="undirected", return_as_wave_front=True, engine=engine)
+    assert sorted(_nodeset(out)["id"]) == [0, 1, 2, 3]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_col,src_col", [("s", "s"), ("index", "s"), ("id", "index")])
+def test_index_undirected_wavefront_drops_seed_with_shared_column_names(engine, node_col, src_col):
+    nodes = pd.DataFrame({node_col: [0, 1, 2, 3]})
+    edges = pd.DataFrame(_WAVEFRONT_PATH, columns=[src_col, "d"])
+    indexed = _force(graphistry.nodes(nodes, node_col).edges(edges, src_col, "d"), engine)
+    out = indexed.hop(nodes=nodes[:1], hops=3, direction="undirected", return_as_wave_front=True, engine=engine)
+    assert sorted(_nodeset(out)[node_col]) == [1, 2, 3]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_wavefront_drops_seed_with_mixed_high_ids(engine):
+    base = 2**53
+    nodes = pd.DataFrame({"id": pd.Series([base, base + 1, base + 2, base + 3], dtype="int64")})
+    edges = pd.DataFrame({
+        "s": pd.Series([base, base + 1, base + 2], dtype="uint64"),
+        "d": pd.Series([base + 1, base + 2, base + 3], dtype="int64"),
+    })
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    out = indexed.hop(nodes=nodes[:1], hops=3, direction="undirected", return_as_wave_front=True, engine=engine)
+    assert sorted(_nodeset(out)["id"]) == [base + 1, base + 2, base + 3]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_chain_does_not_name_seed_as_reached(engine):
+    from graphistry.compute.ast import e_undirected
+
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame(_WAVEFRONT_PATH, columns=["s", "d"])
+    graph = _to_engine_frames(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    chain = [n({"id": 0}), e_undirected(hops=3), n(name="b")]
+
+    def named(out):
+        df = _nodeset(out)
+        return sorted(df[df["b"].fillna(False).astype(bool)]["id"])
+
+    scan = graph.gfql(chain, engine=engine, index_policy="off")
+    indexed = _force(graph, engine).gfql(chain, engine=engine, index_policy="force")
+    assert named(indexed) == named(scan) == [1, 2, 3]
 
 
 def test_registry_is_empty_covers_all_sidecars():
