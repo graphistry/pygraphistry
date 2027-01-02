@@ -7,6 +7,8 @@ Polars-GPU, and on a remote Graphistry server. Install it with
 ``pip install graphistry``. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU.
 Use ``engine='polars-gpu'`` for GPU acceleration.
 
+`Try a two-hop query in your browser <../_static/gfql/try.html>`__ with no install.
+
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
 steps. The Cypher syntax, ``g.gfql("MATCH (a)-[e]->(b) ...")``, covers a
 bounded subset of Cypher, the graph query language popularized by Neo4j. Both
