@@ -823,8 +823,8 @@ def _read_node_dtypes_uncached(
         resolved_engine = resolve_engine(engine_value, nodes)
         if resolved_engine in POLARS_ENGINES:
             import polars as pl
-            if isinstance(nodes, pl.LazyFrame):
-                schema = nodes.collect_schema()
+            if isinstance(nodes, pl.LazyFrame) or (resolved_engine == Engine.POLARS_GPU and isinstance(nodes, pl.DataFrame)):
+                schema = nodes.collect_schema() if isinstance(nodes, pl.LazyFrame) else nodes.schema
                 return {
                     str(column): dtype
                     for column, dtype in schema.items()

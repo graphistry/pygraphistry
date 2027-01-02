@@ -1410,16 +1410,22 @@ def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
     assert collected == ["streaming", "streaming"]
 
 
-def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
-    """Former direct CPU input materialization must not inherit the GPU engine."""
+@pytest.mark.parametrize("target_name", ["cpu", "gpu"])
+def test_with_every_lazy_input_collected_dispatches_by_target(
+    target_name: str, monkeypatch,
+) -> None:
+    """Lazy inputs collect on the selected target: CPU streaming/default or GPU sentinel x3."""
     import polars as pl
     from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
     from graphistry.compute.gfql.lazy.engine.polars.hop import _with_every_lazy_input_collected
 
+    nodes_df = pl.DataFrame({"id": [0, 1], "label": ["seed", "other"]})
+    edges_df = pl.DataFrame({"src": [0], "dst": [1]})
+    seeds_df = pl.DataFrame({"id": [0]})
+    graph = graphistry.nodes(nodes_df.lazy(), "id").edges(edges_df.lazy(), "src", "dst")
     gpu_engine = object()
     captured = []
-    monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
     original_collect = pl.LazyFrame.collect
 
     def collect_spy(frame, *args, **kwargs):
@@ -1429,22 +1435,27 @@ def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
             return original_collect(frame)
         return original_collect(frame, *args, **kwargs)
 
+    monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
     monkeypatch.setattr(pl.LazyFrame, "collect", collect_spy)
-    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}).lazy(), "id").edges(
-        pl.DataFrame({"src": [0], "dst": [1]}).lazy(), "src", "dst",
-    )
-    start_nodes = pl.DataFrame({"id": [0]}).lazy()
+    prior_override = lazy._cpu_streaming_override
     lazy.set_cpu_streaming(True)
     try:
-        with target_mode(ExecutionTarget.GPU):
-            normalized, normalized_seeds = _with_every_lazy_input_collected(graph, start_nodes)
+        target = ExecutionTarget.GPU if target_name == "gpu" else ExecutionTarget.CPU
+        with target_mode(target):
+            normalized, normalized_seeds = _with_every_lazy_input_collected(graph, seeds_df.lazy())
     finally:
-        lazy.set_cpu_streaming(None)
+        lazy.set_cpu_streaming(prior_override)
 
+    expected_cpu = "streaming" if lazy.named_collect_engines_supported_here() else None
+    expected_engine = gpu_engine if target_name == "gpu" else expected_cpu
+    assert lazy._cpu_streaming_override is prior_override
+    assert captured == [expected_engine] * 3
     assert isinstance(normalized._nodes, pl.DataFrame)
     assert isinstance(normalized._edges, pl.DataFrame)
     assert isinstance(normalized_seeds, pl.DataFrame)
-    assert captured == ["streaming" if lazy.named_collect_engines_supported_here() else None] * 3
+    assert normalized._nodes.to_dicts() == nodes_df.to_dicts()
+    assert normalized._edges.to_dicts() == edges_df.to_dicts()
+    assert normalized_seeds.to_dicts() == seeds_df.to_dicts()
 
 
 def test_cpu_collect_is_used_for_lazy_reentry_and_count_table():
