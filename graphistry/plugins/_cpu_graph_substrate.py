@@ -113,6 +113,69 @@ def _arrow_has_null_or_nan(array: Union[pa.Array, pa.ChunkedArray]) -> bool:
     return False
 
 
+def _arrow_id_type_family(arr_type: pa.DataType) -> str:
+    if pa.types.is_string(arr_type) or pa.types.is_large_string(arr_type):
+        return "string"
+    if (
+        pa.types.is_binary(arr_type)
+        or pa.types.is_large_binary(arr_type)
+        or pa.types.is_fixed_size_binary(arr_type)
+    ):
+        return "binary"
+    return "other"
+
+
+def _cast_arrow_id_array(
+    array: Union[pa.Array, pa.ChunkedArray],
+    target_type: pa.DataType,
+) -> Union[pa.Array, pa.ChunkedArray]:
+    try:
+        return pc.cast(array, target_type)
+    except pa.ArrowNotImplementedError:
+        return pa.array(array.to_pylist(), type=target_type)
+
+
+def _normalize_arrow_id_array(
+    array: Union[pa.Array, pa.ChunkedArray],
+) -> Union[pa.Array, pa.ChunkedArray]:
+    """Normalize Arrow ID types that lack pc.index_in / pc.count_distinct kernels."""
+    arr_type = array.type
+    if pa.types.is_dictionary(arr_type):
+        val_type = arr_type.value_type
+        val_type_name = str(val_type)
+        target_type: Optional[pa.DataType] = None
+        if val_type_name == "string_view" or pa.types.is_string(val_type):
+            target_type = pa.large_string()
+        elif val_type_name == "binary_view" or pa.types.is_binary(val_type):
+            target_type = pa.large_binary()
+        if target_type is not None:
+            if isinstance(array, pa.ChunkedArray):
+                chunks = [
+                    pc.take(_cast_arrow_id_array(chunk.dictionary, target_type), chunk.indices)
+                    if isinstance(chunk, pa.DictionaryArray)
+                    else _cast_arrow_id_array(chunk, target_type)
+                    for chunk in array.chunks
+                ]
+                return pa.chunked_array(chunks, type=target_type)
+            if isinstance(array, pa.DictionaryArray):
+                return pc.take(_cast_arrow_id_array(array.dictionary, target_type), array.indices)
+        if isinstance(array, pa.ChunkedArray):
+            decoded_chunks = [
+                chunk.dictionary_decode() if isinstance(chunk, pa.DictionaryArray) else chunk
+                for chunk in array.chunks
+            ]
+            array = pa.chunked_array(decoded_chunks, type=val_type)
+        elif isinstance(array, pa.DictionaryArray):
+            array = array.dictionary_decode()
+        arr_type = array.type
+    arr_type_name = str(arr_type)
+    if arr_type_name == "string_view":
+        return _cast_arrow_id_array(array, pa.large_string())
+    if arr_type_name == "binary_view":
+        return _cast_arrow_id_array(array, pa.large_binary())
+    return array
+
+
 def _exact_pandas_indexer(nodes: np.ndarray, node_index: pd.Index, endpoints: np.ndarray) -> np.ndarray:
     if (nodes.dtype.kind == "f" and endpoints.dtype.kind in "iu") or (
         nodes.dtype.kind in "iu" and endpoints.dtype.kind == "f"
@@ -132,17 +195,23 @@ def dense_endpoint_ids(
     node_array_is_validated = node_array is not None
     try:
         if node_array is None:
-            node_array = series_to_arrow(node_series)
+            node_array = _normalize_arrow_id_array(series_to_arrow(node_series))
+        else:
+            node_array = _normalize_arrow_id_array(node_array)
         if not node_array_is_validated:
             if _arrow_has_null_or_nan(node_array):
                 raise ValueError(f"{plugin_name} cannot preserve null node IDs")
             if pc.count_distinct(node_array).as_py() != len(node_array):
                 raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
-        endpoint_array = series_to_arrow(endpoint_series)
+        endpoint_array = _normalize_arrow_id_array(series_to_arrow(endpoint_series))
         if _arrow_has_null_or_nan(endpoint_array):
             raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
         if isinstance(node_array, pa.ChunkedArray):
             node_array = node_array.combine_chunks()
+        if _arrow_id_type_family(node_array.type) != _arrow_id_type_family(endpoint_array.type):
+            if len(endpoint_array) > 0:
+                raise ValueError("unknown endpoint IDs")
+            return np.empty(0, dtype=np.int64)
         indices = pc.index_in(endpoint_array, value_set=node_array)
         if indices.null_count:
             raise ValueError("unknown endpoint IDs")
@@ -183,23 +252,28 @@ def _dense_endpoint_ids_pair(
     node_array_is_validated = node_array is not None
     try:
         if node_array is None:
-            node_array = series_to_arrow(node_series)
+            node_array = _normalize_arrow_id_array(series_to_arrow(node_series))
+        else:
+            node_array = _normalize_arrow_id_array(node_array)
         if not node_array_is_validated:
             if _arrow_has_null_or_nan(node_array):
                 raise ValueError(f"{plugin_name} cannot preserve null node IDs")
             if pc.count_distinct(node_array).as_py() != len(node_array):
                 raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
-        source_array = series_to_arrow(source_series)
+        source_array = _normalize_arrow_id_array(series_to_arrow(source_series))
         if _arrow_has_null_or_nan(source_array):
             raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
-        destination_array = series_to_arrow(destination_series)
+        destination_array = _normalize_arrow_id_array(series_to_arrow(destination_series))
         if _arrow_has_null_or_nan(destination_array):
             raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
         if isinstance(node_array, pa.ChunkedArray):
             node_array = node_array.combine_chunks()
+        node_family = _arrow_id_type_family(node_array.type)
         if source_array.type == destination_array.type:
             if len(source_array) == 0 and len(destination_array) == 0:
                 return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+            if node_family != _arrow_id_type_family(source_array.type):
+                raise ValueError("unknown endpoint IDs")
             source_chunks = (
                 list(source_array.chunks) if isinstance(source_array, pa.ChunkedArray) else [source_array]
             )
@@ -216,14 +290,24 @@ def _dense_endpoint_ids_pair(
             source = np.asarray(indices.slice(0, source_size).to_numpy(zero_copy_only=False), dtype=np.int64)
             destination = np.asarray(indices.slice(source_size).to_numpy(zero_copy_only=False), dtype=np.int64)
             return source, destination
-        source_indices = pc.index_in(source_array, value_set=node_array)
-        if source_indices.null_count:
-            raise ValueError("unknown endpoint IDs")
-        destination_indices = pc.index_in(destination_array, value_set=node_array)
-        if destination_indices.null_count:
-            raise ValueError("unknown endpoint IDs")
-        source = np.asarray(source_indices.to_numpy(zero_copy_only=False), dtype=np.int64)
-        destination = np.asarray(destination_indices.to_numpy(zero_copy_only=False), dtype=np.int64)
+        if node_family != _arrow_id_type_family(source_array.type):
+            if len(source_array) > 0:
+                raise ValueError("unknown endpoint IDs")
+            source = np.empty(0, dtype=np.int64)
+        else:
+            source_indices = pc.index_in(source_array, value_set=node_array)
+            if source_indices.null_count:
+                raise ValueError("unknown endpoint IDs")
+            source = np.asarray(source_indices.to_numpy(zero_copy_only=False), dtype=np.int64)
+        if node_family != _arrow_id_type_family(destination_array.type):
+            if len(destination_array) > 0:
+                raise ValueError("unknown endpoint IDs")
+            destination = np.empty(0, dtype=np.int64)
+        else:
+            destination_indices = pc.index_in(destination_array, value_set=node_array)
+            if destination_indices.null_count:
+                raise ValueError("unknown endpoint IDs")
+            destination = np.asarray(destination_indices.to_numpy(zero_copy_only=False), dtype=np.int64)
         return source, destination
     except (
         pa.ArrowInvalid,
@@ -279,7 +363,7 @@ def prepare_dense_graph_input(
 
     node_series = nodes[working._node]
     try:
-        node_array = series_to_arrow(node_series)
+        node_array = _normalize_arrow_id_array(series_to_arrow(node_series))
     except (
         pa.ArrowInvalid,
         pa.ArrowNotImplementedError,
