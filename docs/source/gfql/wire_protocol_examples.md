@@ -121,6 +121,28 @@ Rules:
   round-trips preserve the instant (not the original unit).
 - Typed ISO datetime values remain the preferred portable form.
 
+### Omitted `timezone` vs explicit `null`
+
+For ISO datetime values, an omitted `timezone` keeps the legacy meaning of UTC.
+An explicit `"timezone": null` marks a timezone-naive wall-clock value: readers
+must preserve the local wall clock rather than relabel it as UTC.
+
+```json
+{"type": "datetime", "value": "2024-11-03T01:30:00"}
+```
+
+```json
+{"type": "datetime", "value": "2024-11-03T01:30:00", "timezone": null}
+```
+
+```json
+{"type": "datetime", "value": "2024-11-03T01:30:00", "timezone": "America/New_York"}
+```
+
+Older readers reject explicit-null timezones with `GFQLTypeError`. Until reader
+support is available, remote sends of explicit-null timezones are rejected
+locally instead of silently relabeling them UTC.
+
 ## 1. DateTime Comparisons
 
 ### Python API
@@ -548,7 +570,7 @@ All temporal values in the wire protocol follow this pattern:
 interface DateTimeWire {
     type: "datetime";
     value: string;      // ISO 8601 format
-    timezone?: string;  // IANA timezone (default: "UTC")
+    timezone?: string | null;  // omitted = legacy UTC; null = naive wall-clock; string = IANA zone
 }
 
 // Date only

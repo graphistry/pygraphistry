@@ -9,7 +9,7 @@ Temporal data has three representations:
 Conversion functions follow the pattern: to/from_native, to/from_wire, to/from_ast
 """
 
-from typing import Union, TypedDict, Literal
+from typing import Optional, Union, TypedDict, Literal
 from datetime import datetime, date, time
 import pandas as pd
 
@@ -30,13 +30,14 @@ class DateTimeWire(TypedDict, total=False):
     """Wire format for datetime.
 
     Exactly two variants:
-    - ISO: string ``value`` (ISO 8601), optional ``timezone`` (default UTC), no ``unit``;
+    - ISO: string ``value`` (ISO 8601), optional ``timezone`` (default UTC; explicit
+      ``None`` for a timezone-naive value), no ``unit``;
     - epoch: integer-valued ``value`` (UTC epoch count) with required ``unit``
       ("s"|"ms") and no ``timezone`` (epoch counts are UTC instants).
     """
     type: Literal["datetime"]
     value: Union[str, int]  # ISO 8601 datetime string, or integer UTC epoch count
-    timezone: str  # ISO variant only (default: UTC)
+    timezone: Optional[str]  # ISO variant only (default: UTC; None means naive)
     unit: Literal["s", "ms"]  # epoch variant only (required then)
 
 

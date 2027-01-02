@@ -11,6 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
+- **GFQL `IsIn` temporal JSON round-trip preserves timezone-naive datetimes** (#3081): `Chain([n({"at": is_in([pd.Timestamp("2024-01-01")])})])` returned no rows after a JSON round-trip or remote send because `IsIn.to_json()` labelled the timezone-naive timestamp as UTC. `IsIn.to_json()` now emits `"timezone": null` for timezone-naive options and `IsIn.from_json()` restores them as naive, so membership against naive timestamp columns keeps matching on pandas and Polars while timezone-aware timestamps keep their UTC label. Scalar comparisons reject a naive literal against a zoned column instead of silently stripping the column zone, repeated local-hour membership is covered before and after JSON, and remote sends of the new null-timezone encoding are gated until server readers support it.
 
 ### Tests
 

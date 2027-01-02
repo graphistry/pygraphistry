@@ -558,7 +558,7 @@ null                // null
 {
   "type": "datetime",
   "value": "2024-01-15T10:30:00",
-  "timezone": "America/New_York"  // Optional, defaults to "UTC"
+  "timezone": "America/New_York"  // Optional: omitted = legacy UTC; null = naive wall-clock
 }
 ```
 
@@ -593,7 +593,7 @@ Example:
 }
 ```
 
-**Note**: The `timezone` field is optional for DateTime values and defaults to "UTC" if omitted. This ensures consistent behavior across systems while allowing explicit timezone specification when needed.
+**Note**: The `timezone` field is optional for DateTime values. Omitting it keeps the legacy meaning of "UTC". Explicit `"timezone": null` represents a timezone-naive wall-clock value and is distinct from UTC. Older readers reject explicit-null timezones with `GFQLTypeError`; remote clients must not send them until reader support is available.
 
 ## Collections Payloads
 
@@ -832,7 +832,7 @@ evaluation.
 
 1. **Always include type fields**: Every object must have a `type`
 2. **Use ISO formats**: Dates and times in ISO 8601
-3. **Handle timezones consistently**: Include timezone for datetime values when precision matters (defaults to UTC)
+3. **Handle timezones consistently**: Include `timezone` for zoned datetime values when precision matters; omitted means legacy UTC, while explicit `null` means naive wall-clock and requires reader support
 4. **Validate before sending**: Use JSON Schema validation
 5. **Handle unknown fields**: Ignore unrecognized fields for compatibility
 
