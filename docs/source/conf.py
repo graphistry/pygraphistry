@@ -327,6 +327,7 @@ exclude_patterns = [
     'doctrees',
     '**/doctrees/**',
     'demos/.ipynb_checkpoints',
+    'demos/gfql/pyodide/**',  # npm package and test instructions, not Sphinx pages
     '**/*.txt',
 
     # nbsphinx stalls on these
