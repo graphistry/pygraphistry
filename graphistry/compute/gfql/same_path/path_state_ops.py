@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from typing import Dict, Optional, TYPE_CHECKING
+from typing import Dict, Optional, Tuple, TYPE_CHECKING
 
 from graphistry.Engine import df_concat
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTEdge
+from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
 from graphistry.compute.gfql.same_path.multihop import (
     filter_multihop_edges_by_endpoints,
@@ -16,6 +17,7 @@ from graphistry.compute.typing import DataFrameT, DomainT
 
 from .df_utils import (
     concat_frames,
+    domain_empty,
     domain_from_values,
     domain_intersect,
     domain_is_empty,
@@ -138,27 +140,31 @@ def backward_propagate_constraints(
     local_allowed_edges: Dict[int, DomainT] = dict(state.allowed_edges)
     pruned_edges: Dict[int, DataFrameT] = dict(state.pruned_edges)
 
-    for edge_idx in reversed(relevant_edge_indices):
-        edge_pos = edge_indices.index(edge_idx)
-        left_node_idx = node_indices[edge_pos]
-        right_node_idx = node_indices[edge_pos + 1]
+    def _has_multihop_edge() -> bool:
+        for idx in relevant_edge_indices:
+            edge_op = executor.inputs.chain[idx]
+            if isinstance(edge_op, ASTEdge) and EdgeSemantics.from_edge(edge_op).is_multihop:
+                return True
+        return False
 
-        edges_df = executor.edges_df_for_step(edge_idx, state)
-        if edges_df is None:
-            continue
-        original_len = len(edges_df)
-        allowed_edges = local_allowed_edges.get(edge_idx)
-        if allowed_edges is not None and edge_id_col and edge_id_col in edges_df.columns:
-            edges_df = edges_df[edges_df[edge_id_col].isin(allowed_edges)]
-
-        edge_op = executor.inputs.chain[edge_idx]
-        if not isinstance(edge_op, ASTEdge):
-            continue
-        sem = EdgeSemantics.from_edge(edge_op)
-        left_allowed = local_allowed_nodes.get(left_node_idx)
-        right_allowed = local_allowed_nodes.get(right_node_idx)
-
-        if sem.is_multihop:
+    if _has_multihop_edge():
+        for edge_idx in reversed(relevant_edge_indices):
+            edge_pos = edge_indices.index(edge_idx)
+            left_node_idx = node_indices[edge_pos]
+            right_node_idx = node_indices[edge_pos + 1]
+            edges_df = executor.edges_df_for_step(edge_idx, state)
+            if edges_df is None:
+                continue
+            original_len = len(edges_df)
+            allowed_edges = local_allowed_edges.get(edge_idx)
+            if allowed_edges is not None and edge_id_col and edge_id_col in edges_df.columns:
+                edges_df = edges_df[edges_df[edge_id_col].isin(allowed_edges)]
+            edge_op = executor.inputs.chain[edge_idx]
+            if not isinstance(edge_op, ASTEdge):
+                continue
+            sem = EdgeSemantics.from_edge(edge_op)
+            left_allowed = local_allowed_nodes.get(left_node_idx)
+            right_allowed = local_allowed_nodes.get(right_node_idx)
             edges_df = filter_multihop_edges_by_endpoints(
                 edges_df,
                 left_allowed,
@@ -167,7 +173,94 @@ def backward_propagate_constraints(
                 src_col,
                 dst_col,
             )
-        else:
+            if edge_id_col and edge_id_col in edges_df.columns:
+                new_edge_ids = series_values(edges_df[edge_id_col])
+                local_allowed_edges[edge_idx] = (
+                    domain_intersect(local_allowed_edges[edge_idx], new_edge_ids)
+                    if edge_idx in local_allowed_edges
+                    else new_edge_ids
+                )
+            new_src_nodes = find_multihop_start_nodes(edges_df, right_allowed, sem, src_col, dst_col)
+            local_allowed_nodes[left_node_idx] = (
+                domain_intersect(local_allowed_nodes[left_node_idx], new_src_nodes)
+                if left_node_idx in local_allowed_nodes
+                else new_src_nodes
+            )
+            if len(edges_df) < original_len:
+                pruned_edges[edge_idx] = edges_df
+        return PathState.from_mutable(local_allowed_nodes, local_allowed_edges, pruned_edges)
+
+    def _intersect_node(node_idx: int, values: DomainT) -> bool:
+        current = local_allowed_nodes.get(node_idx)
+        if current is None:
+            local_allowed_nodes[node_idx] = values
+            return len(values) > 0
+        merged = domain_intersect(current, values)
+        if len(merged) == len(current):
+            return False
+        local_allowed_nodes[node_idx] = merged
+        return True
+
+    def _intersect_edges(edge_idx: int, values: DomainT) -> bool:
+        current = local_allowed_edges.get(edge_idx)
+        if current is None:
+            local_allowed_edges[edge_idx] = values
+            return len(values) > 0
+        merged = domain_intersect(current, values)
+        if len(merged) == len(current):
+            return False
+        local_allowed_edges[edge_idx] = merged
+        return True
+
+    def _endpoint_domains(
+        sem: EdgeSemantics,
+        edges_df: DataFrameT,
+        left_allowed: Optional[DomainT],
+        right_allowed: Optional[DomainT],
+        src_name: str,
+        dst_name: str,
+    ) -> Tuple[DomainT, DomainT]:
+        if len(edges_df) == 0:
+            empty = domain_empty(edges_df)
+            return empty, empty
+        if not sem.is_undirected:
+            start_col, end_col = sem.join_cols(src_name, dst_name)
+            return series_values(edges_df[start_col]), series_values(edges_df[end_col])
+        oriented = sem.orient_edges(edges_df, src_name, dst_name, dedupe=True)
+        if left_allowed is not None:
+            oriented = oriented[oriented[WALK_FROM_COL].isin(left_allowed)]
+        if right_allowed is not None:
+            oriented = oriented[oriented[WALK_TO_COL].isin(right_allowed)]
+        if len(oriented) == 0:
+            empty = domain_empty(edges_df)
+            return empty, empty
+        return series_values(oriented[WALK_FROM_COL]), series_values(oriented[WALK_TO_COL])
+
+    changed = True
+    while changed:
+        changed = False
+        for edge_idx in reversed(relevant_edge_indices):
+            edge_pos = edge_indices.index(edge_idx)
+            left_node_idx = node_indices[edge_pos]
+            right_node_idx = node_indices[edge_pos + 1]
+
+            edges_df = pruned_edges.get(edge_idx)
+            if edges_df is None:
+                edges_df = executor.forward_steps[edge_idx]._edges
+            if edges_df is None:
+                continue
+            original_len = len(edges_df)
+            allowed_edges = local_allowed_edges.get(edge_idx)
+            if allowed_edges is not None and edge_id_col and edge_id_col in edges_df.columns:
+                edges_df = edges_df[edges_df[edge_id_col].isin(allowed_edges)]
+
+            edge_op = executor.inputs.chain[edge_idx]
+            if not isinstance(edge_op, ASTEdge):
+                continue
+            sem = EdgeSemantics.from_edge(edge_op)
+            left_allowed = local_allowed_nodes.get(left_node_idx)
+            right_allowed = local_allowed_nodes.get(right_node_idx)
+
             edges_df = executor._filter_edges_by_allowed_nodes(
                 edges_df,
                 sem,
@@ -177,26 +270,16 @@ def backward_propagate_constraints(
                 right_allowed,
             )
 
-        if edge_id_col and edge_id_col in edges_df.columns:
-            new_edge_ids = series_values(edges_df[edge_id_col])
-            local_allowed_edges[edge_idx] = (
-                domain_intersect(local_allowed_edges[edge_idx], new_edge_ids)
-                if edge_idx in local_allowed_edges
-                else new_edge_ids
-            )
+            if edge_id_col and edge_id_col in edges_df.columns:
+                changed |= _intersect_edges(edge_idx, series_values(edges_df[edge_id_col]))
 
-        if sem.is_multihop:
-            new_src_nodes = find_multihop_start_nodes(edges_df, right_allowed, sem, src_col, dst_col)
-        else:
-            new_src_nodes = sem.start_nodes(edges_df, src_col, dst_col)
-        local_allowed_nodes[left_node_idx] = (
-            domain_intersect(local_allowed_nodes[left_node_idx], new_src_nodes)
-            if left_node_idx in local_allowed_nodes
-            else new_src_nodes
-        )
+            if len(edges_df) < original_len:
+                pruned_edges[edge_idx] = edges_df
+                changed = True
 
-        if len(edges_df) < original_len:
-            pruned_edges[edge_idx] = edges_df
+            new_left, new_right = _endpoint_domains(sem, edges_df, left_allowed, right_allowed, src_col, dst_col)
+            changed |= _intersect_node(left_node_idx, new_left)
+            changed |= _intersect_node(right_node_idx, new_right)
 
     return PathState.from_mutable(local_allowed_nodes, local_allowed_edges, pruned_edges)
 
