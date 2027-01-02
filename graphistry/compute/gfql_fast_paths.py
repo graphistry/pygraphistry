@@ -55,6 +55,7 @@ from graphistry.compute.gfql.agg_types import (
     polars_all_null_agg_literal,
     polars_conform_agg_dtype,
     polars_non_numeric_agg_dtype,
+    polars_sum_expr,
     raise_non_numeric_aggregation,
 )
 from graphistry.compute.gfql.cypher.parser import parse_cypher
@@ -2203,7 +2204,7 @@ def _single_hop_grouped_aggregate_fused_polars(
             agg_exprs.append(pl.col(expr_col).mean().alias(out_alias))
         elif func == "sum":
             agg_exprs.append(
-                polars_conform_agg_dtype(pl.col(expr_col).sum(), func, result_dtype, out_alias))
+                polars_conform_agg_dtype(polars_sum_expr(pl.col(expr_col), result_dtype), func, result_dtype, out_alias))
         elif func == "min":
             agg_exprs.append(pl.col(expr_col).min().alias(out_alias))
         elif func == "max":
@@ -2798,7 +2799,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
                 agg_exprs.append(pl.col(expr_alias).mean().alias(alias))
             elif func == "sum" and expr_alias is not None:
                 agg_exprs.append(
-                    polars_conform_agg_dtype(pl.col(expr_alias).sum(), func, agg_dtype, alias))
+                    polars_conform_agg_dtype(polars_sum_expr(pl.col(expr_alias), agg_dtype), func, agg_dtype, alias))
             elif func == "min" and expr_alias is not None:
                 agg_exprs.append(pl.col(expr_alias).min().alias(alias))
             elif func == "max" and expr_alias is not None:

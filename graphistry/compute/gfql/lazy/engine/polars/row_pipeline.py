@@ -53,6 +53,7 @@ from graphistry.compute.gfql.agg_types import (
     polars_all_null_agg_literal,
     polars_conform_agg_dtype,
     polars_non_numeric_agg_dtype,
+    polars_sum_expr,
     raise_non_numeric_aggregation,
 )
 from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
@@ -2693,7 +2694,7 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
     if func == "count":
         return polars_conform_agg_dtype(col.count().fill_null(0), func, dtype, alias)
     if func == "sum":
-        return polars_conform_agg_dtype(col.sum(), func, dtype, alias)
+        return polars_conform_agg_dtype(polars_sum_expr(col, dtype), func, dtype, alias)
     if func in ("avg", "mean"):
         return col.mean().alias(alias)
     if func == "min":
