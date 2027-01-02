@@ -84,6 +84,7 @@ from graphistry.compute.gfql.row.dispatch import (
 )
 from graphistry.compute.gfql.row.entity_props import (
     LABEL_FLAG_PREFIX,
+    NODE_INTERNAL_COLS,
     edge_property_columns,
     entity_keys_series,
     format_edge_entity_text,
@@ -563,7 +564,17 @@ def _gfql_bridge_cudf_df_to_pandas(work_df: Any) -> Any:
 def _gfql_bridge_cudf_series_to_pandas(values: Any, index: Any) -> Any:
     """Prefer Arrow bridge for cuDF Series host conversion on older RAPIDS releases."""
     if hasattr(values, "to_arrow"):
-        return pd.Series(values.to_arrow().to_pylist(), index=index)
+        items = values.to_arrow().to_pylist()
+        out = pd.Series(items, index=index)
+        if (
+            pd.api.types.is_float_dtype(out.dtype)
+            and pd.api.types.is_integer_dtype(values.dtype)
+            and any(item is not None and abs(item) > _FLOAT64_EXACT_INT_MAX for item in items)
+        ):
+            # Nulls made pandas pick float64, which rounds these integers.
+            exact_dtype = "UInt64" if pd.api.types.is_unsigned_integer_dtype(values.dtype) else "Int64"
+            return pd.Series(items, index=index, dtype=exact_dtype)
+        return out
     if hasattr(values, "to_pandas"):
         out = values.to_pandas()
         if hasattr(out, "index") and len(out) == len(index):
@@ -714,6 +725,45 @@ class RowPipelineMixin:
         if base_graph is None:
             return None
         return cast(Optional[str], base_graph._node)
+
+    def _gfql_carried_node_property(self, table_df: DataFrameT, alias: str, prop: str) -> Optional[SeriesT]:
+        """A property of a node carried as entity text, for the columns that text leaves out.
+
+        Read from the source node table by the key carried beside the text; a key that several
+        source rows share reads null. None when there is no carried key or no such column.
+        """
+        key_col = entity_id_column(alias)
+        if key_col not in table_df.columns:
+            return None
+        node_ids, node_id = table_df[key_col], self._gfql_node_id_column()
+        if prop in (NODE_IDENTITY_COLUMN, node_id):
+            return node_ids
+        base_graph = self._gfql_base_graph()
+        base_nodes = base_graph._nodes if base_graph is not None else None
+        if (
+            prop not in NODE_INTERNAL_COLS
+            or base_nodes is None
+            or node_id is None
+            or node_id not in base_nodes.columns
+            or prop not in base_nodes.columns
+        ):
+            return None
+        source = base_nodes[base_nodes[node_id].isin(node_ids)]
+        source = source[~source[node_id].duplicated(keep=False)]
+        order_col = RowPipelineMixin._gfql_fresh_col_name([node_id], "__gfql_row_order__")
+        value_col = RowPipelineMixin._gfql_fresh_col_name([node_id, order_col], "__gfql_node_value__")
+        keys = node_ids.reset_index(drop=True).to_frame(name=node_id)
+        keys[order_col] = range(len(keys))
+        lookup = source[[node_id]].assign(**{value_col: source[prop]})
+        joined = gfql_merge_preserve_integer_payloads(keys, lookup, on=node_id, how="left", sort=False)
+        if isinstance(joined, pd.DataFrame) and len(lookup):
+            exact_dtypes = RowPipelineMixin._gfql_left_join_exact_int_dtypes(lookup, joined, [node_id])
+            if exact_dtypes:
+                exact = lookup.astype(exact_dtypes)
+                joined = gfql_merge_preserve_integer_payloads(keys, exact, on=node_id, how="left", sort=False)
+        out = joined.sort_values(order_col)[value_col]
+        out.index = table_df.index
+        return out
 
     def _gfql_edge_id_column(self) -> Optional[str]:
         edge_id = self._edge
@@ -1728,11 +1778,9 @@ class RowPipelineMixin:
                 from graphistry.compute.gfql.cypher.reentry.naming import _is_hidden_reentry_property
                 if node.property in table_df.columns and _is_hidden_reentry_property(node.property):
                     return True, table_df[node.property]
-                if (
-                    entity_id_column(alias_name) in table_df.columns
-                    and node.property in (NODE_IDENTITY_COLUMN, self._gfql_node_id_column())
-                ):
-                    return True, table_df[entity_id_column(alias_name)]
+                carried_value = self._gfql_carried_node_property(table_df, alias_name, node.property)
+                if carried_value is not None:
+                    return True, carried_value
                 if alias_name == node.property:
                     restore_col = shadow_restore_column(alias_name)
                     if restore_col in table_df.columns:
@@ -3051,6 +3099,10 @@ class RowPipelineMixin:
                 if key_constant:
                     key_value = key_scalar
             if isinstance(key_value, str):
+                if isinstance(node.value, Identifier):
+                    carried_value = self._gfql_carried_node_property(table_df, node.value.name, key_value)
+                    if carried_value is not None:
+                        return True, carried_value
                 if (
                     isinstance(node.value, Identifier)
                     and (node.value.quoted or "." not in node.value.name)

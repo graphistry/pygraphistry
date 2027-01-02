@@ -102,6 +102,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - On pandas, undirected multi-hop queries now work when the node ID column is named `index` or shares a name with an edge endpoint (#3076).
 
+- **GFQL Cypher `id`, `type` and `labels` after whole-node grouping** (#3254): on pandas and cuDF, node columns with these names read as null once the node went through a grouping, and grouping by them put every row in one group. For example, `MATCH (n) WITH n, count(*) AS c RETURN n.id, n.type, n.labels` now returns the same values as `MATCH (n) RETURN n.id, n.type, n.labels`. If several nodes share a bound key, only those nodes read null. How a whole node is displayed is unchanged.
+- **Integers above 2^53 beside a grouped node's text property on cuDF** (#3254): when the column also held nulls, `engine="cudf"` rounded them, as in `MATCH (n) WITH n, max(n.w) AS m RETURN n.name, m`. They are now exact.
+
 ### Changed
 
 - **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
