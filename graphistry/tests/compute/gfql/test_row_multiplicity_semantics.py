@@ -47,7 +47,9 @@ def _run(query: str, engine: str, edges: Optional[pd.DataFrame] = None) -> pd.Da
     })
     if edges is None:
         edges = pd.DataFrame({"s": [1, 1, 2, 3], "d": [2, 3, 3, 4]})
-    if engine == "polars":
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars", reason="polars-gpu requires RAPIDS")
+    if engine in ("polars", "polars-gpu"):
         g = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
     elif engine == "cudf":
         import cudf as _cudf
@@ -98,6 +100,20 @@ def test_single_endpoint_projection_keeps_multiplicity(query, expected, engine):
     """#1899 item 1: one row per pattern match -- node 1 has two out-edges, so
     its id appears twice; the old node-set projection silently deduplicated."""
     assert _bag(_run(query, engine), "id") == expected
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES + ["polars-gpu"])
+@pytest.mark.parametrize("stage,expected", [
+    ("WITH b, b.name AS t", [(2, "Bob"), (3, "Cat"), (3, "Cat"), (3, "Cat")]),
+    ("WITH b, b.name AS t WHERE t = 'Cat'", [(3, "Cat")] * 3),
+    ("WITH DISTINCT b, b.name AS t", [(2, "Bob"), (3, "Cat")]),
+], ids=["mixed", "filtered", "distinct"])
+def test_mixed_with_keeps_match_rows(stage, expected, engine):
+    """Two parallel 1->3 edges and one 2->3 edge each contribute a Cat row (#3478)."""
+    edges = pd.DataFrame({"s": [1, 1, 1, 2], "d": [2, 3, 3, 3]})
+    df = _run(f"MATCH (a)-->(b) {stage} RETURN b.id AS k, t AS f", engine, edges)
+    assert list(df.columns) == ["k", "f"]
+    assert sorted(df.itertuples(index=False, name=None)) == expected
 
 
 @pytest.mark.parametrize("engine", ENGINES)

@@ -4622,18 +4622,15 @@ def _build_initial_row_scope(
     # by routing through the bindings-row path when multiple MATCH node aliases are
     # referenced together in scalar expressions.
     stage_has_aggregates = bool(stage_aggregate_specs)
-    if (
-        not stage_has_aggregates
-        and len(alias_targets) > 1
-    ):
-        stage_non_aggregate_refs: Set[str] = set()
+    stage_non_aggregate_refs: Set[str] = set()
+    whole_row_refs: Set[str] = set()
+    if not stage_has_aggregates and (len(alias_targets) > 1 or relationship_count > 0):
         for item in stage_clause.items:
             expr_text = item.expression.text
             if expr_text == "*":
                 continue
-            # Keep whole-row alias pipelines on the existing conservative path.
-            # This admission is scoped to multi-alias scalar/property projections.
             if expr_text in alias_targets:
+                whole_row_refs.add(expr_text)
                 continue
             stage_non_aggregate_refs.update(
                 _expr_non_aggregate_match_aliases(
@@ -4671,12 +4668,13 @@ def _build_initial_row_scope(
             order_by=stage_order_by,
             params=params,
             bag_preserving_whole_row_aliases=(
-                {
-                    item.expression.text
-                    for item in stage_clause.items
-                    if item.expression.text in alias_targets
-                }
-                if query.return_is_reentry_carry
+                whole_row_refs
+                if query.return_is_reentry_carry or (
+                    len(whole_row_refs) == 1
+                    and whole_row_refs == stage_non_aggregate_refs
+                    and not stage_clause.distinct
+                    and not any(_clause_has_variable_length_relationship(m) for m in query.matches)
+                )
                 else frozenset()
             ),
         )
