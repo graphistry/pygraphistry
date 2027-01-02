@@ -1,0 +1,1 @@
+- **GFQL OPTIONAL MATCH pruning proof**: added `proofs/lean/OptionalMatchPrune.lean`, showing why pruning OPTIONAL MATCH rows preserves results (including duplicate required rows and unmatched rows).
