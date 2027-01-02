@@ -380,12 +380,12 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         start_node = node.args[1]
         length_node = node.args[2] if len(node.args) == 3 else None
         if not (isinstance(start_node, Literal) and isinstance(start_node.value, int)
-                and not isinstance(start_node.value, bool) and start_node.value >= 0):
+                and not isinstance(start_node.value, bool) and 0 <= start_node.value <= 2147483647):
             return None
         length_val = None
         if length_node is not None:
             if not (isinstance(length_node, Literal) and isinstance(length_node.value, int)
-                    and not isinstance(length_node.value, bool) and length_node.value >= 0):
+                    and not isinstance(length_node.value, bool) and 0 <= length_node.value <= 2147483647):
                 return None
             length_val = length_node.value
         if _expr_output_dtype(args[0]) != pl.String:

@@ -10,7 +10,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- `to_gexf()` raises `ValueError` for a missing bound edge ID, or for two different IDs that would be written as the same text (such as `1` and `"1"`), instead of writing duplicate edge IDs (#3269).
+- `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
+
+### Tests
+
+- **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
+
+### Fixed
+
+- GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
 
 ## [0.63.4] - 2026-12-31
 
@@ -107,6 +115,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [0.63.2] - 2026-12-29
 
 ### Fixed
+
 - **GEXF export rejects node ids that collide as XML text** (#3289): ids such as `1` and `"1"`, or `b"a"` and `"b'a'"`, passed the raw uniqueness check and were both written with the same node `id`, replacing any existing file at the target path with XML the reader then refused. Export now checks the exact text it writes for each node id, keeps the raw duplicate check (`1` vs `True` still rejected), and raises before touching the destination. Ids whose written text differs, such as `b"a"` and `"a"`, still export and round-trip.
 
 - `hypergraph(engine='polars')` and `hypergraph(engine='polars-gpu')` raise a `ValueError` that says the engine is not supported and names `engine='auto'` and `'pandas'` for Polars frames (#1775). They failed with `AttributeError: 'ValueError' object has no attribute 'copy'`.
