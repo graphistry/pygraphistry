@@ -8,12 +8,8 @@
    :width: 200px
    :align: center
 
-GFQL uses vectorized CPU and GPU operations to optimize graph queries on
-dataframes **from 20 edges to nearly 2 billion**. Write queries in Cypher or Python.
-
-In :doc:`single-machine benchmarks <benchmark_graphframes>`, a one-hop query on
-CPU took under a second on 117 million edges and a few seconds on 1.8 billion.
-GPU PageRank finished in seconds on the 117-million-edge graph.
+Query dataframes in Cypher or Python, from 20 edges to :doc:`nearly 2 billion <benchmark_graphframes>`.
+GFQL runs vectorized operations on CPU or GPU.
 
 Choose a Python package
 -----------------------
