@@ -1,8 +1,10 @@
 # graphistry/plugins/spannergraph.py
-import json, time
-from typing import Any, List, Dict, Optional, TYPE_CHECKING
+import json, math, time
+from typing import Any, Dict, Hashable, List, Optional, Set, Tuple, TYPE_CHECKING, Union
 
+import numpy as np
 import pandas as pd
+from graphistry.bolt_util import _keep_clashing_properties
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 from graphistry.plugins_types.spanner_types import (
@@ -17,6 +19,62 @@ else:
     Connection = Any
 
 logger = setup_logger(__name__)
+
+
+_NAN_SENTINEL = object()
+
+
+def _freeze_unhashable(
+    value: Union[Hashable, List[object], Tuple[object, ...], Set[object], Dict[object, object], np.ndarray],
+) -> Hashable:
+    if isinstance(value, list):
+        return (list, tuple(_freeze_unhashable(v) for v in value))
+    if isinstance(value, tuple):
+        return (tuple, tuple(_freeze_unhashable(v) for v in value))
+    if isinstance(value, set):
+        frozen_items = [_freeze_unhashable(v) for v in value]
+        return (set, tuple(sorted(frozen_items, key=lambda x: (type(x).__qualname__, repr(x)))))
+    if isinstance(value, dict):
+        frozen_pairs = [(_freeze_unhashable(k), _freeze_unhashable(v)) for k, v in value.items()]
+        return (dict, tuple(sorted(frozen_pairs, key=lambda kv: (type(kv[0]).__qualname__, repr(kv[0])))))
+    if isinstance(value, np.ndarray):
+        return (np.ndarray, value.shape, str(value.dtype), _freeze_unhashable(value.tolist()))
+    if isinstance(value, (float, np.floating)) and math.isnan(value):
+        return (float, _NAN_SENTINEL)
+    if isinstance(value, Hashable):
+        try:
+            hash(value)
+            return (type(value), value)
+        except TypeError:
+            pass
+    return (object, id(value))
+
+
+def _drop_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
+    try:
+        return df.drop_duplicates()
+    except TypeError:
+        key_df = df.copy()
+        for col in key_df.columns:
+            if key_df[col].dtype == object:
+                key_df[col] = key_df[col].map(_freeze_unhashable)
+        return df.loc[~key_df.duplicated()].copy()
+
+
+def _build_elements_df(
+    base_rows: List[Dict[str, object]],
+    prop_rows: List[Dict[str, object]],
+) -> pd.DataFrame:
+    if not base_rows:
+        return pd.DataFrame()
+    base_df = pd.DataFrame(base_rows)
+    props_df = pd.DataFrame(prop_rows)
+    if not props_df.empty:
+        props_df = _keep_clashing_properties(props_df, base_df.columns)
+        df = pd.concat([base_df, props_df], axis=1)
+    else:
+        df = base_df
+    return _drop_duplicate_rows(df)
 
 class SpannerMixin(Plottable):
     """
@@ -224,10 +282,13 @@ class SpannerMixin(Plottable):
         :rtype: pd.DataFrame
         """
 
-        # rename 'type' to 'type_' if it exists
+        # rename 'type' to a free 'type_' name if it exists
         if "type" in df.columns:
-            df.rename(columns={"type": "type_"}, inplace=True)
-            logger.info("'type' column renamed to 'type_'")
+            renamed = "type_"
+            while renamed in df.columns:
+                renamed = f"{renamed}_"
+            df.rename(columns={"type": renamed}, inplace=True)
+            logger.info(f"'type' column renamed to '{renamed}'")
 
         # check if 'label' column exists before assigning it to 'type'
         if "label" in df.columns:
@@ -251,16 +312,20 @@ class SpannerMixin(Plottable):
         :returns: DataFrame containing node data with properties as columns
         :rtype: pd.DataFrame
         """
-        nodes = [
-            { 
-                "label": node.get("label"), 
-                "identifier": node["identifier"], 
-                **node.get("properties", {})
+        base_rows = [
+            {
+                "label": node.get("label"),
+                "identifier": node["identifier"],
             }
             for entry in json_data
             for node in entry.get("nodes", [])
         ]
-        nodes_df = pd.DataFrame(nodes).drop_duplicates()
+        prop_rows = [
+            node.get("properties") or {}
+            for entry in json_data
+            for node in entry.get("nodes", [])
+        ]
+        nodes_df = _build_elements_df(base_rows, prop_rows)
 
         return SpannerMixin.add_type_from_label_to_df(nodes_df)
 
@@ -276,18 +341,22 @@ class SpannerMixin(Plottable):
         :returns: DataFrame containing edge data with properties as columns
         :rtype: pd.DataFrame
         """
-        edges = [
+        base_rows = [
             {
                 "label": edge.get("label"),
                 "identifier": edge["identifier"],
                 "source": edge["source"],
                 "destination": edge["destination"],
-                **edge.get("properties", {})
             }
             for entry in json_data
             for edge in entry.get("edges", [])
         ]
-        edges_df = pd.DataFrame(edges).drop_duplicates()
+        prop_rows = [
+            edge.get("properties") or {}
+            for entry in json_data
+            for edge in entry.get("edges", [])
+        ]
+        edges_df = _build_elements_df(base_rows, prop_rows)
 
         return SpannerMixin.add_type_from_label_to_df(edges_df)
 

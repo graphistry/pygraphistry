@@ -266,3 +266,245 @@ def _patch_spanner_connect() -> Iterator[Mock]:
         },
     ):
         yield mock_connect
+
+
+from graphistry.plugins.spanner import SpannerMixin
+
+
+class TestSpannerDataFrames:
+    """Unit tests for Spanner node/edge DataFrame conversion."""
+
+    def test_get_edges_df_preserves_clashing_properties(self):
+        json_data = [{
+            "nodes": [],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": {
+                    "source": "wire",
+                    "destination": "savings",
+                    "identifier": "tx-9",
+                    "label": "priority",
+                    "amount": 5,
+                },
+            }],
+        }]
+
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert edges_df["source"].tolist() == ["n1"]
+        assert edges_df["destination"].tolist() == ["n2"]
+        assert edges_df["identifier"].tolist() == ["e1"]
+        assert edges_df["label"].tolist() == ["Transfers"]
+        assert edges_df["type"].tolist() == ["Transfers"]
+        assert edges_df["source_property"].tolist() == ["wire"]
+        assert edges_df["destination_property"].tolist() == ["savings"]
+        assert edges_df["identifier_property"].tolist() == ["tx-9"]
+        assert edges_df["label_property"].tolist() == ["priority"]
+        assert edges_df["amount"].tolist() == [5]
+
+    def test_get_nodes_df_preserves_clashing_properties_and_type_rename(self):
+        json_data = [{
+            "nodes": [
+                {
+                    "label": "Account",
+                    "identifier": "n1",
+                    "properties": {"identifier": "ACC-9", "label": "vip", "type": "checking"},
+                },
+                {
+                    "label": "Account",
+                    "identifier": "n2",
+                    "properties": {"identifier": "ACC-8", "label": "std", "type": "savings"},
+                },
+            ],
+            "edges": [],
+        }]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+
+        assert nodes_df["identifier"].tolist() == ["n1", "n2"]
+        assert nodes_df["label"].tolist() == ["Account", "Account"]
+        assert nodes_df["type"].tolist() == ["Account", "Account"]
+        assert nodes_df["type_"].tolist() == ["checking", "savings"]
+        assert nodes_df["identifier_property"].tolist() == ["ACC-9", "ACC-8"]
+        assert nodes_df["label_property"].tolist() == ["vip", "std"]
+
+    def test_clashing_property_avoids_existing_property_suffix(self):
+        json_data = [{
+            "nodes": [],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": {
+                    "source": "wire",
+                    "source_property": "existing",
+                },
+            }],
+        }]
+
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert edges_df["source"].tolist() == ["n1"]
+        assert edges_df["source_property"].tolist() == ["existing"]
+        assert edges_df["source_property_"].tolist() == ["wire"]
+
+    def test_unhashable_list_and_dict_properties_deduplicated(self):
+        node = {
+            "label": "Account",
+            "identifier": "n1",
+            "properties": {"tags": ["a", "b"], "meta": {"tier": 1}},
+        }
+        edge = {
+            "label": "Transfers",
+            "identifier": "e1",
+            "source": "n1",
+            "destination": "n2",
+            "properties": {"flags": ["fast"], "extra": {"k": "v"}},
+        }
+        json_data = [
+            {"nodes": [node, node], "edges": [edge, edge]},
+            {"nodes": [node], "edges": [edge]},
+        ]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert len(nodes_df) == 1
+        assert nodes_df["tags"].tolist() == [["a", "b"]]
+        assert nodes_df["meta"].tolist() == [{"tier": 1}]
+        assert len(edges_df) == 1
+        assert edges_df["flags"].tolist() == [["fast"]]
+        assert edges_df["extra"].tolist() == [{"k": "v"}]
+
+    def test_empty_and_none_properties(self):
+        empty_nodes = SpannerMixin.get_nodes_df([])
+        empty_edges = SpannerMixin.get_edges_df([])
+        assert empty_nodes.empty
+        assert empty_edges.empty
+
+        json_data = [{
+            "nodes": [{"label": "Account", "identifier": "n1", "properties": None}],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": None,
+            }],
+        }]
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+        edges_df = SpannerMixin.get_edges_df(json_data)
+        assert nodes_df["identifier"].tolist() == ["n1"]
+        assert edges_df["source"].tolist() == ["n1"]
+        assert edges_df["destination"].tolist() == ["n2"]
+
+    def test_type_and_type_underscore_properties_avoid_duplicate_columns(self):
+        json_data = [{
+            "nodes": [{
+                "label": "Account",
+                "identifier": "n1",
+                "properties": {"type": "checking", "type_": "existing_node"},
+            }],
+            "edges": [{
+                "label": "Transfers",
+                "identifier": "e1",
+                "source": "n1",
+                "destination": "n2",
+                "properties": {"type": "wire", "type_": "existing_edge"},
+            }],
+        }]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+        edges_df = SpannerMixin.get_edges_df(json_data)
+
+        assert nodes_df.columns.is_unique
+        assert nodes_df["type"].tolist() == ["Account"]
+        assert nodes_df["type_"].tolist() == ["existing_node"]
+        assert nodes_df["type__"].tolist() == ["checking"]
+
+        assert edges_df.columns.is_unique
+        assert edges_df["type"].tolist() == ["Transfers"]
+        assert edges_df["type_"].tolist() == ["existing_edge"]
+        assert edges_df["type__"].tolist() == ["wire"]
+
+    def test_unhashable_dedup_returns_copy_and_handles_tuple_set_mixed_dict_keys(self):
+        import warnings
+
+        node = {
+            "label": "Account",
+            "identifier": "n1",
+            "properties": {
+                "type": "checking",
+                "tags": ["a", "b"],
+                "pair": (1, ["x"]),
+                "groups": {"g1", "g2"},
+                "mixed": {1: "int_key", "a": "str_key"},
+            },
+        }
+        json_data = [{"nodes": [node, node], "edges": []}]
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            nodes_df = SpannerMixin.get_nodes_df(json_data)
+
+        setting_warnings = [
+            w for w in caught if w.category.__name__ == "SettingWithCopyWarning"
+        ]
+        assert setting_warnings == []
+        assert len(nodes_df) == 1
+        assert nodes_df["type"].tolist() == ["Account"]
+        assert nodes_df["type_"].tolist() == ["checking"]
+        assert nodes_df["tags"].tolist() == [["a", "b"]]
+        assert nodes_df["pair"].tolist() == [(1, ["x"])]
+        assert nodes_df["groups"].tolist() == [{"g1", "g2"}]
+        assert nodes_df["mixed"].tolist() == [{1: "int_key", "a": "str_key"}]
+
+    def test_unhashable_dedup_bool_int_nan_and_custom_objects(self):
+        import numpy as np
+
+        class UnhashableWithSameRepr:
+            __hash__ = None  # type: ignore[assignment]
+
+            def __init__(self, payload: int):
+                self.payload = payload
+
+            def __repr__(self) -> str:
+                return "UnhashableWithSameRepr(...)"
+
+        arr_a = np.arange(2000)
+        arr_b = np.arange(2000)
+        arr_b[1000] = -1
+        obj_a = UnhashableWithSameRepr(1)
+        obj_b = UnhashableWithSameRepr(2)
+
+        json_data = [{
+            "nodes": [
+                # bool vs int inside nested containers must not collide
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [1]}},
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [True]}},
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [0]}},
+                {"label": "Account", "identifier": "n_bool_int", "properties": {"vals": [False]}},
+                # nested NaN rows should deduplicate
+                {"label": "Account", "identifier": "n_nan", "properties": {"vals": [float("nan")]}},
+                {"label": "Account", "identifier": "n_nan", "properties": {"vals": [float("nan")]}},
+                # large np.ndarray whose repr() truncates with '...' must not collapse distinct rows
+                {"label": "Account", "identifier": "n_arr", "properties": {"vals": arr_a}},
+                {"label": "Account", "identifier": "n_arr", "properties": {"vals": arr_a.copy()}},
+                {"label": "Account", "identifier": "n_arr", "properties": {"vals": arr_b}},
+                # custom unhashable objects with identical repr() must not collapse distinct rows
+                {"label": "Account", "identifier": "n_obj", "properties": {"vals": obj_a}},
+                {"label": "Account", "identifier": "n_obj", "properties": {"vals": obj_b}},
+            ],
+            "edges": [],
+        }]
+
+        nodes_df = SpannerMixin.get_nodes_df(json_data)
+
+        assert len(nodes_df[nodes_df["identifier"] == "n_bool_int"]) == 4
+        assert len(nodes_df[nodes_df["identifier"] == "n_nan"]) == 1
+        assert len(nodes_df[nodes_df["identifier"] == "n_arr"]) == 2
+        assert len(nodes_df[nodes_df["identifier"] == "n_obj"]) == 2
