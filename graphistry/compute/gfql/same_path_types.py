@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Dict, Final, FrozenSet, List, Literal, Mapping, Optional, Sequence
 
+from graphistry.compute.gfql.identifiers import render_cypher_identifier
 from graphistry.compute.typing import DataFrameT, DomainT
 
 ComparisonOp = Literal["==", "!=", "<", "<=", ">", ">="]
@@ -139,7 +140,11 @@ def where_to_json(where: Sequence[WhereComparison]) -> List[Dict[str, Dict[str, 
 
 def where_to_row_expr(clause: WhereComparison) -> str:
     op = "=" if clause.op == "==" else "<>" if clause.op == "!=" else clause.op
-    return f"{clause.left.alias}.{clause.left.column} {op} {clause.right.alias}.{clause.right.column}"
+    left, right = (
+        f"{render_cypher_identifier(ref.alias)}.{render_cypher_identifier(ref.column)}"
+        for ref in (clause.left, clause.right)
+    )
+    return f"{left} {op} {right}"
 
 
 @dataclass(frozen=True)
