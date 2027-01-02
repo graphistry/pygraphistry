@@ -11,11 +11,14 @@ from graphistry.compute.gfql.cypher.ast import (
     BooleanExpr,
     CypherQuery,
     ExpressionText,
+    LabelRef,
     LimitClause,
     MatchClause,
     ReturnClause,
     ReturnItem,
     WhereClause,
+    WherePatternPredicate,
+    WherePredicate,
 )
 from graphistry.compute.ast import ASTCall, ASTNode, ASTObject
 from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
@@ -291,3 +294,169 @@ def reject_shortest_path_alias_references_after_follow_on_match(
                 line=order_item.span.line,
                 column=order_item.span.column,
             )
+
+
+def _boolean_expr_has_pattern(expr: BooleanExpr) -> bool:
+    stack: List[BooleanExpr] = [expr]
+    while stack:
+        cur = stack.pop()
+        if cur.pattern is not None:
+            return True
+        if cur.left is not None:
+            stack.append(cur.left)
+        if cur.right is not None:
+            stack.append(cur.right)
+    return False
+
+
+def _required_where_supported_for_row_filter(where: WhereClause) -> bool:
+    if where.expr_tree is not None:
+        return not _boolean_expr_has_pattern(where.expr_tree)
+    for predicate in where.predicates:
+        if isinstance(predicate, WherePatternPredicate) or isinstance(predicate.left, LabelRef):
+            return False
+    return True
+
+
+def optional_shortest_path_required_where_expr(
+    query: CypherQuery,
+    render_predicate: Callable[[WherePredicate], Optional[str]],
+) -> Optional[ExpressionText]:
+    """Combine non-optional MATCH WHERE clauses into one row-filter expression."""
+    wheres = [clause.where for clause in query.matches if not clause.optional and clause.where is not None]
+    if not wheres:
+        return None
+    parts: List[str] = []
+    for where in wheres:
+        if where.expr_tree is not None:
+            if _boolean_expr_has_pattern(where.expr_tree):
+                return None
+            text = boolean_expr_to_text(where.expr_tree).strip()
+            if text:
+                parts.append(text)
+            continue
+        for predicate in where.predicates:
+            if isinstance(predicate, WherePatternPredicate):
+                return None
+            rendered = render_predicate(predicate)
+            if rendered is None:
+                return None
+            parts.append(rendered)
+    if not parts:
+        return None
+    combined = parts[0] if len(parts) == 1 else " and ".join(f"({p})" for p in parts)
+    return ExpressionText(text=combined, span=wheres[-1].span)
+
+
+def optional_shortest_path_where_hop_columns(
+    query: CypherQuery,
+    clause_aliases: Callable[[MatchClause], Set[str]],
+    shortest_path_specs: Callable[[CypherQuery], Dict[str, _ShortestPathAliasSpec]],
+) -> Tuple[str, ...]:
+    """Hop columns to null-extend instead of filtering rows when an OPTIONAL MATCH
+    shortestPath carries a WHERE over already-bound required endpoints."""
+    required = [clause for clause in query.matches if not clause.optional]
+    if not required:
+        return ()
+    if any(clause.where is not None and not _required_where_supported_for_row_filter(clause.where) for clause in required):
+        return ()
+    optional_sp_with_where = [
+        clause
+        for clause in query.matches
+        if clause.optional
+        and clause.where is not None
+        and "shortestPath" in clause.resolved_pattern_alias_kinds
+    ]
+    if len(optional_sp_with_where) != 1:
+        return ()
+    opt_clause = optional_sp_with_where[0]
+    opt_where = opt_clause.where
+    if opt_where is None or query.where is None or query.where.span != opt_where.span:
+        return ()
+    if any(kind != "shortestPath" for kind in opt_clause.resolved_pattern_alias_kinds):
+        return ()
+    required_aliases = required_match_aliases(query, clause_aliases)
+    specs = shortest_path_specs(query)
+    opt_aliases = {
+        alias
+        for alias, kind in zip(
+            opt_clause.pattern_aliases or tuple(None for _ in opt_clause.patterns),
+            opt_clause.resolved_pattern_alias_kinds,
+        )
+        if alias is not None and kind == "shortestPath"
+    }
+    cols: List[str] = []
+    for alias in sorted(opt_aliases):
+        spec = specs.get(alias)
+        if (
+            spec is None
+            or spec.start_alias is None
+            or spec.end_alias is None
+            or spec.start_alias not in required_aliases
+            or spec.end_alias not in required_aliases
+        ):
+            return ()
+        cols.append(f"{spec.end_alias}.{spec.hop_column}")
+    return tuple(cols)
+
+
+def append_shortest_path_where_step(
+    row_steps: List[ASTObject],
+    *,
+    expr: ExpressionText,
+    optional_sp_hop_columns: Tuple[str, ...],
+    render_expr: Callable[[ExpressionText], object],
+    with_fn: Callable[..., ASTObject],
+    where_rows_fn: Callable[..., ASTObject],
+    required_where_expr: Optional[ExpressionText] = None,
+    validate_scope: Optional[Callable[[ExpressionText], None]] = None,
+) -> None:
+    """Append required WHERE row filter (if any) plus null-extending with_() for OPTIONAL shortestPath WHERE."""
+    if optional_sp_hop_columns:
+        if required_where_expr is not None:
+            if validate_scope is not None:
+                validate_scope(required_where_expr)
+            row_steps.append(where_rows_fn(expr=render_expr(required_where_expr)))
+        row_steps.append(
+            with_fn(
+                [
+                    (
+                        col,
+                        render_expr(
+                            ExpressionText(
+                                text=f"CASE WHEN ({expr.text}) THEN {col} ELSE NULL END",
+                                span=expr.span,
+                            )
+                        ),
+                    )
+                    for col in optional_sp_hop_columns
+                ],
+                extend=True,
+            )
+        )
+        return
+    row_steps.append(where_rows_fn(expr=render_expr(expr)))
+
+
+def append_shortest_path_plain_match_filter(
+    row_steps: List[ASTObject],
+    *,
+    query: CypherQuery,
+    binding_rows_active: bool,
+    has_shortest_path: Callable[[CypherQuery], bool],
+    shortest_path_specs: Callable[[CypherQuery], Dict[str, _ShortestPathAliasSpec]],
+    render_expr: Callable[[ExpressionText], object],
+    where_rows_fn: Callable[..., ASTObject],
+) -> None:
+    """openCypher: a PLAIN-MATCH shortestPath with no path drops the row; only
+    OPTIONAL MATCH null-extends."""
+    if not binding_rows_active or not has_shortest_path(query):
+        return
+    if any(clause.optional for clause in query.matches):
+        return
+    for spec in shortest_path_specs(query).values():
+        if spec.end_alias is None:
+            continue
+        expr_text = f"{spec.end_alias}.{spec.hop_column} IS NOT NULL"
+        row_steps.append(where_rows_fn(expr=render_expr(ExpressionText(text=expr_text, span=query.return_.span))))
+
