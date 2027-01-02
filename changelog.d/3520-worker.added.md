@@ -1,0 +1,1 @@
+- Run local GFQL queries in a reusable browser worker with cancellation and retry, e.g. `MATCH (n) RETURN n.id AS id` (#3519, #3520).

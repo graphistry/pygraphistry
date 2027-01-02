@@ -18,11 +18,22 @@ export class PluginLoadError extends Error {
   }
 }
 
+export const capabilities = Object.freeze({
+  runtime: 'pyodide',
+  backends: Object.freeze(['igraph', 'graphblas'])
+})
+
+function checkRuntime(runtime = 'pyodide') {
+  if (runtime !== capabilities.runtime) throw new RangeError('Only the pyodide runtime is available')
+}
+
 export async function createGFQL({
+  runtime,
   indexURL = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
   wheelURL,
   onBackendLoad
 } = {}) {
+  checkRuntime(runtime)
   const root = new URL(indexURL, globalThis.location.href)
   const { loadPyodide } = await import(new URL('pyodide.mjs', root).href)
   const url = path => wheelURL
@@ -89,6 +100,55 @@ query
     },
     dispose() {
       run.destroy()
+    }
+  }
+}
+
+// One active request per worker. Termination interrupts synchronous Python too.
+export function createGFQLWorker({ runtime, indexURL, wheelURL, onBackendLoad } = {}) {
+  checkRuntime(runtime)
+  const options = { indexURL: indexURL && new URL(indexURL, globalThis.location.href).href, wheelURL }
+  let worker, pending, disposed = false, sequence = 0
+
+  function stop(error) {
+    worker?.terminate()
+    worker = undefined
+    pending?.reject(error)
+    pending = undefined
+  }
+
+  function start() {
+    const current = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
+    current.onerror = event => {
+      if (current === worker) stop(new Error(event.message || 'Could not start GFQL worker'))
+    }
+    current.onmessage = ({ data: { id, rows, error, loading } }) => {
+      if (current !== worker || pending?.id !== id) return
+      if (loading) return onBackendLoad?.(loading)
+      if (error?.backend) pending.reject(new PluginLoadError(error.backend, new Error(error.cause)))
+      else if (error) pending.reject(new Error(error.message))
+      else pending.resolve(rows)
+      pending = undefined
+    }
+    return current
+  }
+
+  return {
+    async queryAsync(data, cypher) {
+      if (disposed || pending) {
+        throw new DOMException(disposed ? 'Worker disposed' : 'Query in progress', 'InvalidStateError')
+      }
+      worker ??= start()
+      const id = ++sequence
+      worker.postMessage({ id, data, cypher, options })
+      return new Promise((resolve, reject) => { pending = { id, resolve, reject } })
+    },
+    cancel() {
+      stop(new DOMException('Query cancelled', 'AbortError'))
+    },
+    dispose() {
+      disposed = true
+      stop(new DOMException('Worker disposed', 'AbortError'))
     }
   }
 }

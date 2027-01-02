@@ -13,12 +13,23 @@ export class PluginLoadError extends Error {
   readonly backend: Backend
   readonly cause: unknown
 }
-export function createGFQL(options?: {
+export const capabilities: {
+  readonly runtime: 'pyodide'
+  readonly backends: readonly Backend[]
+}
+export interface GFQLOptions {
+  runtime?: 'pyodide'
   indexURL?: string
   wheelURL?: string
   onBackendLoad?: (backend: Backend) => void
-}): Promise<{
+}
+export function createGFQL(options?: GFQLOptions): Promise<{
   query(data: GraphData, cypher: string): Row[]
   queryAsync(data: GraphData, cypher: string): Promise<Row[]>
   dispose(): void
 }>
+export function createGFQLWorker(options?: GFQLOptions): {
+  queryAsync(data: GraphData, cypher: string): Promise<Row[]>
+  cancel(): void
+  dispose(): void
+}
