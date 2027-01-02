@@ -6,6 +6,12 @@ The changelog format is based on [Keep a Changelog](https://keepachangelog.com/e
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and all PyGraphistry-specific breaking changes are explictly noted here.
 
 ## [Development]
+
+### Fixed
+
+- **GFQL OPTIONAL MATCH over an empty base** (#2765): `MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) RETURN count(*) AS n` on a graph containing only `1 -> 2 -> 3` returned 
+zero rows with no columns instead of one row with `n = 0`; grouped returns also lost their declared columns. The empty base stream now flows through the optional arms and final projection, preserving ungrouped aggregate identities and grouped output schema. The optional arm is dispatched over zero-row frames when no required row can match it, so it is not expanded whatever order its aliases are written in.
+
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
 ### Fixed
