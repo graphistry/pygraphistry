@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, Optional, Set, TYPE_CHECKING, Tuple, Typ
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.lazy import call_mode
+from graphistry.compute.gfql.lazy._plan_trace import _record_off_engine_call
 from graphistry.compute.gfql.call.validation import validate_call_params
 from graphistry.compute.gfql.row.pipeline import (
     execute_row_pipeline_call,
@@ -121,6 +122,7 @@ def _bridge_graph_for_offengine_call(g: Plottable, function: str, engine: Engine
     # unlike ensure_engine_match.
     from graphistry.Engine import graph_frames_to_engine
     bridged = graph_frames_to_engine(g, compute_engine)
+    _record_off_engine_call(function, compute_engine)
     if function not in _OFFENGINE_BRIDGE_WARNED:
         _OFFENGINE_BRIDGE_WARNED.add(function)
         warnings.warn(

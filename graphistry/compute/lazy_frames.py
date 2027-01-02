@@ -43,7 +43,9 @@ def frame_row_count(frame: "AnyFrame") -> int:
 
 def collect_columns(frame: "pl.LazyFrame", columns: List[str]) -> "DataFrameT":
     """Collect only ``columns``; repeated names are read once."""
-    return frame.select(list(dict.fromkeys(columns))).collect()  # type: ignore[return-value, unused-ignore]
+    from graphistry.compute.gfql.lazy import _collect_default
+    selected = frame.select(list(dict.fromkeys(columns)))
+    return _collect_default(selected, "columns")  # type: ignore[return-value, unused-ignore]
 
 
 def with_eager_frames(g: "Plottable") -> "Plottable":

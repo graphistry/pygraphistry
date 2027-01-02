@@ -161,6 +161,41 @@ Three rules cover most decisions:
   execution for submitted lazy plans. It does not guarantee that every query uses the
   GPU. Unsupported GPU plans raise an error.
 
+Inspect Polars scans and collections
+-------------------------------------
+
+To see when GFQL reads a lazy input, run the query locally with
+``include_engine_plans=True``. For example, given a graph whose edges come from
+``pl.scan_parquet("edges.parquet").filter(pl.col("cost") > 1).select("s", "d")``:
+
+.. code-block:: python
+
+   from graphistry import n, e_forward
+
+   report = g.gfql_explain([n(), e_forward(), n()], engine="polars", include_engine_plans=True)
+   print(report["lazy_summary"])
+   for entry in report["engine_plans"]:
+       print(entry["site"], entry["engine"], entry["output_shape"], entry["scans"])
+
+Each ``scans`` item describes a recognized file scan in the optimized plan.
+With four columns on disk, look for ``projected_columns=3`` and ``total_columns=4``:
+Polars needs ``cost`` to filter rows even though the output has only two columns.
+``has_selection=True`` means the scan itself shows a predicate. Plan formatting
+varies by Polars version. Missing annotations do not prove that pushdown failed.
+
+On CPU Polars, ``lazy_summary`` records which inputs started lazy, the engines
+requested and the number of collection attempts. An engine of ``auto`` leaves
+the choice to Polars and its configured affinity. A ``collect_all`` counts once and
+returns a list of shapes. The site distinguishes traversal (``chain``) from
+finishing result rows (``row-finish``). A ``let()`` call can also collect endpoint
+columns to build missing nodes (``columns``) and read the full frame for
+conversion (``to-pandas``). Each ``off_engine_calls`` item names
+the function, its target engine and how many collections preceded the switch.
+
+The query runs once. ``total_ms`` includes plan capture and ``collect_ms`` sums
+the recorded collect times. The summary reuses those plans without reading
+the data again. Raw plans may contain file paths and filter values.
+
 CPU Polars collect engine
 -------------------------
 

@@ -18,8 +18,13 @@ from typing import (
 )
 
 from graphistry.Engine import Engine, EngineAbstractType, POLARS_ENGINES, resolve_engine
-from graphistry.compute.gfql.lazy._plan_trace import EnginePlanEntry as EnginePlanEntry, _polars_plan_trace
+from graphistry.compute.gfql.lazy._plan_trace import (
+    EnginePlanEntry as EnginePlanEntry,
+    LazySummary,
+    _polars_plan_trace,
+)
 from graphistry.compute.gfql.query_types import GFQLQuery
+from graphistry.compute.lazy_frames import is_lazy
 from .api import index_trace, show_indexes
 from .policy import IndexPolicy, validate_index_policy
 from .types import IndexDecisionCode, IndexTraceStep
@@ -29,6 +34,7 @@ if TYPE_CHECKING:
 
 
 class _GfqlExplainEnginePlans(TypedDict, total=False):
+    lazy_summary: LazySummary
     engine_plans: List[EnginePlanEntry]
     total_ms: float
     collect_ms: float
@@ -59,8 +65,14 @@ def gfql_explain(
     resolved_policy: IndexPolicy = validate_index_policy(index_policy) or "use"
     eng = resolve_engine(engine, g)
     resident = show_indexes(g, engine=engine)
+    summary: Optional[LazySummary] = None
+    if include_engine_plans and eng == Engine.POLARS:
+        summary = {
+            "nodes_lazy": is_lazy(g._nodes), "edges_lazy": is_lazy(g._edges),
+            "collect_count": 0, "engines": [], "off_engine_calls": [],
+        }
     trace = (
-        _polars_plan_trace(prefer_gpu=eng == Engine.POLARS_GPU)
+        _polars_plan_trace(prefer_gpu=eng == Engine.POLARS_GPU, summary=summary)
         if include_engine_plans and eng in POLARS_ENGINES
         else nullcontext(None)
     )
@@ -104,4 +116,6 @@ def gfql_explain(
         report["engine_plans"] = engine_plans
         report["total_ms"] = total_ms
         report["collect_ms"] = sum(entry["elapsed_ms"] for entry in engine_plans)
+        if summary is not None:
+            report["lazy_summary"] = summary
     return report
