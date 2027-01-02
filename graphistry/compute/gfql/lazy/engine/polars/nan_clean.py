@@ -33,7 +33,7 @@ from graphistry.compute.gfql.cache_registry import register_clearable_dict as _r
 _register_clearable("_nan_free_frame_id_cache", _nan_free_frame_id_cache)
 
 
-def _pl_nan_to_null(df: "PolarsFrame") -> "PolarsFrame":
+def _pl_nan_to_null(df: "PolarsFrame", *, gpu: bool = False) -> "PolarsFrame":
     """Convert NaN -> null in float columns of a polars frame.
 
     Takes/returns the ``PolarsFrame`` UNION rather than the constrained ``PolarsT`` TypeVar
@@ -47,7 +47,8 @@ def _pl_nan_to_null(df: "PolarsFrame") -> "PolarsFrame":
     polars / Arrow / cuDF input carrying genuine NaN is treated as MISSING like the pandas
     oracle (which skipna/dropna's NaN). No-op when there are no float columns.
 
-    Identity-stable: an eager DataFrame is probed for real NaN (``is_nan().any()`` per
+    On GPU, normalize float columns in one strict lazy plan. Null counts determine whether
+    the original frame can be reused. On CPU, an eager DataFrame is probed for real NaN (``is_nan().any()`` per
     float column); a clean frame is returned UNCHANGED (same object) and its verdict
     cached (sound under the immutability contract above; ``gfql_clear_caches()`` flushes
     it). Only columns that genuinely carry NaN are rewritten -- values identical to the
@@ -61,6 +62,15 @@ def _pl_nan_to_null(df: "PolarsFrame") -> "PolarsFrame":
     if not float_cols:
         return df
     if isinstance(df, pl.DataFrame):
+        from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect_active, target_mode
+        if gpu or active_target() == ExecutionTarget.GPU:
+            with target_mode(ExecutionTarget.GPU):
+                cleaned = collect_active(df.lazy().with_columns([pl.col(c).fill_nan(None) for c in float_cols]))
+            # fill_nan only adds nulls. Compare validity counts to preserve clean-frame identity.
+            if all(df.get_column(c).null_count() == cleaned.get_column(c).null_count() for c in float_cols):
+                cleaned = df
+            _mark_pl_nan_clean(cleaned)
+            return cleaned
         nan_cols = [c for c in float_cols if df.get_column(c).is_nan().any()]
         if not nan_cols:
             _mark_pl_nan_clean(df)

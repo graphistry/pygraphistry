@@ -206,12 +206,13 @@ uv run python benchmarks/gfql/where_opt_matrix.py \
 
 The benchmark runs one GFQL call on a graph already in memory. The first
 filter keeps edges touching high-degree nodes. Undirected PageRank scores
-the resulting graph. The final filter uses `nodeQuantile` to keep edges
-touching nodes at or above the requested score percentile.
+the resulting graph. The final block uses `WITH percentileCont` to
+compute the cutoff from one score per node before matching edges. It keeps
+edges touching nodes at or above the cutoff, including ties.
 
 The CPU uses pandas and GraphBLAS with damping 0.85. The GPU uses cuDF
 and cuGraph with alpha 0.85, up to 100 iterations and tolerance 1e-6. The
-`single-gfql-node-quantile` profile reports the total time for the call.
+`single-gfql-percentile-cont` profile reports the total time for the call.
 The examples print results to the terminal.
 
 For CPU runs, install the GraphBLAS extra from the repository root with

@@ -1,0 +1,1 @@
+- The GFQL PageRank benchmark now runs both filters and PageRank in one call on CPU and GPU. It reports the total call time instead of separate stage times.

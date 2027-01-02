@@ -116,7 +116,7 @@ def pagerank_write_config(engine: str) -> str:
 
 
 def full_pipeline_query(engine: str) -> str:
-    """Full 3-stage pipeline as one expression with a dynamic nodeQuantile cutoff."""
+    """Full 3-stage pipeline as one expression with a percentileCont cutoff over scored nodes."""
     backend = backend_name(engine)
     return (
         "GRAPH g1 = GRAPH { "
@@ -128,14 +128,14 @@ def full_pipeline_query(engine: str) -> str:
         f"CALL graphistry.{backend}.pagerank.write({pagerank_write_config(engine)}) "
         "} "
         "GRAPH { "
-        "USE g2 "
-        "MATCH (n)-[e]-(m) "
-        "WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) "
+        "USE g2 MATCH (s) "
+        "WITH percentileCont(s.pagerank, $pagerank_quantile) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE n.pagerank >= cutoff "
         "}"
     )
 
 
-PROFILE = "single-gfql-node-quantile"
+PROFILE = "single-gfql-percentile-cont"
 
 
 def run_pipeline_once(g, engine: str, degree_cutoff: float, pagerank_quantile: float):

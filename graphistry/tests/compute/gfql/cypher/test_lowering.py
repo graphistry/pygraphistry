@@ -9558,18 +9558,18 @@ def test_cypher_to_gfql_rejects_union_programs() -> None:
     ("query", "expected_nodes", "expected_edges"),
     [
         (
-            "GRAPH { MATCH (n) WHERE n.score >= nodeQuantile(n.score, 1) }",
+            "GRAPH { MATCH (s) WITH percentileCont(s.score, 1) AS cutoff MATCH (n) WHERE n.score >= cutoff }",
             {"c"},
             [],
         ),
         (
-            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.score, 1) }",
+            "GRAPH { MATCH (s) WITH percentileCont(s.score, 1) AS cutoff MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
             {"b", "c"},
             [("b", "c")],
         ),
     ],
 )
-def test_cypher_to_gfql_rejects_node_quantile_graph_residuals(
+def test_cypher_to_gfql_rejects_percentile_cont_graph_residuals(
     helper, query, expected_nodes, expected_edges
 ) -> None:
     graph = _mk_score_path_graph()

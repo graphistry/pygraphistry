@@ -174,9 +174,9 @@ def _coerce_input_formats(g: "Plottable", engine: Engine) -> "Plottable":
         from graphistry.Engine import is_polars_df
         from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
         if g._edges is not None and is_polars_df(g._edges):
-            g = g.edges(_pl_nan_to_null(g._edges), g._source, g._destination)
+            g = g.edges(_pl_nan_to_null(g._edges, gpu=engine == Engine.POLARS_GPU), g._source, g._destination)
         if g._nodes is not None and is_polars_df(g._nodes):
-            g = g.nodes(_pl_nan_to_null(g._nodes), g._node)
+            g = g.nodes(_pl_nan_to_null(g._nodes, gpu=engine == Engine.POLARS_GPU), g._node)
         # Restore source category names cleared by table rebinding.
         if source_categorical_columns is not None:
             result = g.bind()

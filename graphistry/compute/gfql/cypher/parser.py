@@ -92,6 +92,7 @@ graph_constructor_body: graph_constructor_item+
 graph_constructor_item: match_clause
                       | call_clause
                       | use_clause
+                      | with_stage
 
 use_clause: "USE"i NAME
 
@@ -1986,9 +1987,104 @@ def _build_transformer(source: str) -> _TransformerLike:
         def graph_constructor_body(self, meta: Any, items: Sequence[Any]) -> Any:
             return list(items)
 
+        def _graph_constructor_second_match_vars(self, match_clause: MatchClause) -> "set[str]":
+            names: "set[str]" = set()
+            for pattern in match_clause.patterns:
+                for element in pattern:
+                    if isinstance(element, (NodePattern, RelationshipPattern)) and element.variable:
+                        names.add(element.variable)
+            for alias in match_clause.pattern_aliases:
+                if alias:
+                    names.add(alias)
+            return names
+
+        def _validate_graph_constructor_with_body(
+            self, body_items: Sequence[Union[MatchClause, CallClause, UseClause, ProjectionStage]]
+        ) -> None:
+            """Order guard for GRAPH { ... WITH ... } constructors, BEFORE normalization.
+
+            The collector below loses clause order and hoists WHERE from either MATCH;
+            validate the original ordered body first so mis-scoped forms fail closed:
+            ``[USE]? MATCH (s) WITH <scalar aggregate> MATCH ... WHERE ...``.
+            """
+            actual: List[str] = []
+            with_span: Optional[SourceSpan] = None
+            for item in body_items:
+                if isinstance(item, UseClause):
+                    actual.append("use")
+                elif isinstance(item, MatchClause):
+                    actual.append("match")
+                elif isinstance(item, ProjectionStage):
+                    actual.append("with")
+                    with_span = item.span
+                elif isinstance(item, CallClause):
+                    actual.append("call")
+                else:
+                    actual.append("other")
+            expected = ["match", "with", "match"]
+            if actual[:1] == ["use"]:
+                expected = ["use"] + expected
+            if actual != expected:
+                line = with_span.line if with_span is not None else 1
+                column = with_span.column if with_span is not None else 1
+                if actual.count("with") > 1:
+                    message = "Only one WITH stage is allowed inside a graph constructor"
+                elif "call" in actual:
+                    message = "CALL cannot be combined with WITH inside a graph constructor"
+                elif actual and actual[0] == "with":
+                    message = (
+                        "WITH cannot be the first clause inside a graph constructor; "
+                        "use [USE]? MATCH (s) WITH ... MATCH ..."
+                    )
+                elif actual and actual[-1] == "with":
+                    message = "WITH must be followed by a MATCH inside a graph constructor"
+                elif "use" in actual[1:]:
+                    message = "USE must appear first inside a graph constructor with a WITH stage"
+                else:
+                    message = "GRAPH WITH threshold requires exactly: [USE]? MATCH (s) WITH ... MATCH ..."
+                raise _to_syntax_error(message, line=line, column=column)
+            match_items = [item for item in body_items if isinstance(item, MatchClause)]
+            first_match, second_match = match_items[0], match_items[1]
+            if first_match.where is not None:
+                raise _to_syntax_error(
+                    "WHERE is not allowed on the first MATCH of a GRAPH WITH constructor; "
+                    "put it on the second MATCH",
+                    line=first_match.where.span.line, column=first_match.where.span.column,
+                )
+            stage = next(item for item in body_items if isinstance(item, ProjectionStage))
+            clause = stage.clause
+            if clause.distinct:
+                raise _to_syntax_error(
+                    "GRAPH WITH threshold must be an ungrouped scalar aggregate WITH (no DISTINCT)",
+                    line=stage.span.line, column=stage.span.column,
+                )
+            if len(clause.items) != 1:
+                raise _to_syntax_error(
+                    "GRAPH WITH threshold must project exactly one item",
+                    line=stage.span.line, column=stage.span.column,
+                )
+            if (
+                stage.where is not None
+                or stage.order_by is not None
+                or stage.skip is not None
+                or stage.limit is not None
+            ):
+                raise _to_syntax_error(
+                    "GRAPH WITH threshold does not support WITH modifiers (WHERE/ORDER BY/SKIP/LIMIT)",
+                    line=stage.span.line, column=stage.span.column,
+                )
+            cutoff_alias = clause.items[0].alias
+            if cutoff_alias is not None and cutoff_alias in self._graph_constructor_second_match_vars(second_match):
+                raise _to_syntax_error(
+                    f"WITH alias '{cutoff_alias}' collides with a second MATCH variable in the GRAPH constructor",
+                    line=stage.span.line, column=stage.span.column,
+                )
+
         def graph_constructor(self, meta: Any, items: Sequence[Any]) -> GraphConstructor:
             span = _span_from_meta(meta)
             body_items = items[0] if items and isinstance(items[0], list) else list(items)
+            if any(isinstance(item, ProjectionStage) for item in body_items):
+                self._validate_graph_constructor_with_body(body_items)
             # WHERE is bundled onto its MATCH by the grammar; a constructor allows
             # at most one, held here as the constructor's single top-level WHERE
             # (matches themselves carry none).
@@ -1996,6 +2092,7 @@ def _build_transformer(source: str) -> _TransformerLike:
             where: Optional[WhereClause] = None
             use: Optional[UseClause] = None
             call: Optional[CallClause] = None
+            with_stage: Optional[ProjectionStage] = None
             for item in body_items:
                 if isinstance(item, MatchClause):
                     if call is not None:
@@ -2038,6 +2135,13 @@ def _build_transformer(source: str) -> _TransformerLike:
                             line=item.span.line, column=item.span.column,
                         )
                     use = item
+                elif isinstance(item, ProjectionStage):
+                    if with_stage is not None:
+                        raise _to_syntax_error(
+                            "Only one WITH stage is allowed inside a graph constructor",
+                            line=item.span.line, column=item.span.column,
+                        )
+                    with_stage = item
                 else:
                     raise _to_syntax_error(
                         "Only MATCH, WHERE, CALL, and USE clauses are allowed inside a graph constructor",
@@ -2054,6 +2158,7 @@ def _build_transformer(source: str) -> _TransformerLike:
                 use=use,
                 span=span,
                 call=call,
+                with_stage=with_stage,
             )
 
         def graph_binding(self, meta: Any, items: Sequence[Any]) -> GraphBinding:

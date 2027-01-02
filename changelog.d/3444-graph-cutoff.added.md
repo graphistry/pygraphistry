@@ -1,0 +1,1 @@
+- **GFQL graph-scope `WITH` cutoff filters**: `GRAPH { USE g MATCH (s) WITH avg(s.price) AS cutoff MATCH (n)-[e]-(m) WHERE n.price > cutoff }` derives a graph-wide cutoff and applies it in the same query, so filtering by a computed threshold does not require a separate calculation step.

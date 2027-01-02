@@ -70,6 +70,9 @@ def _semi(df: "PolarsT", ids_df: "PolarsT", df_col: str, id_col: str) -> "Polars
     The key frame is deliberately NOT deduplicated; ``test_semi_join_key_frame.py``
     pins why that is safe.
     """
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect_active
+    if active_target() == ExecutionTarget.GPU and not is_lazy(df):
+        return collect_active(df.lazy().join(ids_df.lazy().select(id_col), left_on=df_col, right_on=id_col, how="semi"))
     return df.join(ids_df.select(id_col), left_on=df_col, right_on=id_col, how="semi")
 
 
@@ -318,8 +321,14 @@ def _exec(op: ASTObject, g: Plottable, prev_wf: Optional[Any], target_wf: Option
             min_hops_label_policy=True,
         )
         if op._name is not None:
+            from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect_active
+            marker = pl.lit(True).alias(op._name)
+            edges = g_step._edges
+            marked = (collect_active(edges.lazy().with_columns(marker))
+                      if active_target() == ExecutionTarget.GPU and not is_lazy(edges)
+                      else edges.with_columns(marker))
             g_step = g_step.edges(
-                g_step._edges.with_columns(pl.lit(True).alias(op._name)),
+                marked,
                 g._source, g._destination,
             )
         return g_step

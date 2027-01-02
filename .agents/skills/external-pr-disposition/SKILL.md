@@ -37,8 +37,8 @@ Record the request URL, UTC time and follow-up date. Include an agent-assisted [
 3. **Run cheap intake gates ("shibboleths") and auto-bounce before deep review or owner disposition.**
    Under standing maintainer authority (`🤖`-attributed, screened `PASS` heads only, exact-SHA verified), bounce early without burning multi-wave tokens or maintainer attention when a fork PR:
    - targets `master` or `main` instead of `develop` (ask to retarget/rebase onto `develop` and double-check all review acceptance criteria in `CONTRIBUTING.md`, `.github/pull_request_template.md`, and `.agents/skills/contribute/SKILL.md`; keep CI held until rebased);
-   - is missing tests (0 test files changed for code requiring coverage) or missing/misplaced `CHANGELOG.md` (must be under `## [Development]`, leaving released sections untouched);
-     The [fragment pilot](../../../changelog.d/README.md) aims to reduce merge conflicts. Keep the Development requirement and never ask contributors to file the same note twice.
+   - is missing tests (0 test files changed for code requiring coverage) or lacks a release note.
+     Accept a valid [fragment](../../../changelog.d/README.md) or an entry under `[Development]` in `CHANGELOG.md`. Never require conversion or both formats. Leave released sections untouched.
    - touches a database/connector plugin without reproducible real-DB or official local Docker emulator e2e evidence (mocks alone cannot pass; external local harness PRs are `Dockerfile` + `README.md` only—no bash/GHA scripts);
    - changes GPU behavior without real GPU hardware evidence; or
    - has an adversarial-confirmed `[BLOCKER]` defect with a minimal reproducer and expected result.
@@ -338,6 +338,12 @@ messages, permissions and review limits.
 
 ## Output Rules (Strict)
 
+- **Do not abbreviate formal dispositions in chat.** After the decision table, give the
+  full per-PR template in chat, even for repeat decisions or requests for another review
+  wave. Links and attachments may supplement the sections but cannot replace them.
+- For performance-sensitive changes, explain the risk and distinguish current-head
+  measurements from earlier results. Cover Airlines, Bluesky, LDBC and GraphBench.
+  Mark missing runs `NOT RUN` and explain why any workload is `N/A`.
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
   groups, or cross-references. A maintainer must be able to read a single PR's block and
   decide without opening any other file.

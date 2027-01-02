@@ -55,10 +55,12 @@ def test_full_pipeline_query_shapes() -> None:
     assert "alpha: 0.85" in cudf_query and "max_iter: 100" in cudf_query
     assert "tol: 1.0e-6" in cudf_query
     for query in (pandas_query, cudf_query):
-        assert query.count("nodeQuantile(n.pagerank, $pagerank_quantile)") == 1
+        assert query.count("percentileCont(s.pagerank, $pagerank_quantile)") == 1
+        assert "nodeQuantile" not in query
         assert query.count("GRAPH g1 = GRAPH {") == 1
         assert query.count("GRAPH g2 = GRAPH {") == 1
-        assert "USE g2 MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile" in query
+        assert ("USE g2 MATCH (s) WITH percentileCont(s.pagerank, $pagerank_quantile) AS cutoff "
+                "MATCH (n)-[e]-(m) WHERE n.pagerank >= cutoff") in query
         assert "$degree_cutoff" in query and "$pagerank_quantile" in query
 
 
@@ -115,7 +117,7 @@ def test_benchmark_profile_and_no_stage_fields(monkeypatch) -> None:
 
     res = _MOD.benchmark("twitter", "pandas", 0.99, 0.99, Path("/tmp"), runs=1, warmup=0)
 
-    assert res["profile"] == _MOD.PROFILE
+    assert res["profile"] == "single-gfql-percentile-cont"
     for stale in ("search_enrich_median_s", "gfql_filter2_median_s", "cold_total_first_s"):
         assert stale not in res
     assert res["pipeline_total_median_s"] == 0.5

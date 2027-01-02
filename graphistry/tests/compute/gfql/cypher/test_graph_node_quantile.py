@@ -1,6 +1,7 @@
-"""Focused tests for the provisional graph-local nodeQuantile(...) GRAPH filter.
+"""Focused tests for the graph-scope WITH percentileCont cutoff GRAPH filter.
 
-Shape: ``GRAPH { MATCH (n)-[e]-(m) WHERE n.<prop> >= nodeQuantile(n.<prop>, $q) }``.
+Shape: ``GRAPH { MATCH (s) WITH percentileCont(s.<prop>, $q) AS cutoff
+MATCH (n)-[e]-(m) WHERE n.<prop> >= cutoff }``.
 The threshold is computed once from the resolved target graph's native node series
 before the chain runs; the filter then behaves like the scalar ``>=`` filter.
 """
@@ -31,7 +32,8 @@ def _mk_graph(nodes: pd.DataFrame, edges: pd.DataFrame):
 
 def _q_query(prop: str = "score", op: str = ">=") -> str:
     return (
-        f"GRAPH {{ MATCH (n)-[e]-(m) WHERE n.{prop} {op} nodeQuantile(n.{prop}, $q) }}"
+        f"GRAPH {{ MATCH (s) WITH percentileCont(s.{prop}, $q) AS cutoff "
+        f"MATCH (n)-[e]-(m) WHERE n.{prop} {op} cutoff }}"
     )
 
 
@@ -170,27 +172,59 @@ def test_node_quantile_missing_param() -> None:
 
 def test_node_quantile_unsupported_shapes() -> None:
     g = _graph_with_ties()
-    # Strict '>' is not the supported inclusive shape.
-    with pytest.raises(GFQLValidationError, match="nodeQuantile"):
-        g.gfql(_q_query(op=">"), params={"q": 0.5})
-    # Different property in the call.
-    with pytest.raises(GFQLValidationError, match="same node alias and property"):
+    # The six Cypher comparisons are supported; '!=' is not broadened into this form.
+    with pytest.raises(GFQLValidationError, match="single '<node>.<property> <op> <cutoff>' comparison"):
         g.gfql(
-            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.other, $q) }",
+            "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff "
+            "MATCH (n)-[e]-(m) WHERE n.score != cutoff }",
             params={"q": 0.5},
         )
-    # Different alias in the call is rejected as a multi-alias residual predicate.
-    with pytest.raises(GFQLValidationError, match="exactly one node or edge alias"):
+    # percentileCont must reference the source MATCH alias.
+    with pytest.raises(GFQLValidationError, match="first MATCH's node alias"):
         g.gfql(
-            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(m.score, $q) }",
+            "GRAPH { MATCH (s) WITH percentileCont(m.score, $q) AS cutoff "
+            "MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
             params={"q": 0.5},
         )
     # Combining with another predicate is not supported.
-    with pytest.raises(GFQLValidationError, match="nodeQuantile"):
+    with pytest.raises(GFQLValidationError, match="single '<node>.<property> <op> <cutoff>' comparison"):
         g.gfql(
-            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.score, $q) "
-            "AND n.score > 0 }",
+            "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff "
+            "MATCH (n)-[e]-(m) WHERE n.score >= cutoff AND n.score > 0 }",
             params={"q": 0.5},
+        )
+    # The retired nodeQuantile(...) surface is never accepted (default unsupported rejection).
+    with pytest.raises(GFQLValidationError, match="single-node GRAPH MATCH masks"):
+        g.gfql(
+            "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.score, $q) }",
+            params={"q": 0.5},
+        )
+    with pytest.raises(ValueError, match="unsupported function") as exc_info:
+        g.gfql(
+            "GRAPH { MATCH (n) WHERE n.score >= nodeQuantile(n.score, $q) }",
+            params={"q": 0.5},
+        )
+    assert "nodequantile" in str(exc_info.value).lower()
+
+
+def test_graph_with_quantile_rejects_source_match_modifiers() -> None:
+    source_forms = [
+        ("OPTIONAL MATCH (s)", "plain unfiltered single-node MATCH"),
+        ("MATCH (s:Node)", "bind one bare unfiltered node"),
+        ("MATCH (s {score: 1.0})", "bind one bare unfiltered node"),
+        ("MATCH p=(s)", "cannot bind a path alias"),
+    ]
+    for source, match in source_forms:
+        with pytest.raises(GFQLValidationError, match=match):
+            _compile(
+                f"GRAPH {{ {source} WITH percentileCont(s.score, 0.5) AS cutoff "
+                "MATCH (n) WHERE n.score >= cutoff }"
+            )
+    # WHERE on the first MATCH is rejected before normalization can hoist it.
+    with pytest.raises(GFQLValidationError, match="WHERE is not allowed on the first MATCH"):
+        _compile(
+            "GRAPH { MATCH (s) WHERE s.score > 0 WITH percentileCont(s.score, 0.5) AS cutoff "
+            "MATCH (n) WHERE n.score >= cutoff }"
         )
 
 
@@ -198,7 +232,7 @@ def test_node_quantile_nonnumeric_and_null_columns() -> None:
     edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
 
     nonnumeric = _mk_graph(pd.DataFrame({"id": ["a", "b", "c"], "score": ["x", "y", "z"]}), edges)
-    with pytest.raises(GFQLValidationError, match="nodeQuantile"):
+    with pytest.raises(GFQLValidationError, match="percentileCont cutoff"):
         nonnumeric.gfql(_q_query(), params={"q": 0.5})
 
     all_null = _mk_graph(
@@ -219,8 +253,8 @@ def test_node_quantile_rejects_combining_with_same_property_filter() -> None:
     g = _graph_with_ties()
     with pytest.raises(GFQLValidationError, match="cannot be combined"):
         g.gfql(
-            "GRAPH { MATCH (n {score: 0.5})-[e]-(m) "
-            "WHERE n.score >= nodeQuantile(n.score, $q) }",
+            "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff "
+            "MATCH (n {score: 0.5})-[e]-(m) WHERE n.score >= cutoff }",
             params={"q": 0.5},
         )
 
@@ -332,21 +366,21 @@ def test_node_quantile_declines_on_polars() -> None:
 def test_node_quantile_edge_residual_fails_at_compile_time() -> None:
     with pytest.raises(GFQLValidationError) as exc_info:
         _compile(
-            "GRAPH { MATCH (a)-[e]->(b) "
-            "WHERE e.score >= nodeQuantile(e.score, 0.5) }"
+            "GRAPH { MATCH (s) WITH percentileCont(s.score, 0.5) AS cutoff "
+            "MATCH (a)-[e]->(b) WHERE e.score >= cutoff }"
         )
     assert exc_info.value.code == ErrorCode.E108
-    assert "nodeQuantile" in str(exc_info.value)
+    assert "node alias from the second MATCH" in str(exc_info.value)
 
 
 def test_node_quantile_with_search_any_prefilter_fails_at_compile_time() -> None:
     with pytest.raises(GFQLValidationError) as exc_info:
         _compile(
-            "GRAPH { MATCH (a) WHERE searchAny(a, 'l') "
-            "AND a.score >= nodeQuantile(a.score, 0.5) }"
+            "GRAPH { MATCH (s) WITH percentileCont(s.score, 0.5) AS cutoff "
+            "MATCH (a) WHERE searchAny(a, 'l') AND a.score >= cutoff }"
         )
     assert exc_info.value.code == ErrorCode.E108
-    assert "nodeQuantile" in str(exc_info.value)
+    assert "single '<node>.<property> <op> <cutoff>' comparison" in str(exc_info.value)
 
 
 def test_node_quantile_string_literals_still_compile_as_scalar_residuals() -> None:
@@ -355,14 +389,14 @@ def test_node_quantile_string_literals_still_compile_as_scalar_residuals() -> No
         "WHERE a.name = 'nodeQuantile(a.score, 0.5)' OR a.score IS NULL }"
     )
     assert len(node_compiled.graph_residual_filters) == 1
-    assert node_compiled.graph_residual_filters[0].deferred_node_quantile is None
+    assert node_compiled.graph_residual_filters[0].deferred_node_threshold is None
 
     edge_compiled = _compile(
         "GRAPH { MATCH (a)-[e]->(b) "
         "WHERE e.label = 'nodeQuantile(e.score, 0.5)' OR e.score IS NULL }"
     )
     assert len(edge_compiled.graph_residual_filters) == 1
-    assert edge_compiled.graph_residual_filters[0].deferred_node_quantile is None
+    assert edge_compiled.graph_residual_filters[0].deferred_node_threshold is None
 
 
 def test_scalar_graph_residuals_still_compile() -> None:
@@ -475,6 +509,88 @@ def test_integer_quantile_rejects_unsafe_higher_float(monkeypatch, unsafe_value)
     assert exc_info.value.code == ErrorCode.E108
 
 
+def test_percentile_cont_cutoff_use_bound_graph_threshold() -> None:
+    g = _graph_with_ties()
+    query = (
+        "GRAPH g2 = GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= $floor } "
+        "GRAPH { USE g2 MATCH (s) WITH percentileCont(s.score, $q) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE n.score >= cutoff }"
+    )
+    got = g.gfql(query, params={"floor": 0.2, "q": 0.5})
+    enriched = g.gfql(
+        "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= $floor }", params={"floor": 0.2}
+    )
+    cutoff = float(enriched._nodes["score"].quantile(0.5))
+    ref = enriched.gfql(_scalar_query(), params={"cutoff": cutoff})
+    assert _result_sets(got) == _result_sets(ref)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "GRAPH { WITH percentileCont(s.score, $q) AS cutoff MATCH (s) MATCH (n) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff }",
+        "GRAPH { MATCH (s) WHERE s.score > 0 WITH percentileCont(s.score, $q) AS cutoff MATCH (n) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff MATCH (n) WHERE n.score >= cutoff USE g1 }",
+        "GRAPH { CALL graphistry.degree.write() WITH percentileCont(s.score, $q) AS cutoff MATCH (n) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH DISTINCT percentileCont(s.score, $q) AS cutoff MATCH (n) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff WHERE cutoff > 0 MATCH (n) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff LIMIT 1 MATCH (n) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff, s.score AS other MATCH (n) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff MATCH (n)-[cutoff]-(m) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff MATCH (n)-[e]-(cutoff) WHERE n.score >= cutoff }",
+    ],
+)
+def test_percentile_cont_cutoff_order_and_modifier_guards(query) -> None:
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError) as exc_info:
+        g.gfql(query, params={"q": 0.5})
+    assert exc_info.value.code in (ErrorCode.E107, ErrorCode.E108)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "GRAPH { MATCH (s:Person) WITH percentileCont(s.score, $q) AS cutoff MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s {score: 1}) WITH percentileCont(s.score, $q) AS cutoff MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH (s)-[r]->(t) WITH percentileCont(s.score, $q) AS cutoff MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH () WITH percentileCont(s.score, $q) AS cutoff MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
+        "GRAPH { MATCH p = (s) WITH percentileCont(s.score, $q) AS cutoff MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
+    ],
+)
+def test_percentile_cont_cutoff_first_match_must_be_bare_single_node(query) -> None:
+    g = _graph_with_ties()
+    with pytest.raises(GFQLValidationError) as exc_info:
+        g.gfql(query, params={"q": 0.5})
+    assert exc_info.value.code == ErrorCode.E108
+
+
+def test_percentile_cont_cutoff_same_physical_path_single_quantile(monkeypatch) -> None:
+    g = _graph_with_ties()
+    compiled = compile_cypher_query(parse_cypher(_q_query()), params={"q": 0.5})
+    assert len(compiled.graph_residual_filters) == 1
+    spec = compiled.graph_residual_filters[0].deferred_node_threshold
+    assert spec is not None
+    assert (spec.alias, spec.source_property, spec.target_property, spec.aggregate, spec.op, spec.quantile) == (
+        "n", "score", "score", "percentileCont", ">=", 0.5)
+    assert [type(op).__name__ for op in compiled.chain.chain] == ["ASTNode", "ASTEdgeUndirected", "ASTNode"]
+
+    calls = []
+    real_quantile = pd.Series.quantile
+
+    def counting_quantile(self, *args, **kwargs):
+        calls.append(1)
+        return real_quantile(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "quantile", counting_quantile)
+    got = g.gfql(_q_query(), params={"q": 0.5})
+    assert len(calls) == 1
+    monkeypatch.undo()
+    want = g.gfql(_scalar_query(), params={"cutoff": 0.2})
+    assert _result_sets(got) == _result_sets(want)
+    assert _selected_ids(got) == {"b", "c", "d", "e"}
+
+
 def test_graphblas_single_full_query_matches_two_step_scalar_reference() -> None:
     _require_python_graphblas()
     nodes = pd.DataFrame({
@@ -488,8 +604,9 @@ def test_graphblas_single_full_query_matches_two_step_scalar_reference() -> None
         "GRAPH g1 = GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $degree_cutoff } "
         "GRAPH g2 = GRAPH { USE g1 CALL graphistry.graphblas.pagerank.write("
         "{directed: false, params: {damping: 0.85}}) } "
-        "GRAPH { USE g2 MATCH (n)-[e]-(m) "
-        "WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }"
+        "GRAPH { USE g2 MATCH (s) "
+        "WITH percentileCont(s.pagerank, $pagerank_quantile) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE n.pagerank >= cutoff }"
     )
     got = g.gfql(single, params={"degree_cutoff": 2.0, "pagerank_quantile": 0.5})
 
