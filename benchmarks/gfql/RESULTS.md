@@ -95,9 +95,6 @@ Summary-only log for notable benchmark runs. Raw per-scenario outputs live in
 The log above dates the SNAP GPlus and Twitter measurements to **2026-03-15**.
 The engines returned different final graphs. Do not use these ratios to compare
 engines or predict performance for the single-call GFQL pipeline.
-The [remeasurement tracker](https://github.com/graphistry/pyg-bench/issues/338)
-covers later documentation measurements from July through September 2026.
-It does not explicitly cover these March reports.
 
 ### GPlus
 
