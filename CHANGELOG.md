@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Polars match named after a node column**: `g.gfql([n(name="flag")], engine="polars")` on nodes with a `flag` column also returned `flag.<node id>` and `flag.flag` columns, and replaced the values of a user column named `flag.<node id>` with node IDs. It now returns the same columns and values as pandas.
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
 ### Tests
