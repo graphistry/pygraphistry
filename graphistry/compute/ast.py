@@ -736,6 +736,11 @@ class ASTEdge(ASTObject):
                 else:
                     endpoint_ids = target_edges[dst_col]
                 node_mask = out_g._nodes[node_col].isin(endpoint_ids)
+                if self.include_zero_hop_seed and prune_min == 0:
+                    if prev_node_wavefront is not None and node_col in prev_node_wavefront.columns:
+                        node_mask = node_mask | out_g._nodes[node_col].isin(prev_node_wavefront[node_col])
+                    else:
+                        node_mask = out_g._nodes[node_col].notna()
                 pruned_nodes = out_g._nodes[node_mask]
                 edge_mask = (
                     out_g._edges[src_col].isin(pruned_nodes[node_col])

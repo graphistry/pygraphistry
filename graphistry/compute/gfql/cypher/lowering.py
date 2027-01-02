@@ -2558,6 +2558,7 @@ def _forces_relationship_multiplicity_projection_bindings(
     order_by: Optional[OrderByClause],
     params: Optional[Mapping[str, object]] = None,
     bag_preserving_whole_row_aliases: AbstractSet[str] = frozenset(),
+    distinct: bool = False,
 ) -> bool:
     """Non-aggregate projections over relationship patterns run on binding rows:
     the per-alias node table collapses row multiplicity (bag semantics).
@@ -2575,17 +2576,10 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
-    ranges = [
-        rel
-        for clause in query.matches
-        for pattern in clause.patterns
-        for rel in pattern
-        if isinstance(rel, RelationshipPattern) and _is_variable_length_relationship_pattern(rel)
-    ] if order_by is not None else []
-    bounded_unnamed = bool(ranges) and all(
-        rel.variable is None and rel.max_hops is not None and not rel.to_fixed_point for rel in ranges
-    )
     from graphistry.compute.gfql.cypher import projection_planning as _projection
+
+    if distinct and _projection._has_unbounded_varlen_match(query):
+        return False
 
     return _projection._projection_reads_node_properties(
         items, order_by,
@@ -2593,7 +2587,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         relationship_count=relationship_count,
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
-        allow_shadowed_order_by_aliases=bounded_unnamed,
+        allow_shadowed_order_by_aliases=order_by is not None and _projection._has_bounded_varlen_match(query),
     )
 
 
@@ -3140,9 +3134,11 @@ def _lower_relationship(
     if hop_column is not None and relationship.to_fixed_point and min_hops is None and max_hops is None:
         min_hops = 0
     include_zero_hop_seed = (
-        not relationship.to_fixed_point
-        and min_hops == 0
-        and max_hops == 0
+        relationship.min_hops == 0
+        and (
+            relationship.to_fixed_point
+            or max_hops == 0
+        )
     )
     hops = (
         None
@@ -4545,7 +4541,7 @@ def _lower_projection_chain(
         or pre_scope_binding_row_aliases
         or lowered.row_pre_filters
     ):
-        row_steps: List[ASTObject] = [binding_rows(lowered.query, query, alias_targets, params)]
+        row_steps: List[ASTObject] = [binding_rows(lowered, query, alias_targets, params)]
     else:
         row_steps = [rows(table=plan.table, source=plan.source_alias)]
     _append_match_row_where(
@@ -4670,6 +4666,7 @@ def _build_initial_row_scope(
             items=stage_clause.items,
             order_by=stage_order_by,
             params=params,
+            distinct=stage_clause.distinct,
             bag_preserving_whole_row_aliases=(
                 {
                     item.expression.text
@@ -4755,7 +4752,7 @@ def _build_initial_row_scope(
         row_steps: List[ASTObject] = [rows(table="nodes")]
         scope_mode: Literal["match_alias", "row_columns"] = "row_columns"
     elif binding_row_aliases or lowered.row_pre_filters:
-        row_steps = [binding_rows(lowered.query, query, alias_targets, params)]
+        row_steps = [binding_rows(lowered, query, alias_targets, params)]
         scope_mode = "match_alias"
     else:
         table = cast(
@@ -7295,6 +7292,7 @@ def _lower_general_row_projection(
             items=query.return_.items,
             order_by=query.order_by,
             params=params,
+            distinct=query.return_.distinct,
         )
     ):
         binding_row_aliases = set(alias_targets.keys())
@@ -7319,13 +7317,10 @@ def _lower_general_row_projection(
     if active_match_alias is None and not count_match_rows:
         row_steps: List[ASTObject] = [rows(table="nodes")]
     elif bindings_row_path or active_match_alias is None:
-        row_steps = [
-            rows(
-                binding_ops=serialize_binding_ops(lowered.query),
-                attach_prop_aliases=_binding_prop_alias_set(query, alias_targets=alias_targets, params=params),
-                attach_prop_columns=binding_edge_property_columns(query, alias_targets=alias_targets, params=params),
-            )
-        ]
+        row_steps = [binding_rows(
+            lowered, query, alias_targets, params,
+            attach_prop_aliases=_binding_prop_alias_set(query, alias_targets=alias_targets, params=params),
+        )]
     else:
         row_steps = [
             rows(
@@ -9857,6 +9852,7 @@ def compile_cypher_query(
                         items=query.return_.items,
                         order_by=query.order_by,
                         params=params,
+                        distinct=query.return_.distinct,
                     ):
                         return _attach_graph_context(_lower_general())
                     raise _multi_alias_exc2

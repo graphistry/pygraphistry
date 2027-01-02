@@ -543,6 +543,18 @@ def combine_steps(
                                 ],
                                 ignore_index=True,
                             )
+                        if (
+                            next_op.include_zero_hop_seed
+                            and next_step._nodes is not None
+                            and next_step._node is not None
+                            and next_step._node in next_step._nodes.columns
+                        ):
+                            seed_ids = next_step._nodes[next_step._node]
+                            allowed_ids = (
+                                df_concat(engine)([allowed_ids, seed_ids], ignore_index=True)
+                                if allowed_ids is not None
+                                else seed_ids
+                            )
                     except Exception:
                         allowed_ids = None
 

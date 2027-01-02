@@ -12126,14 +12126,52 @@ def test_string_cypher_executes_undirected_multihop_row_bindings_on_cudf() -> No
     ]
 
 
+def test_string_cypher_executes_named_multihop_row_bindings() -> None:
+    result = _mk_multihop_row_binding_cycle_graph().gfql(
+        "MATCH (a:A)-[r:R*1..2]->(b) RETURN a.id AS aid, b.id AS bid"
+    )
+    got = sorted((r["aid"], r["bid"]) for r in result._nodes.to_dict(orient="records"))
+    assert got == [("a", "a"), ("a", "b")]
+
+
 @pytest.mark.parametrize(
     ("graph_factory", "query", "params", "match"),
     [
         (
             _mk_multihop_row_binding_cycle_graph,
-            "MATCH (a:A)-[r:R*1..2]->(b) RETURN a.id AS aid, b.id AS bid",
+            "MATCH (a:A)-[r:R*1..2]->(b) RETURN a.id AS aid, r",
             None,
-            "do not yet support variable-length relationship aliases",
+            "variable-length relationship aliases cannot yet be projected or aggregated",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE a.id = 'a' AND r.type <> b.id RETURN b.id AS b ORDER BY b",
+            None,
+            "variable-length relationship aliases",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE a.id = 'a' AND r.type <> b.id WITH b RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE NOT (a)-[r]->(b) RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE (a)-[r]->(b) RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[`r-1`:R*1..2]->(b) WHERE NOT (a)-[`r-1`]->(b) RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
         ),
     ],
 )
@@ -12145,6 +12183,157 @@ def test_string_cypher_failfast_rejects_remaining_unsupported_multihop_row_bindi
 ) -> None:
     with pytest.raises(GFQLValidationError, match=match):
         graph_factory().gfql(query, params=params)
+
+
+def test_string_cypher_lowering_preserves_backtick_multihop_edge_alias_in_where() -> None:
+    compiled = cypher_to_gfql(
+        "MATCH (a:A)-[`r-1`:R*1..2]->(b) WHERE a.id = 'a' AND `r-1`.type <> b.id RETURN b.id AS b ORDER BY b"
+    )
+    rows_ops = [op for op in compiled.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert len(rows_ops) == 1
+    binding_ops = rows_ops[0].params["binding_ops"]
+    assert binding_ops[1].get("name") == "r-1"
+    assert "r-1" in (rows_ops[0].params.get("attach_prop_columns") or {})
+
+
+def test_single_hop_lowering_skips_multihop_alias_expr_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.gfql.cypher import edge_property_columns as epc
+
+    def _fail_if_called(*args: object, **kwargs: object) -> object:
+        raise AssertionError("_expr_referenced_aliases should not run for single-hop queries")
+
+    monkeypatch.setattr(epc, "_expr_referenced_aliases", _fail_if_called)
+    compiled = cypher_to_gfql(
+        "MATCH (x {id:0})-[r]->(y) RETURN y.id AS y ORDER BY y"
+    )
+    assert any(isinstance(op, ASTCall) and op.function == "rows" for op in compiled.chain)
+
+
+def test_multihop_quoted_dotted_alias_preserved_in_residual_where() -> None:
+    compiled = cypher_to_gfql(
+        "MATCH (x {id:0})-[`r.1`*1..2]->(y) WHERE `r.1` IS NOT NULL RETURN y.id AS y"
+    )
+    rows_ops = [op for op in compiled.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert len(rows_ops) == 1
+    assert rows_ops[0].params["binding_ops"][1].get("name") == "r.1"
+    assert "r.1" in (rows_ops[0].params.get("attach_prop_columns") or {})
+
+    compiled_unused = cypher_to_gfql(
+        "MATCH (x {id:0})-[`r.1`*1..2]->(y) RETURN y.id AS y"
+    )
+    rows_ops_unused = [op for op in compiled_unused.chain if isinstance(op, ASTCall) and op.function == "rows"]
+    assert len(rows_ops_unused) == 1
+    assert rows_ops_unused[0].params["binding_ops"][1].get("name") is None
+    assert "r.1" not in (rows_ops_unused[0].params.get("attach_prop_columns") or {})
+
+
+def test_expr_referenced_aliases_scope_and_fallback() -> None:
+    from graphistry.compute.gfql.cypher.edge_property_columns import _expr_referenced_aliases
+
+    # All candidates already shadowed -> short-circuit
+    assert _expr_referenced_aliases("r", candidate_aliases={"r"}, shadowed={"r"}) == set()
+    # Parse fallback conservatively keeps active candidates
+    assert _expr_referenced_aliases("(((", candidate_aliases={"r", "s"}, shadowed={"s"}) == {"r"}
+    # Literal and wildcard do not reference aliases
+    assert _expr_referenced_aliases("'r'", candidate_aliases={"r"}, shadowed=set()) == set()
+    # MapLiteral ignores keys, visits values
+    assert _expr_referenced_aliases("{r: y.id}", candidate_aliases={"r"}, shadowed=set()) == set()
+    assert _expr_referenced_aliases("{k: r.id}", candidate_aliases={"r"}, shadowed=set()) == {"r"}
+    # QuantifierExpr shadows loop variable in predicate, not in source
+    assert _expr_referenced_aliases(
+        "ANY(r IN [1, 2] WHERE r > 0)", candidate_aliases={"r"}, shadowed=set()
+    ) == set()
+    assert _expr_referenced_aliases(
+        "ANY(x IN r WHERE x > 0)", candidate_aliases={"r"}, shadowed=set()
+    ) == {"r"}
+    # ListComprehension shadows loop variable in predicate and projection, not in source
+    assert _expr_referenced_aliases(
+        "[r IN [1, 2] WHERE r > 0 | r + 1]", candidate_aliases={"r"}, shadowed=set()
+    ) == set()
+    assert _expr_referenced_aliases(
+        "[x IN r WHERE x > 0 | x + 1]", candidate_aliases={"r"}, shadowed=set()
+    ) == {"r"}
+
+
+def test_strip_unreferenced_multihop_edge_aliases_clauses_and_reentry() -> None:
+    from dataclasses import replace
+
+    from graphistry.compute.ast import ASTEdge, ASTNode, serialize_binding_ops
+    from graphistry.compute.gfql.cypher.edge_property_columns import (
+        binding_rows,
+        strip_unreferenced_multihop_edge_aliases,
+    )
+    from graphistry.compute.gfql.cypher.lowering import LoweredCypherMatch
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+
+    lowered_ops = [
+        ASTNode(name="a"),
+        ASTEdge(name="r", min_hops=1, max_hops=2),
+        ASTNode(name="b"),
+    ]
+    raw_ops = serialize_binding_ops(lowered_ops)
+
+    # Reentry / CALL early return preserves binding_ops untouched
+    base_q = parse_cypher("MATCH (a)-[r*1..2]->(b) RETURN b.id AS y")
+    reentry_q = replace(base_q, return_is_reentry_carry=True)
+    ops_reentry, aliases_reentry, cols_reentry = strip_unreferenced_multihop_edge_aliases(
+        lowered_ops,
+        reentry_q,
+        binding_ops=raw_ops,
+        attach_prop_aliases=["a", "r", "b"],
+        attach_prop_columns={"r": ["id"]},
+    )
+    assert ops_reentry[1].get("name") == "r"
+    assert aliases_reentry == ["a", "r", "b"]
+    assert cols_reentry == {"r": ["id"]}
+
+    # UNWIND shadows r -> r is stripped
+    unwind_shadow_q = parse_cypher("MATCH (a)-[r*1..2]->(b) UNWIND [1, 2] AS r RETURN r")
+    ops_u, aliases_u, cols_u = strip_unreferenced_multihop_edge_aliases(
+        lowered_ops,
+        unwind_shadow_q,
+        binding_ops=raw_ops,
+        attach_prop_aliases=["a", "r", "b"],
+        attach_prop_columns={"r": ["id"]},
+    )
+    assert ops_u[1].get("name") is None
+    assert aliases_u == ["a", "b"]
+    assert cols_u == {}
+
+    # WITH * + shadowing alias + stage ORDER BY / stage WHERE -> r is stripped
+    for with_star_cypher in (
+        "MATCH (a)-[r*1..2]->(b) WITH *, b.id AS r ORDER BY r RETURN r",
+        "MATCH (a)-[r*1..2]->(b) WITH *, b.id AS r WHERE r > 0 RETURN r",
+    ):
+        ops_ws, _, _ = strip_unreferenced_multihop_edge_aliases(
+            lowered_ops, parse_cypher(with_star_cypher), binding_ops=raw_ops
+        )
+        assert ops_ws[1].get("name") is None
+
+    # WITH without wildcard drops uncarried r -> r is stripped
+    with_drop_q = parse_cypher("MATCH (a)-[r*1..2]->(b) WITH b RETURN b.id AS r ORDER BY r")
+    ops_wd, _, _ = strip_unreferenced_multihop_edge_aliases(
+        lowered_ops, with_drop_q, binding_ops=raw_ops
+    )
+    assert ops_wd[1].get("name") is None
+
+    # binding_rows extracts referenced aliases from row_pre_filters
+    pre_filters = (
+        ASTCall("filter_rows", {"alias": "r", "join_aliases": ["a"], "requested_property_columns": {"b": ["id"]}, "neq": ["a", ("b", "r")]}),
+    )
+    lowered_pf = LoweredCypherMatch(
+        query=lowered_ops,
+        where=(),
+        row_pre_filters=pre_filters,
+    )
+    call_with_pf = binding_rows(
+        lowered_pf,
+        base_q,
+        {"a": lowered_ops[0], "r": lowered_ops[1], "b": lowered_ops[2]},
+        None,
+        attach_prop_aliases=["a", "r", "b"],
+    )
+    assert call_with_pf.params["binding_ops"][1].get("name") == "r"
 
 
 def test_string_cypher_executes_unbounded_cycle_trail_termination() -> None:

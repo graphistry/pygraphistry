@@ -847,7 +847,42 @@ def hop(self: Plottable,
         wave_front = new_node_ids
         matches_nodes = combined_node_ids
 
-    if resolved_min_hops is not None and max_reached_hop < resolved_min_hops:
+    if include_zero_hop_seed and to_fixed_point and min_hops in (None, 0):
+        zero_hop_nodes = starting_nodes[[node_col]].drop_duplicates()
+        if allowed_source_series is not None:
+            zero_hop_nodes = zero_hop_nodes[endpoint_isin(
+                zero_hop_nodes[node_col], allowed_source_series, engine_concrete)]
+        if allowed_dest_series is not None:
+            zero_hop_nodes = zero_hop_nodes[endpoint_isin(
+                zero_hop_nodes[node_col], allowed_dest_series, engine_concrete)]
+        if allowed_target_final is not None:
+            zero_hop_nodes = zero_hop_nodes[endpoint_isin(
+                zero_hop_nodes[node_col], allowed_target_final, engine_concrete)]
+        if len(zero_hop_nodes) > 0:
+            if matches_nodes is not None and len(matches_nodes) > 0:
+                matches_nodes = concat(
+                    [zero_hop_nodes, matches_nodes],
+                    ignore_index=True,
+                    sort=False,
+                ).drop_duplicates(subset=[node_col])
+            else:
+                matches_nodes = zero_hop_nodes
+            if track_node_hops and label_seeds and node_hop_col is not None:
+                zero_hop_records = zero_hop_nodes.assign(**{node_hop_col: 0})
+                if node_hop_records is not None and len(node_hop_records) > 0:
+                    node_hop_records = concat(
+                        [zero_hop_records, node_hop_records],
+                        ignore_index=True,
+                        sort=False,
+                    ).drop_duplicates(subset=[node_col], keep='first')
+                else:
+                    node_hop_records = zero_hop_records
+
+    if (
+        resolved_min_hops is not None
+        and max_reached_hop < resolved_min_hops
+        and not (include_zero_hop_seed and to_fixed_point and min_hops in (None, 0))
+    ):
         matches_nodes = starting_nodes[[node_col]].head(0)
         matches_edges = edges_indexed[[EDGE_ID]].head(0)
         if node_hop_records is not None:

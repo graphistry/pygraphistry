@@ -355,7 +355,11 @@ def _is_native_multihop(op: ASTObject) -> bool:
         return False
     if op.source_node_query is not None or op.destination_node_query is not None or op.edge_query is not None:
         return False
-    if op.include_zero_hop_seed or op.prune_to_endpoints:
+    if op.prune_to_endpoints:
+        return False
+    if op.include_zero_hop_seed and not (
+        op.to_fixed_point and op.min_hops == 0 and op.direction in ("forward", "reverse")
+    ):
         return False
     return True
 
@@ -597,6 +601,8 @@ def _apply_node_names(out: "pl.LazyFrame", g: "_LazyShim",
                     part = e.select(pl.col(dst).alias(node_col))
                 else:
                     part = endpoint_ids(e, src, dst, node_col)
+                if next_op.include_zero_hop_seed and next_step._nodes is not None:
+                    part = pl.concat([part, next_step._nodes.select(pl.col(node_col))], how="vertical_relaxed")
                 # `part` is a semi-join key side (dupes cannot change it); `named` above keeps
                 # its .unique() because it feeds a how="left" join, where they WOULD multiply.
                 named = named.join(part, on=node_col, how="semi")

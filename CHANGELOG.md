@@ -72,6 +72,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
+- **GFQL Cypher named variable-length relationships** (#3140): queries such as `MATCH (x {id:0})-[r*1..2 {w:1}]->(y) RETURN y.id AS y ORDER BY y` (and with non-shadowing output aliases) now preserve one row per qualifying trail across parallel edges and cycles on pandas, Polars eager, and Polars `LazyFrame` instead of collapsing paths or raising an unsupported variable-length alias error.
+
 - **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
 
 ### Changed
