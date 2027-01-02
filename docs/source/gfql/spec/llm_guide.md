@@ -83,12 +83,12 @@
 ## Core Types
 
 ### Chain (Container)
-```json
+```text
 {"type": "Chain", "chain": [Node|Edge|Call, ...]}
 ```
 
 ### Node (Filter nodes)
-```json
+```text
 {
   "type": "Node",
   "filter_dict": {"col": value | predicate},  // required
@@ -97,7 +97,7 @@
 ```
 
 ### Edge (Traverse)
-```json
+```text
 {
   "type": "Edge",
   "direction": "forward|reverse|undirected",   // required
@@ -117,12 +117,12 @@
 ```
 
 ### Call (Operation)
-```json
+```text
 {"type": "Call", "function": "name", "params": {...}}
 ```
 
 ### Let (Multi-step)
-```json
+```text
 {"type": "Let", "bindings": {"name": Chain | Ref}}
 ```
 
@@ -131,7 +131,7 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 - Inner bindings **can** read outer bindings (lexical closure)
 - Sibling inner ``Let`` blocks may reuse names without collision
 - Shadowing: inner name same as outer does not corrupt the outer value
-```json
+```text
 {"type": "Let", "bindings": {
   "stage1": {"type": "Let", "bindings": {"a": ..., "b": ...}},
   "stage2": {"type": "Ref", "ref": "stage1", "chain": [...]}
@@ -139,7 +139,7 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 ```
 
 ### Ref (Reference)
-```json
+```text
 {"type": "Ref", "ref": "name", "chain": [operations]}
 ```
 
@@ -148,12 +148,12 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 ## Predicates
 
 **Comparison:**
-```json
+```text
 {"type": "GT|LT|GE|LE|EQ|NE", "val": value}
 ```
 
 **Membership:**
-```json
+```text
 {"type": "IsIn", "options": [values]}
 {"type": "Between", "lower": 10, "upper": 100}
 ```
