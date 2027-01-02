@@ -1,13 +1,14 @@
 GFQL: Graph query language and algorithms for dataframes
 ========================================================
 
+Start with 20 edges on CPU or GPU. GFQL ran a one-hop CPU query on a graph
+with :doc:`nearly 2 billion edges in seconds <benchmark_graphframes>`.
+
 GFQL is a graph query language that runs directly on Python dataframes. It
 needs no graph database. The same query runs on pandas, Polars, cuDF (GPU), or
 Polars-GPU, and on a remote Graphistry server. Install it with
 ``pip install graphistry``. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU.
 Use ``engine='polars-gpu'`` for GPU acceleration.
-
-Vectorized CPU and GPU execution scales from 20 edges to :doc:`nearly 2 billion <benchmark_graphframes>`.
 
 **Find friends of friends.** The only two-hop path from Ada is **Ada → Ben → Dee**.
 
