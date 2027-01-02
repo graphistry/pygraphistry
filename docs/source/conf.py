@@ -14,6 +14,8 @@ import docutils.nodes, os, logging, re, sys
 from docutils import nodes
 from packaging.version import Version
 from sphinx.application import Sphinx
+from pathlib import Path
+from shutil import copyfile
 
 
 sys.path.insert(0, os.path.abspath("../.."))
@@ -325,6 +327,7 @@ exclude_patterns = [
     'doctrees',
     '**/doctrees/**',
     'demos/.ipynb_checkpoints',
+    'demos/gfql/pyodide/**',  # npm package and test instructions, not Sphinx pages
     '**/*.txt',
 
     # nbsphinx stalls on these
@@ -789,6 +792,15 @@ def assert_external_images_removed(app, doctree, fromdocname):
         assert "://" not in image_uri, f"Failed to remove external image: {image_uri}"
 
 
+def _copy_gfql_worker(app: Sphinx, exception: "Exception | None") -> None:
+    if exception is None and app.builder.name == "html":
+        source = Path(app.srcdir).parents[1] / "demos" / "gfql" / "pyodide"
+        if not source.is_dir():  # The docs Docker image stages demos under /docs/source.
+            source = Path(app.srcdir) / "demos" / "gfql" / "pyodide"
+        for name in ("index.js", "worker.js"):
+            copyfile(source / name, Path(app.outdir) / "_static" / "gfql" / name)
+
+
 def setup(app: Sphinx):
     """
     Connect the replace_iframe_src function to the doctree-resolved event.
@@ -798,6 +810,15 @@ def setup(app: Sphinx):
     app.connect("doctree-resolved", remove_external_images_for_latex)
     app.connect('doctree-resolved', replace_iframe_src)
     app.connect("doctree-resolved", assert_external_images_removed)
+
+    def local_gfql_example(app: Sphinx, doctree: nodes.document, docname: str) -> None:
+        # GitHub needs the public URL. Each HTML build ships its own copy.
+        if docname in ("index", "README") and app.builder.format == "html":
+            for link in doctree.findall(nodes.reference):
+                if link.get("refuri") == "https://pygraphistry.readthedocs.io/en/latest/_static/gfql/try.html":
+                    link["refuri"] = "_static/gfql/try.html"
+
+    app.connect("doctree-resolved", local_gfql_example)
 
     def on_builder(app: Sphinx) -> None:
         if not hasattr(app, 'builder'):
@@ -822,5 +843,6 @@ def setup(app: Sphinx):
         
         print('No custom handling for app.builder.name=', app.builder.name)
 
+    app.connect('build-finished', _copy_gfql_worker)
     app.connect('builder-inited', on_builder)
     app.connect('builder-inited', _set_graphviz_format)
