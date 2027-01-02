@@ -76,3 +76,89 @@ def test_a_graph_without_edges_ranks_every_node_equally() -> None:
     matrix = gb.Matrix(gb.dtypes.FP64, 4, 4)
 
     assert _pagerank(matrix, 0.85, 100, 1e-12).tolist() == pytest.approx([0.25] * 4)
+
+
+def _reference_graph(n, rows, cols, vals, damping=0.85, directed=True, max_iter=1000, tol=1e-13):
+    weights = np.zeros((n, n))
+    for s, d, w in zip(rows, cols, vals):
+        weights[s, d] += w
+        if not directed:
+            weights[d, s] += w
+    out = weights.sum(axis=1)
+    rank = np.full(n, 1.0 / n)
+    for _ in range(max_iter):
+        share = np.divide(rank, out, out=np.zeros(n), where=out > 0)
+        new = damping * weights.T @ share + (1.0 - damping + damping * rank[out == 0].sum()) / n
+        moved = np.abs(new - rank).sum()
+        rank = new
+        if moved <= tol:
+            break
+    return rank
+
+
+@pytest.mark.parametrize("directed", [True, False], ids=["directed", "undirected"])
+@pytest.mark.parametrize(
+    "n,rows,cols,vals",
+    [
+        (4, [], [], []),                                   # empty graph: all dangling
+        (1, [], [], []),                                   # singleton
+        (3, [0], [0], [1.0]),                              # self-loop only
+        (6, [0, 1, 2, 3, 4], [1, 2, 0, 4, 5], [1.0] * 5), # chain + dangling tail
+        (4, [0, 0, 1, 2], [1, 1, 2, 3], [0.5, 0.5, 2.0, 3.0]),  # parallel + non-uniform weights
+    ],
+)
+def test_dense_pagerank_matches_numpy_reference_on_edge_cases(directed, n, rows, cols, vals):
+    matrix = (
+        gb.Matrix(gb.dtypes.FP64, n, n)
+        if not rows
+        else gb.Matrix.from_coo(rows, cols, vals, nrows=n, ncols=n, dtype=gb.dtypes.FP64,
+                                dup_op=gb.binary.plus)
+    )
+    if not directed:
+        matrix = matrix.ewise_add(matrix.T, op=gb.binary.plus).new()
+    got = _pagerank(matrix, 0.85, 1000, 1e-13, directed=directed, _skip_weight_check=False)
+    want = _reference_graph(n, rows, cols, vals, directed=directed)
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-10)
+
+
+def test_dense_pagerank_empty_matrix():
+    assert _pagerank(gb.Matrix(gb.dtypes.FP64, 0, 0), 0.85, 100, 1e-12).tolist() == []
+
+
+def test_dense_pagerank_zero_damping_and_zero_iter():
+    matrix = gb.Matrix.from_coo([0, 1], [1, 0], [1.0, 1.0], nrows=2, ncols=2, dtype=gb.dtypes.FP64)
+    assert _pagerank(matrix, 0.0, 100, 1e-12, directed=False).tolist() == pytest.approx([0.5, 0.5])
+    assert _pagerank(matrix, 0.85, 0, 1e-12, directed=False).tolist() == pytest.approx([0.5, 0.5])
+
+
+def test_dense_pagerank_never_calls_to_coo(monkeypatch):
+    directed_matrix = gb.Matrix.from_coo([0, 1, 1], [1, 2, 0], [1.0, 2.0, 3.0],
+                                         nrows=3, ncols=3, dtype=gb.dtypes.FP64,
+                                         dup_op=gb.binary.plus)
+    matrix = directed_matrix.ewise_add(directed_matrix.T, op=gb.binary.plus).new()
+
+    def copied(*args, **kwargs):
+        raise AssertionError("the adjacency matrix was copied out")
+
+    monkeypatch.setattr(gb.Matrix, "to_coo", copied)
+    assert _pagerank(matrix, 0.85, 100, 1e-12, directed=False).tolist() == pytest.approx(
+        _reference_graph(3, [0, 1, 1], [1, 2, 0], [1.0, 2.0, 3.0], directed=False).tolist()
+    )
+
+
+def test_unweighted_compute_graphblas_skips_weight_validation_scans(monkeypatch):
+    calls = {"reduce_scalar": 0}
+    original = gb.Matrix.reduce_scalar
+
+    def counting(self, *args, **kwargs):
+        calls["reduce_scalar"] += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(gb.Matrix, "reduce_scalar", counting)
+    graph = graphistry.nodes(NODES, "id").edges(EDGES, "s", "d")
+
+    graph.compute_graphblas("pagerank", directed=False, weights=None)
+    assert calls["reduce_scalar"] == 0
+
+    graph.compute_graphblas("pagerank", directed=False, weights="w")
+    assert calls["reduce_scalar"] >= 1
