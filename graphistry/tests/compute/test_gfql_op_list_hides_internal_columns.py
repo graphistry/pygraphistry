@@ -15,6 +15,7 @@ import pytest
 
 import graphistry
 from graphistry.compute.ast import e_forward, n
+from graphistry.compute.gfql.same_path_types import col, compare
 
 NODES = pd.DataFrame({"id": [1, 2, 3], "kind": ["P", "P", "C"]})
 EDGES = pd.DataFrame({"s": [1, 2], "d": [3, 3], "type": ["K", "L"], "w": [7, 8]})
@@ -76,3 +77,76 @@ def test_a_user_column_with_the_internal_prefix_is_kept(engine):
     nodes = g._nodes.with_columns(**{"__gfql_mine__": 1}) if engine == "polars" else g._nodes.assign(__gfql_mine__=1)
     res = g.nodes(nodes, "id").gfql([n(), e_forward(), n()], engine=engine)
     assert "__gfql_mine__" in _pd(res._nodes).columns
+
+
+def _hop_graph(engine="pandas", **node_columns):
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5], "w": [10, 20, 30, 40, 50], **node_columns})
+    edges = pd.DataFrame({"s": [1, 2, 3, 4], "d": [2, 3, 4, 5], "eid": ["e1", "e2", "e3", "e4"]})
+    if engine == "cudf":
+        if not CUDF_LANE:
+            pytest.skip("cuDF lane runs with TEST_CUDF=1")
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _hop_columns(res):
+    return (
+        sorted(c for c in res._nodes.columns if "hop" in c),
+        sorted(c for c in res._edges.columns if "hop" in c),
+    )
+
+
+WINDOW = e_forward(hops=4, output_min_hops=2)
+AUTO_LABELLED_CHAINS = {
+    "output_min_hops": [n({"id": 1}), WINDOW, n()],
+    "output_max_hops": [n({"id": 1}), e_forward(hops=4, output_max_hops=2), n()],
+    "min_hops": [n({"id": 1}), e_forward(min_hops=2, max_hops=3), n()],
+    "prune_to_endpoints": [n({"id": 1}), e_forward(min_hops=2, max_hops=2, prune_to_endpoints=True), e_forward(), n()],
+    "two_windowed_edges": [n({"id": 1}), e_forward(min_hops=2, max_hops=2), n(), e_forward(min_hops=1, max_hops=2), n()],
+    "leading_edge": [e_forward(min_hops=2, max_hops=3)],
+}
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+@pytest.mark.parametrize("shape", list(AUTO_LABELLED_CHAINS))
+def test_hop_labels_the_chain_added_for_itself_are_hidden(engine, shape):
+    res = _hop_graph(engine).gfql(AUTO_LABELLED_CHAINS[shape], engine=engine)
+    assert len(res._edges) > 0
+    assert sorted(res._nodes.columns) == ["id", "w"]
+    assert sorted(res._edges.columns) == ["d", "eid", "s"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+def test_windowed_queries_on_an_earlier_result_do_not_pile_up_label_columns(engine):
+    first = _hop_graph(engine).gfql(AUTO_LABELLED_CHAINS["output_min_hops"], engine=engine)
+    second = first.gfql([n({"id": 2}), e_forward(hops=2, output_min_hops=2), n()], engine=engine)
+    assert _hop_columns(second) == ([], [])
+    assert sorted(_pd(second._edges)["eid"].tolist()) == ["e3"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+def test_same_path_where_query_hides_hop_labels(engine):
+    ops = [n({"id": 1}, name="a"), WINDOW, n(name="b")]
+    res = _hop_graph(engine).gfql(ops, where=[compare(col("a", "w"), "<", col("b", "w"))], engine=engine)
+    assert len(res._edges) > 0
+    assert _hop_columns(res) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "requested,expected",
+    [
+        ({"label_node_hops": "nhop"}, (["nhop"], [])),
+        ({"label_edge_hops": "ehop"}, ([], ["ehop"])),
+        ({"label_edge_hops": "__gfql_output_edge_hop__"}, ([], ["__gfql_output_edge_hop__"])),
+    ],
+)
+def test_only_the_requested_hop_label_survives_a_windowed_chain(requested, expected):
+    res = _hop_graph().gfql([n({"id": 1}), e_forward(hops=4, output_min_hops=2, **requested), n()])
+    assert _hop_columns(res) == expected
+
+
+def test_a_user_column_with_the_internal_hop_label_name_is_kept():
+    res = _hop_graph(**{"__gfql_output_node_hop__": [9, 9, 9, 9, 9]}).gfql(AUTO_LABELLED_CHAINS["output_min_hops"])
+    assert _hop_columns(res) == (["__gfql_output_node_hop__"], [])
+    assert res._nodes["__gfql_output_node_hop__"].dropna().unique().tolist() == [9]
