@@ -18,6 +18,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`from_igraph` on graphs bound to a Polars `LazyFrame`** (#3024): `g.from_igraph(ig)` raised `TypeError: LazyFrame is not subscriptable` when `g._nodes` was a `LazyFrame`, because merging the igraph attributes into the existing node and edge tables indexes and iterates them. The bound frames are now collected once before the merge, and the result comes back as eager Polars frames, as `compute_igraph` already did. For example, `graphistry.nodes(pl.scan_parquet("nodes.parquet"), "id").edges(pl.scan_parquet("edges.parquet"), "s", "d")` followed by `g.from_igraph(g.to_igraph())` raised.
 - GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
 
 ## [0.63.4] - 2026-12-31

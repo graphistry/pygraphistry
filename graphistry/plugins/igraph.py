@@ -150,9 +150,19 @@ def from_igraph(self: Plottable,
 
     """
 
+    from graphistry.compute.lazy_frames import ensure_eager, is_lazy
+
     original_nodes = self._nodes
     original_edges = self._edges
-    g = self.bind()
+    # collect only rows the merges read; a zero-row frame still carries the dtypes
+    need_nodes = load_edges or (load_nodes and merge_if_existing)
+    need_edges = load_edges and merge_if_existing
+    eager = self.bind()
+    if is_lazy(original_nodes):
+        eager._nodes = ensure_eager(original_nodes if need_nodes else original_nodes.head(0))
+    if is_lazy(original_edges):
+        eager._edges = ensure_eager(original_edges if need_edges else original_edges.head(0))
+    g = eager
 
     #Compute nodes: need indexing for edges
 
@@ -170,7 +180,7 @@ def from_igraph(self: Plottable,
             if ('name' in nodes_df) and (renamed_name_attr in nodes_df):
                 nodes_df = nodes_df.rename(columns={'name': node_col})
                 # igraph widens int IDs and turns category IDs into strings
-                node_dtype = _pandas_dtype(self._nodes, node_col)
+                node_dtype = _pandas_dtype(eager._nodes, node_col)
                 if node_dtype is not None:
                     nodes_df[node_col] = nodes_df[node_col].astype(node_dtype)
             elif (
@@ -189,7 +199,7 @@ def from_igraph(self: Plottable,
 
         if renamed_name_attr in nodes_df and 'name' not in nodes_df:
             nodes_df = nodes_df.rename(columns={renamed_name_attr: 'name'})
-            name_dtype = _pandas_dtype(self._nodes, 'name')
+            name_dtype = _pandas_dtype(eager._nodes, 'name')
             if name_dtype is not None:
                 nodes_df['name'] = nodes_df['name'].astype(name_dtype)
 
@@ -328,7 +338,7 @@ def from_igraph(self: Plottable,
 
         if renamed_name_attr is not None:
             for ig_col, col in [('source', src_col), ('target', dst_col)]:
-                endpoint_dtype = _pandas_dtype(self._edges, col)
+                endpoint_dtype = _pandas_dtype(eager._edges, col)
                 if endpoint_dtype is not None:
                     edges_df[ig_col] = edges_df[ig_col].astype(endpoint_dtype)
 
@@ -364,6 +374,12 @@ def from_igraph(self: Plottable,
                     )
 
         g = g.edges(edges_df, src_col, dst_col)
+
+    # frames that were not loaded and not read keep their original (possibly lazy) data
+    if not load_nodes and not need_nodes:
+        g._nodes = original_nodes
+    if not load_edges:
+        g._edges = original_edges
 
     original_frame = original_nodes if original_nodes is not None else original_edges
     if original_frame is not None:

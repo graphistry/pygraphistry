@@ -55,6 +55,64 @@ def test_compute_igraph_on_polars_matches_pandas(lazy: bool, alg: str) -> None:
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_from_igraph_merges_into_polars_graph(lazy: bool) -> None:
+    g_pd, g_pl = _graphs(lazy)
+
+    def enriched(g: Any) -> Any:
+        ig = g.to_igraph()
+        ig.vs["pr"] = ig.pagerank()
+        ig.es["ew"] = [w * 10 for w in ig.es["w"]]
+        return ig
+
+    out_pl, out_pd = g_pl.from_igraph(enriched(g_pl)), g_pd.from_igraph(enriched(g_pd))
+    _assert_matches_pandas(out_pl, out_pd)
+    assert {"kind", "pr"} <= set(out_pl._nodes.columns) and {"w", "ew"} <= set(out_pl._edges.columns)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("load_nodes", [True, False])
+def test_from_igraph_replace_does_not_read_discarded_lazy_frames(load_nodes: bool) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("discarded rows were read")
+
+    n = pl.DataFrame({"id": ["a", "b", "c"]})
+    e = pl.DataFrame({"s": ["a", "b"], "d": ["b", "c"]})
+    ig = graphistry.edges(e, "s", "d").nodes(n, "id").to_igraph()
+    lazy_edges = pl.LazyFrame(e).map_batches(boom, schema={"s": pl.String, "d": pl.String})
+    lazy_nodes = pl.LazyFrame(n).map_batches(boom, schema={"id": pl.String})
+
+    g = graphistry.edges(lazy_edges, "s", "d").nodes(n, "id")
+    out = g.from_igraph(ig, merge_if_existing=False, load_nodes=load_nodes)
+    assert out._edges["s"].to_list() == ["a", "b"] and out._edges.schema["s"] == pl.String
+
+    g = graphistry.edges(e, "s", "d").nodes(lazy_nodes, "id")
+    out = g.from_igraph(ig, merge_if_existing=False, load_edges=False)
+    assert out._edges is not None
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("merge_if_existing", [True, False])
+def test_from_igraph_reads_lazy_nodes_once_when_only_edges_load(merge_if_existing: bool) -> None:
+    reads = []
+
+    def count_rows(batch: Any) -> Any:
+        if batch.height:
+            reads.append(batch.height)
+        return batch
+
+    n = pl.DataFrame({"id": ["a", "b", "c"]})
+    e = pl.DataFrame({"s": ["a", "b"], "d": ["c", "a"]})
+    ig = graphistry.edges(e, "s", "d").nodes(n, "id").to_igraph()
+    g = graphistry.edges(e, "s", "d").nodes(pl.LazyFrame(n).map_batches(count_rows, schema=n.schema), "id")
+
+    out = g.from_igraph(ig, load_nodes=False, merge_if_existing=merge_if_existing)
+    assert reads == [3]
+    assert set(out._edges["s"]) | set(out._edges["d"]) <= set(out._nodes["id"])
+    assert isinstance(g._nodes, pl.LazyFrame)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
 def test_layout_igraph_on_polars_matches_pandas(lazy: bool, monkeypatch: Any) -> None:
     g_pd, g_pl = _graphs(lazy)
     from graphistry.Engine import Engine
