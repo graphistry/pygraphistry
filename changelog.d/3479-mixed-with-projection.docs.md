@@ -1,0 +1,1 @@
+- **GFQL projection proof** (#3479). For `MATCH (a)-->(n) WITH n, n.flag AS t RETURN n.id AS k, t AS f`, a standalone Lean model proves when visiting each destination once preserves every row. Query execution is unchanged.
