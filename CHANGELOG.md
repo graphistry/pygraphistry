@@ -141,6 +141,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - Show GPU and CPU pipeline times side by side, make benchmark tables easier to read on phones, and correct the SNB and GraphFrames comparisons (#3268).
 
+### Fixed
+
+- `group_in_a_box_layout()` preserves node columns that share names with degree, position, or offset calculations, including `index` in non-bulk layouts.
+
 ## [0.63.0] - 2026-12-28
 
 ### Known issues

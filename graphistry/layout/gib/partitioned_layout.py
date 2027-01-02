@@ -1,4 +1,4 @@
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Set, Union
 import numpy as np, pandas as pd
 from timeit import default_timer as timer
 
@@ -11,6 +11,18 @@ from .layout_non_bulk import layout_non_bulk_mode
 
 
 logger = setup_logger(__name__)
+
+
+def _reserve_column(columns: Set[str], preferred: str) -> str:
+    name = preferred
+    if name in columns:
+        name = f'_gib_{preferred}'
+        suffix = 1
+        while name in columns:
+            name = f'_gib_{preferred}_{suffix}'
+            suffix += 1
+    columns.add(name)
+    return name
 
 
 #TODO layout engine may be diff from base engine!
@@ -48,43 +60,49 @@ def partitioned_layout(
     node_partitions = []
     # edgeless_partitions = None
 
-    g_degrees = self.get_degrees()
+    used_columns = set(self._nodes.columns)
+    degree = _reserve_column(used_columns, 'degree')
+    degree_in = _reserve_column(used_columns, 'degree_in')
+    degree_out = _reserve_column(used_columns, 'degree_out')
+    id_count = _reserve_column(used_columns, 'id_count')
+    degree_max = _reserve_column(used_columns, 'degree_max')
+    g_degrees = self.get_degrees(col=degree, degree_in=degree_in, degree_out=degree_out)
 
     # | partition , id_count, degree_max |
     node_splits_info = (
-        g_degrees._nodes[[self._node, 'degree', partition_key]]
+        g_degrees._nodes[[self._node, degree, partition_key]]
         .groupby(partition_key).agg({
             g_degrees._node: 'count',
-            'degree': 'max'
+            degree: 'max'
         })
-        .rename(columns={g_degrees._node: 'id_count', 'degree': 'degree_max'})
+        .rename(columns={g_degrees._node: id_count, degree: degree_max})
         .reset_index()
     )
 
     singleton_nodes = (
-        node_splits_info[node_splits_info['id_count'] == 1][[partition_key]]
+        node_splits_info[node_splits_info[id_count] == 1][[partition_key]]
         .merge(g_degrees._nodes, on=partition_key, how='left')
     )
-    remaining = node_splits_info[node_splits_info['id_count'] > 1]
+    remaining = node_splits_info[node_splits_info[id_count] > 1]
 
     pair_nodes = (
-        node_splits_info[node_splits_info['id_count'] == 2][[partition_key]]
+        node_splits_info[node_splits_info[id_count] == 2][[partition_key]]
         .merge(g_degrees._nodes, on=partition_key, how='left')
     )
     pre_n = len(remaining)
-    remaining = remaining[remaining['id_count'] > 2]
+    remaining = remaining[remaining[id_count] > 2]
     logger.debug('pruned pairs: %s -> %s', pre_n, len(remaining))
 
     #incomplete: misses groups that have only out-of-group edges!
     edgeless_nodes = (
-        remaining[remaining['degree_max'] == 0][[partition_key]]
+        remaining[remaining[degree_max] == 0][[partition_key]]
         .merge(g_degrees._nodes, on=partition_key, how='left')
     )
-    remaining = remaining[remaining['degree_max'] > 0]
+    remaining = remaining[remaining[degree_max] > 0]
 
     #nodes = g_degrees
     nodes = g_degrees._nodes.merge(
-        node_splits_info[[partition_key, 'id_count', 'degree_max']],
+        node_splits_info[[partition_key, id_count, degree_max]],
         on=partition_key,
         how='left'
     )
@@ -129,11 +147,11 @@ def partitioned_layout(
     if not bulk_mode and len(pair_nodes) > 0:
         logger.debug('# PAIRS: %s', len(pair_nodes))
         start_pair = timer()
-        pairs_indexed = pair_nodes.reset_index()
-        pairs = pairs_indexed.assign(
-            x = 0.33 + (pairs_indexed['index'] % 2) * 0.33,
-            y = 0.33 + (pairs_indexed['index'] % 2) * 0.33
-        ).drop(columns=['index'])
+        pair_positions = pair_nodes.groupby(partition_key).cumcount()
+        pairs = pair_nodes.assign(
+            x = 0.33 + (pair_positions % 2) * 0.33,
+            y = 0.33 + (pair_positions % 2) * 0.33
+        )
         node_partitions.append(pairs)
         end_pair = timer()
         logger.debug('pairs groups (%s): %s s', len(pairs), end_pair - start_pair)
@@ -170,47 +188,29 @@ def partitioned_layout(
             })[axis]
             combined_nodes[axis] = combined_nodes[axis].fillna(fill)
 
-    node_stats = combined_nodes.groupby(partition_key).agg({
-        'x': ['max', 'min'],
-        'y': ['max', 'min']
-    })
-    node_stats.columns = ['x_max', 'x_min', 'y_max', 'y_min']
-    node_stats['dx'] = df_cons(engine)({
-        'dx': node_stats['x_max'] - node_stats['x_min'],
-        'min': 1
-    }).max(axis=1)
-    node_stats['dy'] = df_cons(engine)({
-        'dy': node_stats['y_max'] - node_stats['y_min'],
-        'min': 1
-    }).max(axis=1)
-
-    # Stats stay in-engine: cudf's merge rejects a pandas right operand.
-    combined_with_stats = combined_nodes.merge(
-        node_stats[['x_min', 'dx', 'y_min', 'dy']],
-        left_on=partition_key,
-        right_index=True,
-        how='left',
-    )
+    groups = combined_nodes.groupby(partition_key)
+    x_min = groups['x'].transform('min')
+    y_min = groups['y'].transform('min')
+    dx = (groups['x'].transform('max') - x_min).clip(lower=1)
+    dy = (groups['y'].transform('max') - y_min).clip(lower=1)
     normalized_nodes = combined_nodes.copy()
-    normalized_nodes['x'] = (combined_with_stats['x'] - combined_with_stats['x_min']) / combined_with_stats['dx']
-    normalized_nodes['y'] = (combined_with_stats['y'] - combined_with_stats['y_min']) / combined_with_stats['dy']
+    normalized_nodes['x'] = (combined_nodes['x'] - x_min) / dx
+    normalized_nodes['y'] = (combined_nodes['y'] - y_min) / dy
     g_locally_positioned = self.nodes(normalized_nodes)
 
-    # Vectorized global transform: merge treemap offsets once
-    # Rename offsets cols to avoid suffix ambiguity (local_nodes has x/y but not ox/oy/odx/ody)
-    offsets_df = df_cons(engine)(partition_offsets)  # index=partition_id, cols: x y dx dy
-    offsets_df = offsets_df.rename(columns={'x': 'ox', 'y': 'oy', 'dx': 'odx', 'dy': 'ody'})
+    offsets_df = df_cons(engine)(partition_offsets)
     local_nodes = g_locally_positioned._nodes
-    local_with_offsets = local_nodes.merge(
-        offsets_df[['ox', 'oy', 'odx', 'ody']],
-        left_on=partition_key,
-        right_index=True,
-        how='left',
-    )
+    partitions = local_nodes[partition_key]
     global_nodes = local_nodes.copy()
-    global_nodes['x'] = local_with_offsets['x'] * local_with_offsets['odx'] + local_with_offsets['ox']
-    global_nodes['y'] = local_with_offsets['y'] * local_with_offsets['ody'] + local_with_offsets['oy']
+    global_nodes['x'] = local_nodes['x'] * partitions.map(offsets_df['dx']) + partitions.map(offsets_df['x'])
+    global_nodes['y'] = local_nodes['y'] * partitions.map(offsets_df['dy']) + partitions.map(offsets_df['y'])
     global_nodes['y'] = -global_nodes['y']
+    temporary_degrees = [
+        name for name, default in ((degree, 'degree'), (degree_in, 'degree_in'), (degree_out, 'degree_out'))
+        if name != default and name in global_nodes.columns
+    ]
+    if temporary_degrees:
+        global_nodes = global_nodes.drop(columns=temporary_degrees)
     g_globally_positioned = g_locally_positioned.nodes(global_nodes)
     g_globally_positioned._edge_weight = self._edge_weight
     end = timer()
