@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Sequence
 from graphistry.utils.json import JSONVal
+from graphistry.compute.gfql.identifiers import shadow_restore_wanted
 from graphistry.compute.gfql.index.types import HopDirection
 from graphistry.compute.typing import ArrayLike
 
@@ -29,13 +30,13 @@ from .row_pipeline import _active_table, _rewrap
 def alias_node_id_with_property_polars(
     frame: "PolarsFrame", alias: str, node_id: str,
 ) -> "PolarsFrame":
-    """Add an alias marker and native ID, preserving only a colliding user property."""
+    """Add an alias marker; a Cypher pipeline also gets the native ID and the colliding user property."""
     import polars as pl
 
     columns = frame.collect_schema().names() if is_lazy(frame) else frame.columns
     if alias != node_id:
         exprs = []
-        if alias in columns:
+        if alias in columns and shadow_restore_wanted():
             exprs.append(pl.col(node_id).alias(f"{alias}.{node_id}"))
             property_col = f"{alias}.{alias}"
             if property_col not in columns:
