@@ -52,7 +52,7 @@ _QUOTED_IDENTIFIER_BODY = r"`(?:[^`]|``)*`"
 _PROPERTY_RE = re.compile(
     rf"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\.({_QUOTED_IDENTIFIER_BODY}|[A-Za-z_][A-Za-z0-9_]*)"
 )
-_PARAMETER_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+_PARAMETER_RE = re.compile(r"\$((?:`(?:[^`]|``)+`|\d+(?![A-Za-z0-9_])|[A-Za-z_][A-Za-z0-9_]*))")
 _QUOTED_IDENTIFIER_RE = re.compile(_QUOTED_IDENTIFIER_BODY)
 _COUNT_CALL_RE = re.compile(r"(?i)^count\s*\(")
 _COLLECT_ALIAS_CALL_RE = re.compile(r"(?is)^collect\s*\(\s*(?:distinct\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\)$")
@@ -1251,7 +1251,12 @@ def _collect_parameter_names(obj: object, *, out: Set[str]) -> None:
             continue
         if isinstance(current, ExpressionText):
             for match in _PARAMETER_RE.finditer(current.text):
-                names.add(match.group(1))
+                raw_name = match.group(1)
+                names.add(
+                    parse_cypher_backtick_identifier(raw_name)
+                    if raw_name.startswith("`")
+                    else raw_name
+                )
             continue
         if isinstance(current, (str, int, float, bool)) or current is None:
             continue
@@ -1386,7 +1391,10 @@ def _referenced_aliases(text: str, scope: Mapping[str, BoundVariable]) -> Set[st
 
     for match in _QUOTED_IDENTIFIER_RE.finditer(text):
         start = match.start()
-        if start > 0 and text[start - 1] == ".":
+        prev = start - 1
+        while prev >= 0 and text[prev].isspace():
+            prev -= 1
+        if prev >= 0 and text[prev] in {".", "$", ":"}:
             continue
         if _quoted_identifier_is_map_key(text, match.end()):
             continue
@@ -1439,7 +1447,7 @@ def _unresolved_identifiers(*, text: str, scope: Mapping[str, BoundVariable]) ->
         prev = start - 1
         while prev >= 0 and text[prev].isspace():
             prev -= 1
-        if prev >= 0 and text[prev] == ".":
+        if prev >= 0 and text[prev] in {".", "$", ":"}:
             continue
         if _quoted_identifier_is_map_key(text, end):
             continue

@@ -525,8 +525,8 @@ class _BoundLoweringContext:
     entity_kinds: Mapping[str, Literal["node", "edge", "scalar"]]
 
 
-_CYPHER_PARAM_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
-_CYPHER_PARAM_TOKEN_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
+_CYPHER_PARAM_RE = re.compile(r"^\$((?:`(?:[^`]|``)+`|\d+|[A-Za-z_][A-Za-z0-9_]*))$")
+_CYPHER_PARAM_TOKEN_RE = re.compile(r"\$((?:`(?:[^`]|``)+`|\d+(?![A-Za-z0-9_])|[A-Za-z_][A-Za-z0-9_]*))")
 _CYPHER_ENTITY_KEYS_RE = re.compile(r"\bkeys\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
 _CYPHER_ENTITY_METADATA_RE = re.compile(
     r"\b(?:keys|properties)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"
@@ -1529,7 +1529,7 @@ def _rewrite_param_expr(
         if not in_single and not in_double and ch == "$":
             match = _CYPHER_PARAM_TOKEN_RE.match(expr_text, idx)
             if match is not None:
-                name = match.group(1)
+                name = parse_cypher_backtick_identifier(match.group(1)) if match.group(1).startswith("`") else match.group(1)
                 if params is None or name not in params:
                     if allow_missing:
                         out.append("null")
@@ -1759,7 +1759,7 @@ def _whole_param_name(expr_text: str) -> Optional[str]:
     match = _CYPHER_PARAM_RE.match(expr_text.strip())
     if match is None:
         return None
-    return match.group(1)
+    return parse_cypher_backtick_identifier(match.group(1)) if match.group(1).startswith("`") else match.group(1)
 
 
 def _row_expr_arg(
@@ -4935,6 +4935,10 @@ def _lower_match_alias_stage(
         # Use extend mode to add scalar columns without dropping the existing
         # alias-prefixed bindings columns.
         row_steps.append(with_(plan.projection_items, extend=True))
+    next_projected_columns = (
+        _projection._build_whole_row_projected_columns(plan, extend_mode=bool(scope.allowed_match_aliases))
+        if plan.whole_row_output_names else {}
+    )
     if stage.clause.distinct:
         row_steps.append(distinct())
     if stage.where is not None:
@@ -4953,8 +4957,12 @@ def _lower_match_alias_stage(
                 ),
                 span=stage.where.span,
             )
+        elif not scope.allowed_match_aliases and next_projected_columns:
+            where_expr = _projection._rewrite_whole_row_stage_where(
+                stage.where, plan=plan, projected_columns=next_projected_columns, params=params, alias_targets=scope.alias_targets
+            )
         _validate_row_expr_scope(
-            stage.where.text,
+            where_expr.text,
             alias_targets=scope.alias_targets,
             active_match_alias=scope.active_alias,
             allowed_match_aliases=scope.allowed_match_aliases or None,
@@ -4993,20 +5001,6 @@ def _lower_match_alias_stage(
         row_steps.append(return_([(name, name) for name, _ in plan.projection_items]))
 
     if plan.whole_row_output_names:
-        # In extend mode (bindings-row path), scalar columns land in the DataFrame under
-        # their output_name after with_(extend=True).  Using kind="property" would cause the
-        # next stage to form f"{active_alias}.{source_name}" as the runtime expression, which
-        # double-qualifies the column (e.g. "tag.cd" instead of "cd").  Use kind="expr" with
-        # source_name=output_name so the next stage resolves it as a direct DataFrame column.
-        extend_mode = bool(scope.allowed_match_aliases)
-        next_projected_columns = {
-            column.output_name: _StageColumnBinding(
-                kind="expr" if extend_mode else cast(Literal["property", "expr"], column.kind),
-                source_name=column.output_name if extend_mode else cast(str, column.source_name),
-            )
-            for column in plan.projection_columns
-            if column.source_name is not None and column.kind in {"property", "expr"}
-        }
         next_scope = _StageScope(
             mode="match_alias",
             alias_targets=scope.alias_targets,
@@ -6986,7 +6980,7 @@ def _render_row_where_operand_text(value: Union[PropertyRef, CypherLiteral]) -> 
     if isinstance(value, PropertyRef):
         return f"{render_cypher_identifier(value.alias)}.{render_cypher_identifier(value.property)}"
     if isinstance(value, ParameterRef):
-        return f"${value.name}"
+        return f"${value.name}" if re.fullmatch(r"\d+|[A-Za-z_][A-Za-z0-9_]*", value.name) else f"${render_cypher_identifier(value.name)}"
     if value is None:
         return "null"
     if isinstance(value, bool):
