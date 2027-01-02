@@ -3,11 +3,11 @@
 [![Graphistry Discord](https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/JAnyW3JqCD)
 [![Follow @graphistry](https://img.shields.io/twitter/follow/graphistry)](https://x.com/graphistry)
 
-Explore graphs in your browser, from **10 edges to [10 million](https://www.graphistry.com/blog/graphistry-2-53-0-large-graph-visualization-at-10-million-edges)**.
-[Open the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) and zoom in to find people who connect clusters. No account needed.
+Explore **10 edges to [10 million](https://www.graphistry.com/blog/graphistry-2-53-0-large-graph-visualization-at-10-million-edges)** in your browser.
+[Try the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) without signing in.
 
-To plot the same 88,234 friendships from [Stanford SNAP](https://snap.stanford.edu/data/ego-Facebook.html), run `pip install graphistry`.
-This example uses a [Graphistry Hub account](https://hub.graphistry.com/). `plot()` uploads the data to Hub.
+Run `pip install graphistry` to plot the same [88,234 friendships](https://snap.stanford.edu/data/ego-Facebook.html).
+`plot()` uploads them to your [Graphistry Hub account](https://hub.graphistry.com/).
 
 ```python
 from getpass import getpass
