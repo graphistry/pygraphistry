@@ -8,6 +8,20 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
+
+### Tests
+
+- **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
+
+### Fixed
+
+- GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
+
+## [0.63.4] - 2026-12-31
+
 ### Performance
 
 - **Undirected filtered single-hop GFQL queries on pandas and cuDF**: `g.gfql("GRAPH { MATCH (n)-[e]-(m) WHERE n.degree >= $k }", params={"k": 2})` and equivalent chain calls run faster and use less memory on both `engine="pandas"` and `engine="cudf"`. Both backends now evaluate these filters through a shared column-based path instead of running intermediate joins.
@@ -23,8 +37,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Offline paired-distribution validator (`bin/check_paired_distributions.py`)**: checks a paired `graphistry` and `gfql` wheel and sdist set against an external manifest for matching versions, digests, metadata, exact dependency pins, Polars extra declarations, licenses, and typing markers without importing or mutating inputs. Usage is in `docs/contributing/paired-release-validation.md`.
 
 ### Docs
-
-- **Doc example Parquet fixture (`docs/test_doc_examples.py`)** (#3422): generate sample `edges.parquet`, `nodes.parquet`, `edges.csv`, and `nodes.csv` files in a temporary working directory so pandas (`pd.read_parquet('edges.parquet')`) and Polars (`pl.read_parquet('edges.parquet', ...)` / `pl.scan_parquet('edges.parquet')`) blocks in `docs/source/gfql/loading_graph_data.rst` execute in `test-docs` CI while keeping `cudf` and external DB blocks skipped on CPU CI.
 
 - **Local TigerGraph harness (`test/db/tigergraph/`)** (#3379): a Dockerfile pinned to `tigergraph/community:4.3.1` and a README with build, run, seed and teardown commands, and `g.gsql_endpoint(...)` examples with their verified output.
 - **Local Kusto emulator harness (`test/db/kusto/`)** (#3381): a Dockerfile pinned to Microsoft's `kustainer-linux` emulator and a README with build, run and teardown commands, a sample table, and `g.kql(...)` and `g.kusto_graph(...)` examples with their verified output.

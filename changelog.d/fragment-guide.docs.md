@@ -1,0 +1,1 @@
+- The pull request template and contributor guide explain both release note formats.

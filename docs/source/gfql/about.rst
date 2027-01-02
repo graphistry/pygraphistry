@@ -8,43 +8,38 @@
    :width: 200px
    :align: center
 
-**GFQL (GraphFrame Query Language)** queries the dataframes in your Python workflow
-without an external graph database. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU. Use ``engine='polars-gpu'`` for GPU acceleration.
+Follow transactions in your dataframes with Cypher or Python. No graph database required.
+GFQL vectorizes queries on CPU or GPU, starting with 20 edges.
+A one-hop CPU query ran on a graph with :doc:`nearly 2 billion edges in seconds <benchmark_graphframes>`.
 
-In this guide, we'll explore the basics of GFQL in just 10 minutes. You'll learn how to:
+Key Benefits
+------------
 
-- Query and filter nodes and edges.
-- Chain multiple hops and apply predicates.
-- Use automatic GPU acceleration.
-- Integrate GFQL into your existing Python workflows.
-- Run GFQL and Python on remote GPUs and remote data.
+- **Query your existing dataframes.** Start with pandas, Polars, or cuDF and
+  :doc:`choose an engine <engines>` for your data.
+- **Run on CPU or GPU.** See how GFQL :doc:`compares with Kuzu, Memgraph,
+  Neo4j, and Spark GraphFrames <performance>`.
+- **Write Cypher or Python.** Install GFQL with pip and run Cypher strings or
+  Python chains without setting up a server.
+- **Catch errors before execution.** :doc:`Validate queries <validation/fundamentals>`
+  and use structured error codes to :doc:`help agents correct them <validation/llm>`.
+- **Use results in Python.** Analyze the returned dataframes with your usual
+  tools or visualize the graph with PyGraphistry.
 
-Introduction to GFQL
---------------------
+Choose a Python package
+-----------------------
 
-GFQL is an in-process graph query language built for developers and AI coding agents.
-For typical graph tasks it is faster, easier, and safer than reaching for a graph
-database (see :doc:`performance`), and it comes without the infrastructure that database
-vendors sell alongside the query language: no server to run, no second copy of the data
-to load, no connection to manage. GFQL queries the dataframes you already have, in
-memory, on CPU or GPU.
+- For local queries, run ``python -m pip install gfql``. The
+  :doc:`quickstart` walks through a complete example, including visualization.
+- For the full PyGraphistry API, run ``python -m pip install graphistry``.
+  If you already use PyGraphistry, you can query your graphs directly.
 
-**Key Benefits:**
-
-- **Dataframe-native:** queries run on the pandas, Polars, or cuDF frames you already
-  have and return dataframes. :doc:`engines` covers choosing one.
-- **Fast on CPU and GPU:** measured against Kuzu, Memgraph, Neo4j, and Spark GraphFrames
-  on :doc:`performance`.
-- **Easy:** one ``pip install``, then Cypher strings or Python chains. Nothing to deploy.
-- **Safe for agents:** queries are validated before they run, with structured error codes
-  an agent can act on. See :doc:`validation/fundamentals` and :doc:`validation/llm`.
-- **Interoperable:** part of the Python data science ecosystem, including PyGraphistry for
-  visualization.
+Both installs include pandas.
 
 Sample Dataset
 --------------
 
-Throughout this guide, we'll work with a graph representing people, companies, and transactions with risk indicators:
+Use the same people, company, and transactions for either package.
 
 .. raw:: html
 
@@ -56,7 +51,6 @@ Throughout this guide, we'll work with a graph representing people, companies, a
 .. code-block:: python
 
     import pandas as pd
-    import graphistry
 
     nodes_df = pd.DataFrame({
         'id': ['a', 'b', 'c', 'tx1', 'tx2'],
@@ -71,19 +65,38 @@ Throughout this guide, we'll work with a graph representing people, companies, a
         'interesting': [True, True, False, False, False],
     })
 
-    g = graphistry.edges(edges_df, 'src', 'dst').nodes(nodes_df, 'id')
+Build the graph with either package
+-----------------------------------
 
-Setting Up GFQL
----------------
+**With gfql**, use ``Graph`` to bind the tables. A query that returns rows
+exposes them as ``.nodes``. Call ``to_graphistry()`` to use the full API for
+the rest of this guide. It returns the underlying graph without copying the data.
 
-GFQL is part of the open-source ``graphistry`` library. Install it using pip:
+.. doc-test: skip
 
-::
+.. code-block:: python
 
-    pip install graphistry
+    import gfql
 
-The base installation includes pandas. See :doc:`engines` to install Polars or
-choose a GPU engine.
+    graph = gfql.Graph(nodes=nodes_df, edges=edges_df, node="id",
+                       source="src", destination="dst")
+    people = graph.gfql("MATCH (n {type: 'person'}) RETURN n.id AS id")
+    print(people.nodes)
+    g = graph.to_graphistry()
+
+**With PyGraphistry**, bind the same columns directly. Read returned rows
+from ``._nodes``.
+
+.. code-block:: python
+
+    import graphistry
+
+    g = graphistry.edges(edges_df, "src", "dst").nodes(nodes_df, "id")
+    people = g.gfql("MATCH (n {type: 'person'}) RETURN n.id AS id")
+    print(people._nodes)
+
+Both queries return the person IDs ``a`` and ``b``. Either path leaves you with
+a PyGraphistry graph named ``g`` for the following examples.
 
 Two Syntax Styles
 ------------------
@@ -161,23 +174,31 @@ Examples
 2. Find 2-Hop Edge Sequences with an Attribute
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Traverse multiple hops and filter edges based on attributes.
+Find paths of exactly two hops where both edges have ``interesting=True``.
+The Cypher query returns the path ``a → b → c`` as a graph.
 
 .. code-block:: python
 
-    # Cypher style — GRAPH { } returns a subgraph with ._nodes and ._edges
-    g2 = g.gfql("GRAPH { MATCH (a)-[e]->(b) WHERE e.interesting = true }")
+    g2 = g.gfql("""
+        GRAPH {
+            MATCH (a)-[e1]->(b)-[e2]->(c)
+            WHERE e1.interesting = true AND e2.interesting = true
+        }
+    """)
 
-    # Equivalent chain style
+For **up to two hops**, use a Python traversal. It finds the same two
+edges in this example. If only ``a → b`` were marked interesting, the
+traversal would keep that edge and the two-hop Cypher query would return
+an empty graph.
+
+.. code-block:: python
+
     from graphistry import e_forward
-    g2 = g.gfql([ e_forward({"interesting": True}, hops=2) ])
-    # g2._edges: edges a->b->c (both marked interesting)
-    g2.plot()
 
-**Explanation:**
+    nearby = g.gfql([e_forward({"interesting": True}, hops=2)])
 
-- ``e_forward({"interesting": True}, hops=2)`` traverses forward edges with ``interesting == True`` for 2 hops.
-- ``g_2_hops.plot()`` visualizes the resulting subgraph.
+If you have registered with Graphistry, call ``g2.plot()`` to visualize
+the two-hop paths.
 
 .. graphviz::
 
