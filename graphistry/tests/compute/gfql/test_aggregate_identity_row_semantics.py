@@ -534,3 +534,166 @@ def test_constant_grouping_key_over_empty_stream_stays_empty(engine):
     """`RETURN 1 AS k, count(*)` groups by the constant item: no input rows,
     no groups, no identity row (ungrouped-only rule holds for expression keys)."""
     assert _records(_run("UNWIND [] AS x RETURN 1 AS k, count(*) AS c", engine)) == []
+
+
+# ===========================================================================
+# Comma patterns: MATCH (a)-[r]->(b), (b)-[s]->(c) joins its patterns at
+# runtime, and an aggregate over an empty join still yields its one row.
+#
+#   nodes  1 (v 10)  2 (v 20)  3 (v 30)  4 (v 40)
+#   edges  1-R->2  1-S->3  1-S->4  2-T->4
+#
+# "chain": 2 has no outgoing S. "star": 1 has R but no T, 2 has T but no R.
+# "where": R and S meet at 1, but a.v = 20 exceeds neither c.v = 30 nor 40.
+# Each query also runs as one path, which must give the same hand-computed rows.
+# ===========================================================================
+
+JOIN_NODES = pd.DataFrame({"id": [1, 2, 3, 4], "v": [10, 20, 30, 40]})
+JOIN_EDGES = pd.DataFrame({"s": [1, 1, 1, 2], "d": [2, 3, 4, 4], "type": ["R", "S", "S", "T"]})
+
+EMPTY_JOINS = {
+    "chain": {"comma": "(a)-[:R]->(b), (b)-[:S]->(c)", "path": "(a)-[:R]->(b)-[:S]->(c)"},
+    "star": {"comma": "(b)-[:R]->(a), (b)-[:T]->(c)", "path": "(a)<-[:R]-(b)-[:T]->(c)"},
+    "where": {"comma": "(b)-[:R]->(a), (b)-[:S]->(c) WHERE a.v > c.v",
+              "path": "(a)<-[:R]-(b)-[:S]->(c) WHERE a.v > c.v"},
+}
+# Two matches, both with a = 2 and b = 1: c = 3 (v 30) and c = 4 (v 40).
+FULL_JOIN = {"comma": "(b)-[:R]->(a), (b)-[:S]->(c)", "path": "(a)<-[:R]-(b)-[:S]->(c)"}
+
+JOIN_ENGINES = ["pandas", "polars", "cudf", "polars-gpu"]
+
+
+def _join_records(query: str, engine: str):
+    if engine != "pandas":
+        pytest.importorskip("polars" if engine == "polars" else "cudf")
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    if engine == "cudf":
+        import cudf
+        frame = cudf.from_pandas
+    else:
+        frame = pl.from_pandas if engine.startswith("polars") else pd.DataFrame
+    g = graphistry.nodes(frame(JOIN_NODES), "id").edges(frame(JOIN_EDGES), "s", "d")
+    out = g.gfql(query, engine=engine)._nodes
+    return _records(out.to_pandas() if hasattr(out, "to_pandas") else out)
+
+
+@pytest.mark.parametrize("engine", JOIN_ENGINES)
+@pytest.mark.parametrize("form", ["comma", "path"])
+@pytest.mark.parametrize("join", list(EMPTY_JOINS))
+@pytest.mark.parametrize("tail,expected", [
+    ("RETURN count(*) AS x", [{"x": 0}]),
+    ("RETURN count(b) AS x", [{"x": 0}]),
+    ("RETURN count(DISTINCT c.v) AS x", [{"x": 0}]),
+    ("RETURN sum(c.v) AS x", [{"x": 0}]),
+    ("RETURN min(c.v) AS x", [{"x": None}]),
+    ("RETURN max(c.v) AS x", [{"x": None}]),
+    ("RETURN avg(c.v) AS x", [{"x": None}]),
+    ("RETURN collect(c.v) AS x", [{"x": []}]),
+    ("RETURN count(*) AS n, sum(c.v) AS s, min(c.v) AS lo, max(c.v) AS hi, collect(c.v) AS l",
+     [{"n": 0, "s": 0, "lo": None, "hi": None, "l": []}]),
+    ("RETURN count(*) + 1 AS x", [{"x": 1}]),
+    ("WITH count(*) AS n RETURN n AS x", [{"x": 0}]),
+    ("WITH count(*) AS n RETURN n + 1 AS x", [{"x": 1}]),
+    ("WITH c.v AS v RETURN count(v) AS x", [{"x": 0}]),
+    # The first count yields one row, so the second counts one row.
+    ("WITH count(*) AS n RETURN count(n) AS x", [{"x": 1}]),
+    ("RETURN count(*) AS x LIMIT 1", [{"x": 0}]),
+    ("RETURN count(*) AS x LIMIT 0", []),
+    ("RETURN count(*) AS x SKIP 0", [{"x": 0}]),
+    ("RETURN count(*) AS x SKIP 1", []),
+    ("WITH count(*) AS n WHERE n = 0 RETURN n AS x", [{"x": 0}]),
+    ("WITH count(*) AS n WHERE n > 0 RETURN n AS x", []),
+    ("WITH max(c.v) AS m WHERE m IS NULL RETURN m AS x", [{"x": None}]),
+    ("RETURN c.v AS k, count(*) AS n", []),
+    ("RETURN 1 AS k, count(*) AS n", []),
+    ("WITH c.v AS k, sum(c.v) AS s RETURN k, s", []),
+], ids=["count", "count_alias", "count_distinct", "sum", "min", "max", "avg", "collect", "all_at_once",
+        "count_plus_1", "with", "with_plus_1", "with_carry", "with_count_of_count", "limit_1", "limit_0",
+        "skip_0", "skip_1", "where_keeps", "where_drops", "where_null", "grouped", "grouped_constant",
+        "grouped_with"])
+def test_aggregate_over_empty_comma_join(tail, expected, join, form, engine):
+    if join == "where" and form == "path" and engine.startswith("polars"):
+        pytest.skip("polars declines a WHERE across two entities of one path by design")
+    assert _join_records(f"MATCH {EMPTY_JOINS[join][form]} {tail}", engine) == expected
+
+
+@pytest.mark.parametrize("engine", JOIN_ENGINES)
+@pytest.mark.parametrize("form", ["comma", "path"])
+@pytest.mark.parametrize("tail,expected", [
+    ("RETURN count(*) AS n, sum(c.v) AS s, min(c.v) AS lo, max(c.v) AS hi",
+     [{"n": 2, "s": 70, "lo": 30, "hi": 40}]),
+    ("WITH c.v AS v ORDER BY v RETURN collect(v) AS x", [{"x": [30, 40]}]),
+    ("RETURN count(*) + 1 AS x", [{"x": 3}]),
+    ("RETURN count(*) AS x SKIP 1", []),
+    # The real count is 2, so a WHERE that would keep a 0 must not bring one back.
+    ("WITH count(*) AS n WHERE n = 0 RETURN n AS x", []),
+    ("WITH count(*) AS n WHERE n > 0 RETURN n AS x", [{"x": 2}]),
+    ("RETURN c.v AS k, count(*) AS n ORDER BY k", [{"k": 30, "n": 1}, {"k": 40, "n": 1}]),
+], ids=["all_at_once", "collect", "count_plus_1", "skip_1", "where_drops", "where_keeps", "grouped"])
+def test_aggregate_over_matching_comma_join(tail, expected, form, engine):
+    assert _join_records(f"MATCH {FULL_JOIN[form]} {tail}", engine) == expected
+
+
+@pytest.mark.parametrize("engine", JOIN_ENGINES)
+def test_empty_comma_join_after_unwind(engine):
+    """Two unwound rows and no match leave no rows to count: one 0, not one per unwound row."""
+    query = f"UNWIND [1, 2] AS q MATCH {EMPTY_JOINS['chain']['comma']} RETURN count(*) AS x"
+    assert _join_records(query, engine) == [{"x": 0}]
+
+
+@pytest.mark.parametrize("engine", JOIN_ENGINES)
+def test_union_all_of_empty_and_matching_comma_join(engine):
+    """Each branch counts on its own: 0 for the empty join, then 2 for the matching one."""
+    query = (f"MATCH {EMPTY_JOINS['chain']['comma']} RETURN count(*) AS x "
+             f"UNION ALL MATCH {FULL_JOIN['comma']} RETURN count(*) AS x")
+    assert _join_records(query, engine) == [{"x": 0}, {"x": 2}]
+
+
+# An unmatched OPTIONAL MATCH yields one null row, so `count(*)` over it should be 1.
+# The "count" case pins the current output, no row, which is NOT the right answer: it
+# only guards against a wrong 0. "where" is right as it is, because n = 1 fails n = 0.
+@pytest.mark.parametrize("engine", JOIN_ENGINES)
+@pytest.mark.parametrize("tail", [
+    "RETURN count(*) AS x",
+    "WITH count(*) AS n WHERE n = 0 RETURN n AS x",
+], ids=["count", "where"])
+def test_empty_optional_comma_join_never_counts_zero(tail, engine):
+    assert _join_records(f"OPTIONAL MATCH {EMPTY_JOINS['chain']['comma']} {tail}", engine) == []
+
+
+# A comma pattern after a multi-row scalar WITH runs once per carried row and unions
+# the results, so `count(*)` gives one row per matching carried row instead of one in
+# all. These pins hold that output as it is: a carried row without a match must not
+# add a 0 beside the others. q is 10, 20, 30, 40 and c.v is 30, 40.
+PER_ROW = "MATCH (z) WITH z.v AS q "
+
+
+@pytest.mark.parametrize("engine", JOIN_ENGINES)
+@pytest.mark.parametrize("match,tail,expected", [
+    (f"{FULL_JOIN['comma']} WHERE c.v > q", "RETURN count(*) AS x", [2, 2, 1]),
+    (f"{FULL_JOIN['comma']} WHERE c.v > q", "RETURN sum(c.v) AS x", [70, 70, 40]),
+    (f"{FULL_JOIN['comma']} WHERE c.v > q", "RETURN max(c.v) AS x", [40, 40, 40]),
+    (f"{FULL_JOIN['comma']} WHERE c.v > q", "WITH count(*) AS n WHERE n = 0 RETURN n AS x", []),
+    (EMPTY_JOINS["chain"]["comma"], "RETURN count(*) AS x", []),
+    (EMPTY_JOINS["chain"]["comma"], "RETURN sum(c.v) AS x", []),
+    (EMPTY_JOINS["chain"]["comma"], "RETURN max(c.v) AS x", []),
+    (EMPTY_JOINS["chain"]["comma"], "WITH count(*) AS n WHERE n = 0 RETURN n AS x", []),
+], ids=["mixed_count", "mixed_sum", "mixed_max", "mixed_where", "empty_count", "empty_sum", "empty_max",
+        "empty_where"])
+def test_comma_join_per_carried_row_gets_no_extra_row(match, tail, expected, engine):
+    records = _join_records(f"{PER_ROW}MATCH {match} {tail}", engine)
+    assert [record["x"] for record in records] == expected
+
+
+@pytest.mark.parametrize("engine", JOIN_ENGINES)
+@pytest.mark.parametrize("tail,expected", [
+    ("RETURN count(*) AS x", 0),
+    ("RETURN sum(c.v) AS x", 0),
+    ("RETURN max(c.v) AS x", None),
+    ("WITH count(*) AS n WHERE n = 0 RETURN n AS x", 0),
+], ids=["count", "sum", "max", "where"])
+def test_empty_comma_join_after_one_carried_row(tail, expected, engine):
+    """With exactly one carried row the single run covers the whole stream, so its one row is due."""
+    query = f"MATCH (z {{id: 1}}) WITH z.v AS q MATCH {EMPTY_JOINS['chain']['comma']} {tail}"
+    assert _join_records(query, engine) == [{"x": expected}]
