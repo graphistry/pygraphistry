@@ -496,8 +496,17 @@ def _null_extend_full_arm_binding_schema(
 def _synthesize_bare_alias_from_prefixed_column(
     joined: DataFrameT,
     opt_only_aliases: Sequence[str],
+    preferred_suffixes: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
-    """Bare ``alias`` column mirrored from that alias's first ``alias.`` prefixed column."""
+    """Bare ``alias`` column mirrored from an ``alias.`` prefixed column.
+
+    For a relationship alias the bare column carries the relationship
+    identity itself: presence (``count(r)``, ``r IS NULL``) is that identity
+    being non-null, and ``r = s`` compares identities. Mirroring a property
+    column would report a matched relationship whose property is null as
+    absent, and mirroring an endpoint would call distinct relationships
+    sharing that endpoint equal.
+    """
     polars = is_polars_df(joined)
     if polars:
         import polars as pl
@@ -507,7 +516,16 @@ def _synthesize_bare_alias_from_prefixed_column(
         if alias in joined.columns:
             continue
         prefix = f"{alias}."
-        marker_col = next((c for c in joined.columns if c.startswith(prefix)), None)
+        marker_col = next(
+            (
+                f"{prefix}{suffix}"
+                for suffix in (preferred_suffixes or {}).get(alias, ())
+                if f"{prefix}{suffix}" in joined.columns
+            ),
+            None,
+        )
+        if marker_col is None:
+            marker_col = next((c for c in joined.columns if c.startswith(prefix)), None)
         if marker_col is None:
             continue
         if polars:
@@ -595,6 +613,36 @@ def _apply_connected_optional_match(
     concrete_engine = resolve_engine(cast(Any, engine), base_graph)
     df_ctor = df_cons(concrete_engine)
     node_col = str(getattr(base_graph, "_node", "id"))
+
+    # Bare relationship aliases mirror this identity column; presence is its non-nullness.
+    identity_col = EDGE_IDENTITY_COLUMN
+    named_edge_aliases = [
+        op._name
+        for chain in [plan.base_chain, *(arm.chain for arm in plan.arms)]
+        for op in chain.chain
+        if isinstance(op, ASTEdge) and isinstance(op._name, str)
+    ]
+    if named_edge_aliases and base_graph._edges is not None:
+        identity_col = _trail_edge_identity_col(base_graph)
+        base_graph = _with_edge_identity(
+            base_graph, engine=concrete_engine, identity_col=identity_col
+        )
+
+    def _preferred_suffixes(
+        binding_chain: Sequence[ASTObject],
+    ) -> Dict[str, Tuple[str, ...]]:
+        preferred: Dict[str, Tuple[str, ...]] = {}
+        for op in binding_chain:
+            if isinstance(op, ASTEdge) and isinstance(op._name, str):
+                preferred[op._name] = (
+                    identity_col,
+                    str(base_graph._source),
+                    str(base_graph._destination),
+                    op._name,
+                )
+            elif isinstance(op, ASTNode) and isinstance(op._name, str):
+                preferred[op._name] = (NODE_IDENTITY_COLUMN, node_col)
+        return preferred
 
     def _optional_arm_membership_chain(
         binding_ops: Sequence[ASTObject],
@@ -717,6 +765,17 @@ def _apply_connected_optional_match(
         out._edges = df_ctor()
         return out
 
+    # Base-clause relationship aliases get the same bare identity column as optional ones.
+    joined = _synthesize_bare_alias_from_prefixed_column(
+        joined,
+        [
+            op._name
+            for op in base_binding_chain
+            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+        ],
+        _preferred_suffixes(base_binding_chain),
+    )
+
     # Chained left-outer-join: one pass per OPTIONAL MATCH arm.
     for arm in plan.arms:
         opt_binding_chain, opt_post_ops = _split_binding_and_post_ops(arm.chain.chain)
@@ -794,7 +853,9 @@ def _apply_connected_optional_match(
         else:
             joined = _null_extend_full_arm_binding_schema(joined, opt_rows_df, arm.opt_only_aliases)
 
-        joined = _synthesize_bare_alias_from_prefixed_column(joined, arm.opt_only_aliases)
+        joined = _synthesize_bare_alias_from_prefixed_column(
+            joined, arm.opt_only_aliases, _preferred_suffixes(opt_binding_chain)
+        )
 
     # Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
     joined_plottable = attach_row_exec_context(base_graph, rows_base_graph=base_graph)
@@ -921,6 +982,12 @@ def _trail_edge_identity_col(base_graph: Plottable) -> str:
     edges = base_graph._edges
     if edges is None:
         return generate_safe_column_name_from(EDGE_INDEX_BASE, ())
+    if _is_polars_frame(edges):
+        import polars as pl
+        if isinstance(edges, pl.LazyFrame):
+            return generate_safe_column_name_from(
+                EDGE_INDEX_BASE, edges.collect_schema().names()
+            )
     # The bound frame may still be arrow here (df_to_engine runs later in _with_edge_identity).
     return generate_safe_column_name(EDGE_INDEX_BASE, edges)
 
@@ -929,12 +996,24 @@ def _with_edge_identity(base_graph: Plottable, *, engine: Engine, identity_col: 
     edges_obj = base_graph._edges
     if edges_obj is None:
         return base_graph
+    if engine in POLARS_ENGINES and _is_polars_frame(edges_obj):
+        import polars as pl
+        if isinstance(edges_obj, pl.LazyFrame):
+            # Stay lazy: collecting here would precede the prechain policy denial.
+            if identity_col in edges_obj.collect_schema().names():
+                return base_graph
+            return base_graph.edges(
+                edges_obj.with_columns(pl.int_range(pl.len()).alias(identity_col))
+            )
     edges = df_to_engine(edges_obj, engine, warn=False)
     if identity_col in edges.columns:
         return base_graph
     if _is_polars_frame(edges):
         import polars as pl
-        return base_graph.edges(edges.with_columns(pl.int_range(pl.len()).alias(identity_col)))
+        # hstack: older Polars eager with_columns collects, preceding prechain denial.
+        return base_graph.edges(
+            edges.hstack([pl.Series(identity_col, range(edges.height))])
+        )
     return base_graph.edges(edges.assign(**{identity_col: range(len(edges))}))
 
 

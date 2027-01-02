@@ -6,6 +6,11 @@ The changelog format is based on [Keep a Changelog](https://keepachangelog.com/e
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and all PyGraphistry-specific breaking changes are explictly noted here.
 
 ## [Development]
+
+### Fixed
+
+- **GFQL Cypher `count(r)` after OPTIONAL MATCH** (#2944): a matched relationship whose property is null was skipped by `count(r)` (and reported by `r IS NULL`), because the bare relationship-alias column mirrored that property instead of the relationship identity. It now carries the edge identity (null only when unmatched), so `MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN count(r)` counts every matched relationship on pandas and Polars, `count(r.w)` still skips null properties, and comparing two optional relationships (`WITH a, r, s WHERE r = s`) compares identity rather than a shared endpoint.
+
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
 ### Fixed
