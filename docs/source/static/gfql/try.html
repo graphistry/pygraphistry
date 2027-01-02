@@ -36,11 +36,25 @@
   caption { text-align: left; font-weight: 600; margin-bottom: .25rem; }
   th, td { border: 1px solid #ccd1d1; padding: .25rem .75rem; text-align: left; }
   .note { border-left: 4px solid #808b96; padding-left: .75rem; }
+  a[href="#editor"]:not([hidden]) { display: inline-block; margin-bottom: .75rem; }
+  #editor { border-top: 1px solid #ccd1d1; margin-top: 1.25rem; }
+  #editor h2 { font-size: 1.2rem; }
+  #editor p { margin: .55rem 0; }
+  textarea { box-sizing: border-box; width: 100%; resize: vertical; padding: .7rem; margin-top: .6rem;
+    font: .9rem/1.5 monospace; border: 1px solid #687b89; border-radius: .4rem; }
+  #run { background: #163d74; color: white; }
+  #output { overflow: auto; }
+  #output .edge { stroke: #a6acaf; stroke-width: 2; stroke-dasharray: 5 5; marker-end: url(#arrow-off); }
+  #output .match { stroke: #b03a00; stroke-width: 4; stroke-dasharray: none; marker-end: url(#arrow-on); }
+  #output .node circle { fill: white; stroke: #808b96; stroke-width: 2; }
+  #output .node text { fill: #17202a; }
+  #status, td { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
 <main>
 <h1>Who can Ada reach?</h1>
+<a href="#editor" hidden>Write a query or try PageRank ↓</a>
 <form autocomplete="off">
 <fieldset>
   <legend>Choose how far to follow the arrows from Ada.</legend>
@@ -88,6 +102,20 @@ RETURN c.id AS friend</code></pre>
 </form>
 <p class="note">Precomputed GFQL results.</p>
 <p><a href="../../gfql/index.html">Run this graph in Python with GFQL</a>. Pass either query above to <code>g.gfql()</code>.</p>
+<section id="editor" hidden>
+  <h2>Run your own Cypher</h2>
+  <p>Edit the query or try PageRank to see who ranks first. Return <code>src</code> and <code>dst</code> to highlight edges, with <code>via</code> for two hops.</p>
+  <button id="path">Use selected path</button>
+  <button id="rank">PageRank · igraph</button>
+  <button id="gb">PageRank · GraphBLAS</button>
+  <textarea id="query" aria-label="Cypher query" rows="4" spellcheck="false"></textarea>
+  <button id="run">Run query</button>
+  <button id="stop" hidden>Stop</button>
+  <p>Runs locally. First run downloads about 25 MiB. First use adds 1 MiB for igraph or 4.7 MiB for GraphBLAS.</p>
+  <p id="status" role="status"></p>
+  <div id="output"></div>
+</section>
+<script type="module" src="./editor.js"></script>
 </main>
 </body>
 </html>

@@ -14,6 +14,8 @@ import docutils.nodes, os, logging, re, sys
 from docutils import nodes
 from packaging.version import Version
 from sphinx.application import Sphinx
+from pathlib import Path
+from shutil import copyfile
 
 
 sys.path.insert(0, os.path.abspath("../.."))
@@ -789,6 +791,13 @@ def assert_external_images_removed(app, doctree, fromdocname):
         assert "://" not in image_uri, f"Failed to remove external image: {image_uri}"
 
 
+def _copy_gfql_worker(app: Sphinx, exception: "Exception | None") -> None:
+    if exception is None and app.builder.name == "html":
+        source = Path(app.srcdir).parents[1] / "demos" / "gfql" / "pyodide"
+        for name in ("index.js", "worker.js"):
+            copyfile(source / name, Path(app.outdir) / "_static" / "gfql" / name)
+
+
 def setup(app: Sphinx):
     """
     Connect the replace_iframe_src function to the doctree-resolved event.
@@ -831,5 +840,6 @@ def setup(app: Sphinx):
         
         print('No custom handling for app.builder.name=', app.builder.name)
 
+    app.connect('build-finished', _copy_gfql_worker)
     app.connect('builder-inited', on_builder)
     app.connect('builder-inited', _set_graphviz_format)

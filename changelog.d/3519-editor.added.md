@@ -1,0 +1,1 @@
+- Try editable Cypher and PageRank in the GFQL docs, with a static example before Python loads (#3519).
