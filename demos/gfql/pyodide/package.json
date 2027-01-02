@@ -5,7 +5,7 @@
   "type": "module",
   "exports": "./index.js",
   "types": "./index.d.ts",
-  "files": ["index.js", "index.d.ts", "smoke.html", "smoke.mjs"],
+  "files": ["index.js", "worker.js", "index.d.ts", "smoke.html", "smoke.mjs"],
   "scripts": { "test:browser": "node browser-test.mjs" },
   "license": "BSD-3-Clause"
 }

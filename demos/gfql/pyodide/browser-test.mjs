@@ -19,9 +19,40 @@ const page = `<!doctype html>
 <title>GFQL packed module test</title>
 <script type="importmap">{"imports":{"@graphistry/gfql":"/node_modules/@graphistry/gfql/index.js"}}</script>
 <script type="module">
-  import { createGFQL, PluginLoadError } from '@graphistry/gfql'
+  import { capabilities, createGFQL, createGFQLWorker, PluginLoadError } from '@graphistry/gfql'
   import { check, data, twoHop } from '/node_modules/@graphistry/gfql/smoke.mjs'
   const timed = fn => { const start = performance.now(); const rows = fn(); return [rows, performance.now() - start] }
+  // A missing optional runtime must never trigger a fallback download.
+  window.preflight = async () => {
+    for (const factory of [createGFQL, createGFQLWorker]) {
+      try {
+        await factory({ runtime: 'lite' })
+        return 'unexpected fallback'
+      } catch (err) {
+        if (!(err instanceof RangeError)) throw err
+      }
+    }
+    return capabilities.runtime
+  }
+  window.workerTest = async () => {
+    const client = createGFQLWorker()
+    const run = () => client.queryAsync(data, twoHop)
+    const first = run().catch(err => err.name)
+    client.cancel()
+    if (await first !== 'AbortError') throw Error('Cancelled query succeeded')
+    const active = run()
+    try { await run(); throw Error('Accepted concurrent request') } catch (error) {
+      if (error.name !== 'InvalidStateError') throw error
+    }
+    const result = await active
+    let failed = false
+    try { await client.queryAsync(data, 'MATCH (') } catch { failed = true }
+    if (!failed) throw Error('Invalid worker query succeeded')
+    const again = await run()
+    client.dispose()
+    try { await run() } catch (err) { return [result, again, err.name] }
+    throw Error('Disposed worker restarted')
+  }
   window.run = async repeats => {
     const start = performance.now()
     const runtime = await createGFQL()
@@ -177,6 +208,7 @@ async function load(browser, origin, navigate, repeats) {
     await sleep(100)
   }
   await sleep(2000)
+  assert.equal(await browser.evaluate('window.preflight()'), 'pyodide')
   const before = browser.take()
   assert(before.some(request => request.url.endsWith('/gfql/index.js')), 'installed module was not loaded')
   assert.deepEqual(before.filter(request => !request.url.startsWith(origin)).map(request => request.url), [],
@@ -224,6 +256,8 @@ try {
     backends[name] = loaded
   }
   await browser.evaluate('window.finish()')
+  const expected = [{ friend: 'Dee' }]
+  assert.deepEqual(await browser.evaluate('window.workerTest()'), [expected, expected, 'InvalidStateError'])
 
   console.log(JSON.stringify({
     backends,
