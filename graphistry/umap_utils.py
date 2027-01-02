@@ -771,7 +771,6 @@ class UMAPMixin(MIXIN_BASE):
         ...
 
     @overload
-    @otel_traced("graphistry.umap", attrs_fn=_umap_otel_attrs)
     def umap(
         self,
         X: XSymbolic = None,
@@ -803,6 +802,7 @@ class UMAPMixin(MIXIN_BASE):
     ) -> None:
         ...
 
+    @otel_traced("graphistry.umap", attrs_fn=_umap_otel_attrs)
     def umap(
         self,
         X: XSymbolic = None,
