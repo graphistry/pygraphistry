@@ -12,6 +12,8 @@ Why are you contributing? A sentence is plenty, for example using GFQL in a proj
 
 > _your answer (optional)_
 
+**Standalone Lean proofs** — Under Validation, give the tested commit, Lean version, files, commands, results, warnings, elapsed time and main theorem axiom output. Explain which runtime checks are inapplicable. Leave unrun boxes unchecked.
+
 ## GPU scope (including plugins)
 
 - [ ] CPU-only or shared change without GPU-specific behavior, or
