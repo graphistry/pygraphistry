@@ -338,8 +338,12 @@ messages, permissions and review limits.
 
 ## Output Rules (Strict)
 
-For [Lean proofs](../review/SKILL.md#lean-proofs), report independent file coverage, SHA, version, commands, results and axiom findings. Explain the theorem, GFQL correspondence, regression links, open assumptions and potential reuse. For proof-only work, substitute this for red-first evidence and mark runtime checks inapplicable. Preserve normal evidence for mixed changes. Separate blockers from optional improvements.
-
+- **Do not abbreviate formal dispositions in chat.** After the decision table, give the
+  full per-PR template in chat, even for repeat decisions or requests for another review
+  wave. Links and attachments may supplement the sections but cannot replace them.
+- For performance-sensitive changes, explain the risk and distinguish current-head
+  measurements from earlier results. Cover Airlines, Bluesky, LDBC and GraphBench.
+  Mark missing runs `NOT RUN` and explain why any workload is `N/A`.
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
   groups, or cross-references. A maintainer must be able to read a single PR's block and
   decide without opening any other file.
@@ -358,6 +362,8 @@ For [Lean proofs](../review/SKILL.md#lean-proofs), report independent file cover
   column, or refactor follow-ons to file (labeled `help wanted`, `good first issue`,
   `ai-friendly` with a First-Review Acceptance Checklist pointing to `.agents/skills/contribute/SKILL.md`).
 - **Include full proposed contributor response text inline** inside each PR's section.
+
+For [GFQL proofs](../gfql-lean/SKILL.md#coverage), report independent Lean checks, what holds for which inputs, production evidence and remaining gaps. Name a useful generalization and distinguish blockers from optional work. Mark unrelated runtime gates inapplicable only for proof-only submissions.
 
 ## Per-PR Required Template
 

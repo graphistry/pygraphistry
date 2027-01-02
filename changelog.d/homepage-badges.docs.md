@@ -1,0 +1,1 @@
+- Group the PyGraphistry project badges below the README title, with Discord and X first.

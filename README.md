@@ -1,5 +1,7 @@
-# PyGraphistry: Leverage the power of graphs & GPUs to visualize, analyze, and scale your data
+# PyGraphistry: Turn a dataframe into an interactive graph
 
+[![Graphistry Discord](https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/JAnyW3JqCD)
+[![Follow @graphistry](https://img.shields.io/twitter/follow/graphistry)](https://x.com/graphistry)
 ![Build Status](https://github.com/graphistry/pygraphistry/workflows/CI%20Tests/badge.svg)
 [![CodeQL](https://github.com/graphistry/pygraphistry/workflows/CodeQL/badge.svg)](https://github.com/graphistry/pygraphistry/actions?query=workflow%3ACodeQL)
 [![Documentation Status](https://readthedocs.org/projects/pygraphistry/badge/?version=latest)](https://pygraphistry.readthedocs.io/en/latest/)
@@ -7,25 +9,35 @@
 [![Latest Version](https://img.shields.io/pypi/pyversions/graphistry.svg)](https://pypi.org/project/graphistry/)
 [![License](https://img.shields.io/pypi/l/graphistry.svg)](https://pypi.org/project/graphistry/)
 ![PyPI - Downloads](https://img.shields.io/pypi/dm/graphistry)
+[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/)
 
-[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/) [<img src="https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white">](https://discord.gg/JAnyW3JqCD)
-[![Twitter Follow](https://img.shields.io/twitter/follow/graphistry)](https://twitter.com/graphistry)
+Explore **10 edges to [10 million](https://www.graphistry.com/blog/graphistry-2-53-0-large-graph-visualization-at-10-million-edges)** in your browser.
+[Try the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) without signing in.
 
-<table style="width:100%;">
-  <tr valign="top">
-    <td align="center"><a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank"><img src="https://i.imgur.com/z8SIh2E.png" title="Click to open."></a>
-    <a href="https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true" target="_blank">Demo: Interactive visualization of 80,000+ Facebook friendships</a> (<a href="http://snap.stanford.edu" target="_blank">source data</a></em>)
-    </td>
-  </tr>
-</table>
+Run `pip install graphistry` to plot the same [88,234 friendships](https://snap.stanford.edu/data/ego-Facebook.html).
+`plot()` uploads them to your [Graphistry Hub account](https://hub.graphistry.com/).
 
-PyGraphistry is an open source Python library for data scientists and developers to leverage the power of graph visualization, analytics, AI, including with native GPU acceleration:
+```python
+from getpass import getpass
+import graphistry
+import pandas as pd
+
+url = "https://snap.stanford.edu/data/facebook_combined.txt.gz"
+df = pd.read_csv(url, sep=" ", names=["src", "dst"])
+graphistry.register(api=3, server="hub.graphistry.com",
+                    username=input("Username: "), password=getpass())
+graphistry.edges(df, "src", "dst").plot()
+```
+
+[Visualize your data](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html) · [Query locally with GFQL](https://pygraphistry.readthedocs.io/en/latest/gfql/index.html)
+
+[![Explore clusters in the Facebook friendship graph](https://i.imgur.com/z8SIh2E.png)](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true)
 
 * [**Visualize & explore large graphs:**](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html#) In just a few minutes, create stunning interactive visualizations with millions of edges and many point-and-click built-ins like drilldowns, timebars, and filtering. When ready, customize with Python, JavaScript, and REST APIs.
 
 * [**Python dataframe-native graph processing:**](https://pygraphistry.readthedocs.io/en/latest/10min.html) Quickly ingest & prepare data in many formats, shapes, and scales as graphs. Use tools like Pandas, Spark, [RAPIDS (GPU)](https://www.rapids.ai), and [Apache Arrow](https://arrow.apache.org/).
 
-* [**Query graphs with GFQL:**](https://pygraphistry.readthedocs.io/en/latest/gfql/index.html) Query relationships in dataframes with Cypher syntax or Python chains. With `engine='polars'`, GFQL runs vectorized dataframe operations in Rust on CPU. Use `engine='polars-gpu'` for GPU acceleration. Run queries locally through `g.gfql(...)` or remotely through `g.gfql_remote([...])`.
+* [**Query graphs with GFQL:**](https://pygraphistry.readthedocs.io/en/latest/gfql/index.html) Run Cypher or Python queries on dataframes with vectorized CPU or GPU execution. GFQL ran a one-hop CPU query on a graph with [nearly 2 billion edges in seconds](https://pygraphistry.readthedocs.io/en/latest/gfql/benchmark_graphframes.html).
 
 * [**Integrations:**](https://pygraphistry.readthedocs.io/en/latest/plugins.html) Connect to graph databases, data platforms, Python tools, and more.
 

@@ -20,11 +20,12 @@ side effects and failure handling. Provide a failing example and a successful co
 
 ## Flow
 
+For [standalone GFQL proofs](../gfql-lean/SKILL.md#author), personally review and run every Lean file. Use Lean validation and a coverage note in place of red-first and runtime evidence. Retain branch, AI attribution and release-note rules. Mixed PRs keep normal checks.
+
 1. **Check for existing work & coordinate**: before coding, check whether an issue already exists on the topic, whether anyone commented they are working on it in the last ~7 days, and whether an open pull request from the last ~7 days already addresses it. If someone is actively working on it, tell the person before duplicating work (picking up a stalled ~7+ day or incompletely handled item, or forking/opening an alternate PR when you disagree with an existing approach, is totally legit—just explain why on the issue/PR). Otherwise, draft a comment for the person to post on the issue stating they are working on it and sharing their plan. Not reproducible on `develop`? Say so with the snippet you tried and offer a regression test.
 2. **Branch** from `develop`: `git fetch origin && git switch -c fix/<issue>-<topic> origin/develop` (on a fork, sync the fork first or fetch the main repository). Pull requests target `develop`; GitHub's default base is `master`, so set the base explicitly.
 3. **Small**: keep core code changes focused, usually about 400 changed lines or 10 files at most. Tests, infrastructure, and documentation may be much larger when the work needs it. Some changes should be bigger or split into a stack of pull requests; explain the shape in the proposal.
 4. **Test first**: write the test that fails before your change and passes after it. Include proof of the before-state failure in the pull request and name the test.
-   - For [standalone Lean proofs](https://github.com/graphistry/pygraphistry/issues/3460), personally review and run every proof. Report files, Lean version, commands, results and warnings instead of red-first and runtime evidence below. State assumptions and limits. Optional self-review is welcome. Keep branch, credit and release-note rules.
 5. **Check, cheapest first** (the cost ladder):
    1. while editing: `./bin/pytest.sh <your test file>`
    2. fast loop for GFQL: `./bin/check-gfql.sh --changed` (lint, types, your changed test files on pandas, the Polars lane)

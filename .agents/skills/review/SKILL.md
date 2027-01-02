@@ -17,16 +17,6 @@ Stop implementation review if evidence is missing. Give one concrete route to pr
 
 ## Cheap intake gates (run before spending a review wave)
 
-### Lean proofs
-
-Apply all screening, branch, attribution and release-note rules. Require personal author review and validation. For proofs with only supporting prose and a release note, Lean evidence replaces red-first, Python, engine and performance evidence throughout. Apply normal checks to any code, test, dependency or build changes as well.
-
-- After screening and intake, independently check the exact screened revision in approved isolation. Record SHA, toolchain, commands, files and results. Match changed proofs to checked declarations, including files outside the default build. Inspect warnings and unfinished proofs. Audit principal results with `#print axioms`. Block admissions, unproved dependencies and unexplained axioms. If checks are unavailable, report NOT RUN and escalate.
-- Read definitions and quantifiers independently of tactics. Try a real input and a plausible wrong result. Challenge impossible or circular premises. Map assumptions to the GFQL caller or identify the gap. Distinguish model correctness from implementation coverage.
-- Encourage [proof examples and self-review](https://github.com/graphistry/pygraphistry/issues/3460), linked regressions and reusable examples. Accept accurate narrower claims and counterexamples. Further research is optional.
-
-### General intake
-
 Immediately after security screening (`screen-untrusted`), run deterministic intake gates before burning multi-wave review tokens or maintainer attention:
 
 1. **Wrong base branch (`main`/`master`):** Require targeting and rebasing onto `develop` (unless an explicit maintainer hotfix) and prompt the author to double-check the full review acceptance criteria (`CONTRIBUTING.md`, `.github/pull_request_template.md`, `.agents/skills/contribute/SKILL.md`). Keep CI held until rebased onto `develop`.
@@ -36,6 +26,8 @@ Immediately after security screening (`screen-untrusted`), run deterministic int
 4. **GPU evidence at intake** (above).
 
 When an intake gate fails on a screened `PASS` head, issue a consolidated `🤖` bounce pointing to the missing criteria instead of starting Wave 1.
+
+For [GFQL proofs](../gfql-lean/SKILL.md#review), independently check Lean and compare the theorem to the production path. Only standalone proofs with supporting prose and a release note may substitute Lean evidence for red-first and runtime checks.
 
 ## Conversion and execution controls
 
