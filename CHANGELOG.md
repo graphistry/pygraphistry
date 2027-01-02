@@ -9,6 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
 ### Fixed
+- **GFQL Cypher** now preserves parallel paths and prevents relationship reuse when a projected property shadows a node name in `ORDER BY`, as in `MATCH (x)-[]->(m)-[]->(y) RETURN y.id AS y ORDER BY y`.
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
