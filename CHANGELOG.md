@@ -16,6 +16,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GEXF render tests** (#3385): [render exported graphs with NetworkX and Matplotlib](test/e2e/gexf/) and check node colors, positions and edges in the resulting PNGs.
 
+### Performance
+
+- **Polars CPU single-hop grouped aggregates aggregate by endpoint ID before joining node payload columns** (Refs #3003, #3004, #3005): when every group key comes from one endpoint with unique non-null node IDs and the bound node ID is among the group keys and in `ORDER BY`, `_single_hop_grouped_aggregate_fused_polars` now recognizes the functional dependency as a total order, aggregates edges by the endpoint ID first, and pushes `ORDER BY ... LIMIT` ahead of the payload join when `ORDER BY` references only ID and aggregate columns. For example, `g.gfql("MATCH (f:Person)-[:FOLLOWS]->(p:Person) RETURN p.id AS id, p.name AS name, count(*) AS numFollowers ORDER BY numFollowers DESC, id ASC LIMIT 3", engine="polars")` and `g.gfql("MATCH (a)-[]->(b) RETURN b.id AS id, count(*) AS followers ORDER BY followers DESC, id ASC LIMIT 20", engine="polars")` avoid replicating node strings across every edge row before grouping. Duplicate node IDs, non-ID partial orders, GPU targets (`polars-gpu`), and tiny low-cardinality single-key `count(*)` shapes keep their existing paths unchanged.
+
 ### Fixed
 
 - GFQL Cypher `substring()` rejects a start or length above 2147483647 instead of silently slicing, so `MATCH (n) RETURN substring(n.s, 0, 2147483648) AS v` raises `GFQLTypeError` on pandas and declines on Polars; the valid boundary `substring(n.s, 0, 2147483647)` is unchanged (Refs #3340).
