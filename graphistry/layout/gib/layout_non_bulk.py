@@ -3,6 +3,7 @@ import pandas as pd
 from timeit import default_timer as timer
 
 from graphistry.Engine import Engine
+from graphistry.layout.gib.treemap import exact_partition_ids
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
@@ -44,7 +45,7 @@ def layout_non_bulk_mode(
     s_layout = 0.0
     s_layout_by_size = {}
 
-    for partition in remaining[partition_key].to_numpy():
+    for partition in exact_partition_ids(remaining[partition_key]):
         start_i = timer()
 
         keys = self._nodes[partition_key]

@@ -529,3 +529,27 @@ def test_partitioned_layout_keeps_nodes_with_a_missing_partition_key(bulk_mode):
 
     assert sorted(out._nodes['id']) == list(range(6))
     assert out._nodes[['x', 'y']].notna().all().all()
+
+
+@pytest.mark.parametrize('bulk_mode', [True, False])
+def test_partitioned_layout_keeps_large_nullable_ids_apart(bulk_mode):
+    big = 2**53
+    nodes = pd.DataFrame({'id': range(6), 'k': pd.array([big, big + 1, None] * 2, dtype='Int64')})
+    g = LGFull().nodes(nodes, 'id').edges(pd.DataFrame({'s': [0, 1, 2], 'd': [3, 4, 5]}), 's', 'd')
+
+    def by_row(sub):
+        x = (sub._nodes['id'] // 3).astype('float32')
+        return sub.nodes(sub._nodes.assign(x=x, y=-x))
+
+    offsets = treemap(g, partition_key='k')
+    out = partitioned_layout(g, offsets, partition_key='k', layout_alg=by_row, bulk_mode=bulk_mode)
+
+    assert len(offsets['x']) == 3
+    placed = out._nodes.sort_values('id')
+    assert placed[['x', 'y']].notna().all().all()
+    for i, key in enumerate([big, big + 1, pd.NA]):
+        box = {prop: by_id[key] for prop, by_id in offsets.items()}
+        group = placed.iloc[[i, i + 3]]
+        assert group['x'].between(box['x'] - 1e-3, box['x'] + box['dx'] + 1e-3).all()
+        assert (-group['y']).between(box['y'] - 1e-3, box['y'] + box['dy'] + 1e-3).all()
+
