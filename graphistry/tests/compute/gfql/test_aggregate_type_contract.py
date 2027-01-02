@@ -416,6 +416,28 @@ def test_fast_path_rejects_non_numeric_aggregates(engine, func):
     assert got == ("raise", "graphistry.GFQLTypeError"), got
 
 
+def _categorical_fast_path_graph(nick):
+    g = _fast_path_graph()
+    return g.nodes(g._nodes.assign(nick=nick), "id")
+
+
+# cuDF still raises here (#3192); its conversion needs a GPU run.
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("nick", [
+    pytest.param(pd.Categorical(["cat", "ann", "bob", None, None]), id="unordered"),
+    pytest.param(pd.Categorical(["cat", "ann", "bob", None, None],
+                                categories=["cat", "bob", "ann"], ordered=True), id="ordered"),
+])
+def test_fast_path_min_max_over_categorical_compares_text(engine, nick):
+    """A category is text to Cypher, so its category order must not decide min()/max()."""
+    query = ("MATCH (p {node_type:'Person'})-[{rel:'LIVES_IN'}]->(c {node_type:'City'}) "
+             "RETURN c.city AS city, min(p.nick) AS lo, max(p.nick) AS hi ORDER BY city")
+    entered, got = _run_watching_fast_path(_categorical_fast_path_graph(nick), query, engine)
+    assert entered, "fast path not engaged"
+    assert got == _run(_categorical_fast_path_graph(["cat", "ann", "bob", None, None]), query, engine)
+    assert got[0] == "ok", got
+
+
 # (func, arg) pairs the fast path ACCEPTS. A SOLE min()/max() aggregate does not compile at all
 # ("Cypher row lowering cannot ..."), and aggregating the group key itself declines the fast path
 # and then fails in the row pipeline -- both pre-existing, both unrelated to types, so the lane is

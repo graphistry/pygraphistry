@@ -2855,6 +2855,17 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         work = joined_end
         if edge_keys:
             work = work.assign(**{out_col: work[column] for out_col, column in edge_keys.items()})
+        if requested_engine == Engine.PANDAS:
+            # Text to cypher: pandas min/max raise if unordered, else use the category order
+            text_cols = {
+                expr_alias: work[expr_alias].astype("string")
+                for _, func, expr_alias in aggregations
+                if func in ("min", "max") and expr_alias is not None
+                and isinstance(work[expr_alias].dtype, pd.CategoricalDtype)
+                and pd.api.types.is_string_dtype(work[expr_alias].cat.categories)
+            }
+            if text_cols:
+                work = work.assign(**text_cols)
         # cuDF DataFrameGroupBy.size() fails when any column is named 'name'; count a fresh column there
         size_col = None
         if type(work).__module__.startswith("cudf") and "name" in work.columns:
