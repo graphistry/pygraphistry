@@ -328,10 +328,6 @@ def try_array_path_bag(
         gather_estimate: Optional[int] = None
         if trace_active or policy != "force":
             gather_estimate = sum(lookup_degree(index, frontier, xp) for index in hop_indexes)
-            if int(frontier.shape[0]) >= threshold:
-                return None
-            if gather_estimate >= gather_frac * n_edges:
-                return None
             if trace_active:
                 admission_details.append({
                     "hop": (edge_position // 2) + 1,
@@ -344,6 +340,13 @@ def try_array_path_bag(
                     "gather_threshold_frac": gather_frac,
                     "gather_threshold": gather_frac * n_edges,
                 })
+        if policy != "force":
+            if int(frontier.shape[0]) >= threshold:
+                return None
+            if gather_estimate is None:  # pragma: no cover - computed above whenever policy != "force"
+                raise RuntimeError("array bindings: gather estimate missing for the cost gate")
+            if gather_estimate >= gather_frac * n_edges:
+                return None
 
         candidates = sorted_unique(xp, lookup_edge_rows(hop_indexes[0], frontier, xp)[0])
         kept = _filtered_positions(edges, candidates, edge_op.edge_match, engine, xp, base_graph, "edges")
