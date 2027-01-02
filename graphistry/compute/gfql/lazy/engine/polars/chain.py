@@ -1586,7 +1586,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         if seeded is not None:
             return seeded
     if plain_shape is not None:
-        direct = _plain_single_hop_polars(self, ops)
+        direct = _plain_single_hop_polars(self, ops, record_unused_index=(plain_shape != "seeded-index"))
         if direct is not None:
             return direct
     ball = try_khop_ball(self, ops, start_nodes)
