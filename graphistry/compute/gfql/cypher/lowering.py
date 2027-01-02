@@ -77,7 +77,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
     requires_aggregate_bindings as _requires_aggregate_bindings,
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import (
-    aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
+    aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging, row_from_one_null_row,
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities, _relationship_type_calls_to_properties
@@ -4417,10 +4417,10 @@ def _append_shortest_path_plain_match_filter(
 ) -> None:
     """openCypher: a PLAIN-MATCH shortestPath with no path drops the row; only
     OPTIONAL MATCH null-extends. The SP binding runtime left-joins (per-pair
-    null hops), so plain MATCH filters null-hop rows out here."""
+    null hops), so plain MATCH and a sole leading OPTIONAL MATCH filter them here."""
     if not binding_rows_active or not _query_has_shortest_path_patterns(query):
         return
-    if any(clause.optional for clause in query.matches):
+    if any(clause.optional for clause in query.matches) and not _starts_from_one_empty_row(query):
         return
     for spec in _shortest_path_alias_specs(query).values():
         if spec.end_alias is None:
@@ -7392,6 +7392,7 @@ def _lower_general_row_projection(
     expr_to_output: Dict[str, str] = {}
     available_columns: Set[str] = set()
     result_projection: Optional[ResultProjectionPlan] = None
+    matched_step_count = len(row_steps)
 
     if aggregate_specs:
         projection_fn = with_ if query.return_.kind == "with" else return_
@@ -7754,7 +7755,7 @@ def _lower_general_row_projection(
         empty_result_row is None and not aggregate_specs
         and binding_row_aliases
         and _query_has_shortest_path_patterns(query)
-        and any(clause.optional for clause in query.matches)
+        and any(clause.optional for clause in query.matches) and not _starts_from_one_empty_row(query)
     ):
         # openCypher: only OPTIONAL MATCH null-extends an unreachable shortestPath; grouping no rows yields no groups.
         from graphistry.compute.gfql.row.pipeline import _RowPipelineAdapter
@@ -7790,6 +7791,8 @@ def _lower_general_row_projection(
         return_columns_as_written(row_steps, query.return_)
         if empty_result_row is not None:
             empty_result_row = dict(written_return_order(query.return_, list(empty_result_row.items()), lambda output: output[0]))
+    if _starts_from_one_empty_row(query) and (_query_has_shortest_path_patterns(query) or (aggregate_specs and non_aggregate_items)):
+        empty_result_row = row_from_one_null_row(row_steps[matched_step_count:])
     empty_result_row = identity_row_after_paging(
         empty_result_row,
         skip_value=_query_page_value(query.skip, params=params, field="skip"),
@@ -9798,15 +9801,10 @@ def compile_cypher_query(
             alias_targets=alias_targets,
             params=params,
         )
-        if _query_has_shortest_path_patterns(query):
-            return _attach_graph_context(_lower_general())
-        duplicated_aliases = _duplicate_node_aliases(merged_match)
-        _projection._reject_duplicate_alias_row_refs(
-            query,
-            alias_targets=alias_targets,
-            duplicated_aliases=duplicated_aliases,
-            params=params,
-        )
+        if not _query_has_shortest_path_patterns(query):
+            _projection._reject_duplicate_alias_row_refs(
+                query, alias_targets=alias_targets, duplicated_aliases=_duplicate_node_aliases(merged_match), params=params,
+            )
         item_aggregate_specs = [
             _aggregate_spec(item, params=params, alias_targets=alias_targets)
             for item in query.return_.items
@@ -9820,6 +9818,8 @@ def compile_cypher_query(
         )
         if has_aggregates:
             _reject_aggregates_missing_the_null_row(item_aggregate_specs, item_post_aggregate_plans)
+        if _query_has_shortest_path_patterns(query):
+            return _attach_graph_context(_lower_general())
         if not has_aggregates:
             try:
                 active = _active_match_alias(

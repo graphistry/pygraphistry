@@ -19,7 +19,11 @@ from graphistry.compute.gfql.expr_parser import (
     UnaryOp,
     parse_expr,
 )
-from graphistry.compute.gfql.identifiers import render_cypher_identifier
+from graphistry.compute.gfql.identifiers import (
+    is_shortest_path_hops_column,
+    render_cypher_identifier,
+    shortest_path_hops_column,
+)
 from graphistry.compute.gfql.language_defs import (
     GFQL_ARITHMETIC_BINARY_OPS,
     GFQL_COMPARISON_BINARY_OP_NAMES,
@@ -74,10 +78,13 @@ def _where_on_more_than_one_clause(query: CypherQuery) -> bool:
 
 
 def _is_null_on_the_null_row(node: ExprNode, null_aliases: Set[str]) -> bool:
+    """True when ``node`` is certainly null once every alias (or path hop column) in ``null_aliases`` is null."""
     if isinstance(node, Identifier):
         return node.name in null_aliases
     if isinstance(node, Literal):
         return node.value is None
+    if isinstance(node, PropertyAccessExpr) and is_shortest_path_hops_column(node.property) and node.property in null_aliases:
+        return True
     if isinstance(node, (PropertyAccessExpr, SubscriptExpr, SliceExpr)):
         return _is_null_on_the_null_row(node.value, null_aliases)
     if isinstance(node, UnaryOp):
@@ -128,6 +135,20 @@ def _unwind_drops_the_null_row(query: CypherQuery, substitute_params: Callable[[
     )
 
 
+def _optional_paths_introducing_an_endpoint(query: CypherQuery) -> Set[str]:
+    """Hop columns of optional shortestPath patterns with an endpoint that no earlier clause binds."""
+    return {
+        shortest_path_hops_column(alias)
+        for index, clause in enumerate(query.matches)
+        if index > 0 and clause.optional
+        for alias, pattern, kind in zip(clause.pattern_aliases, clause.patterns, clause.resolved_pattern_alias_kinds)
+        if alias is not None and kind == "shortestPath" and any(
+            isinstance(element, NodePattern) and element.variable not in _clause_aliases(query.matches[:index])
+            for element in pattern
+        )
+    }
+
+
 def aggregate_shape_needs_null_extension_this_lowering_lacks(
     item_aggregate_specs: Sequence[Optional["_AggregateSpec"]],
     item_post_aggregate_plans: Sequence[Optional[Tuple[List["_AggregateSpec"], "_PostAggregateExprPlan"]]],
@@ -136,15 +157,26 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
     substitute_params: Callable[[str], str],
     starts_from_one_empty_row: bool = False,
 ) -> bool:
-    """Grouped shapes, ``count(*)``, or an aggregate input that is not null on the null-extended row."""
+    """Grouped shapes, ``count(*)``, or an aggregate input that is not null on the null-extended row.
+
+    An optional shortestPath keeps one row per endpoint pair, reachable or not. That is right between
+    endpoints an earlier clause binds. When the path introduces an endpoint, such as ``b`` in
+    ``MATCH (a) OPTIONAL MATCH p = shortestPath((a)-[*]->(b))``, unreachable candidates should be one
+    null row instead, so only ungrouped aggregates that are null without a path, such as
+    ``count(length(p))``, are right.
+    """
     if not any(clause.optional for clause in query.matches[1 if query.is_reentry_suffix else 0:]):
         return False
     has_group_keys = any(
         spec is None and plan_entry is None
         for spec, plan_entry in zip(item_aggregate_specs, item_post_aggregate_plans)
     )
+    introduced_paths = _optional_paths_introducing_an_endpoint(query)
+    has_shortest_path = any(kind == "shortestPath" for clause in query.matches for kind in clause.resolved_pattern_alias_kinds)
+    if has_shortest_path and not introduced_paths and not query.unwinds:
+        return False
     if has_group_keys and len(query.matches) == 1:
-        # Right whenever the lone OPTIONAL MATCH matches; unmatched, it still returns no row instead of a null-keyed one.
+        # Right when the lone OPTIONAL MATCH matches; unmatched, the lowering supplies the null-keyed row unless there is an UNWIND.
         return False
     all_aggregate_specs = [spec for spec in item_aggregate_specs if spec is not None] + [
         inner_spec
@@ -152,6 +184,12 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         if plan_entry is not None
         for inner_spec in plan_entry[0]
     ]
+    if introduced_paths:
+        return has_group_keys or any(
+            spec.expr_text is None
+            or not _aggregate_input_survives_dropping_the_null_row(spec.expr_text, introduced_paths, substitute_params)
+            for spec in all_aggregate_specs
+        )
     has_count_star = not starts_from_one_empty_row and any(
         spec.func == "count" and spec.expr_text is None and not spec.distinct
         for spec in all_aggregate_specs
