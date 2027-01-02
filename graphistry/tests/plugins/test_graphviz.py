@@ -10,6 +10,7 @@ import graphistry
 from graphistry import Plottable
 from graphistry.plugins.graphviz import (
     g_to_pgv,
+    g_with_pgv_layout,
     layout_graphviz,
     render_graphviz
 )
@@ -253,3 +254,90 @@ def test_g_to_pgv_keeps_int_ids_next_to_float_columns_without_pygraphviz(numeric
     ag = g_to_pgv(numeric_g)
     assert ag.node_names == ['1', '2', '3']
     assert ag.edge_names == [('1', '2'), ('2', '3')]
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [
+        pd.Series([1, 2], dtype=object),
+        pd.Series([1, 2], dtype="category"),
+        pd.Series([True, False], dtype=bool),
+        pd.Series([1, 2], dtype="int64"),
+        pd.Series(["a", "b"], dtype=object),
+    ],
+)
+def test_g_with_pgv_layout_preserves_node_ids_and_attributes(ids: pd.Series) -> None:
+    class _FakeNode(str):
+        attr = {"pos": "1.0,2.0"}
+
+    nodes = pd.DataFrame({"id": ids, "v": [10, 20]})
+    edges = pd.DataFrame({"s": ids[:1].tolist(), "d": ids[1:].tolist()})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    graph = types.SimpleNamespace(nodes=lambda: [_FakeNode(i) for i in ids.tolist()])
+
+    out = g_with_pgv_layout(g, graph)._nodes
+    assert out["id"].tolist() == ids.tolist()
+    assert out["id"].dtype == ids.dtype
+    assert out["v"].tolist() == [10, 20]
+    assert out["x"].tolist() == [1.0, 1.0]
+    assert out["y"].tolist() == [2.0, 2.0]
+
+
+def test_g_with_pgv_layout_empty_graph_keeps_node_dtype() -> None:
+    ids = pd.Series([1, 2], dtype="int64")
+    nodes = pd.DataFrame({"id": ids, "v": [10, 20]})
+    g = graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    graph = types.SimpleNamespace(nodes=lambda: [])
+
+    out = g_with_pgv_layout(g, graph)._nodes
+    assert out["id"].tolist() == []
+    assert out["id"].dtype == ids.dtype
+    assert list(out.columns[:3]) == ["id", "x", "y"]
+
+
+@pytest.mark.parametrize(
+    "ids, extra",
+    [
+        (pd.Series(["a", "b"], dtype="category"), "c"),
+        (pd.Series([True, False], dtype=bool), "edge-only"),
+        (pd.Series([1, 2], dtype="int64"), "3"),
+        (pd.Series(["a", "b"], dtype=object), "c"),
+    ],
+)
+def test_g_with_pgv_layout_keeps_unmatched_edge_only_node_ids(ids: pd.Series, extra: str) -> None:
+    class _FakeNode(str):
+        attr = {"pos": "1.0,2.0"}
+
+    nodes = pd.DataFrame({"id": ids, "v": [10, 20]})
+    g = graphistry.nodes(nodes, "id").edges(
+        pd.DataFrame({"s": ids[:1].tolist(), "d": ids[1:].tolist()}), "s", "d"
+    )
+    laid_out = [_FakeNode(i) for i in ids.tolist()] + [_FakeNode(extra)]
+    graph = types.SimpleNamespace(nodes=lambda: laid_out)
+
+    out = g_with_pgv_layout(g, graph)._nodes
+    assert out["id"].iloc[:2].tolist() == ids.tolist()
+    assert out["v"].iloc[:2].tolist() == [10, 20]
+    fallback = out["id"].iloc[2]
+    assert pd.notna(fallback)
+    if str(ids.dtype) == "int64":
+        assert int(fallback) == 3
+    else:
+        assert fallback == extra
+        assert not isinstance(fallback, bool)
+    if str(ids.dtype) in ("category", "bool"):
+        assert out["id"].dtype == object
+
+
+def test_g_with_pgv_layout_replaces_earlier_positions() -> None:
+    class _FakeNode(str):
+        attr = {"pos": "3.0,4.0"}
+
+    nodes = pd.DataFrame({"id": ["a", "b"], "x": [0.0, 0.0], "y": [0.0, 0.0], "v": [1, 2]})
+    g = graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+    graph = types.SimpleNamespace(nodes=lambda: [_FakeNode("a"), _FakeNode("b")])
+
+    out = g_with_pgv_layout(g, graph)._nodes
+    assert out.columns.tolist() == ["id", "x", "y", "v"]
+    assert out["x"].tolist() == [3.0, 3.0]
+    assert out["y"].tolist() == [4.0, 4.0]
