@@ -54,27 +54,49 @@ theorem filter_prune_eq {K A B : Type} [DecidableEq K]
   induction O with
   | nil => simp [prune]
   | cons o os ih =>
+    have hkeq : ∀ a : K × B, a.1 = k → keep R a = true := by
+      intro a ha
+      obtain ⟨a0, ha0⟩ := hk
+      simp only [keep, List.any_eq_true, decide_eq_true_eq]
+      exact ⟨(k, a0), ha0, ha.symm⟩
+    have hpred : ∀ a : K × B, (decide (a.1 = k) && keep R a) = decide (a.1 = k) := by
+      intro a
+      by_cases h : a.1 = k
+      · have hk' : keep R a = true := hkeq a h
+        simp [h, hk']
+      · simp [h]
     by_cases ho : o.1 = k
-    · have hkeep : keep R o = true := by
-        obtain ⟨a, ha⟩ := hk
-        simp only [keep, List.any_eq_true, decide_eq_true_eq]
-        exact ⟨(k, a), ha, ho.symm⟩
-      simp [prune, List.filter_cons, hkeep, ho, ih]
-    · simp [prune, List.filter_cons, ho, ih]
+    · have hkeep : keep R o = true := hkeq o ho
+      simp [prune, List.filter_cons, hkeep, ho, ih, hpred]
+    · by_cases hkeep : keep R o = true
+      · simp [prune, List.filter_cons, hkeep, ho, ih, hpred]
+      · simp [prune, List.filter_cons, hkeep, ho, ih, hpred]
 
 /-- Pruning the optional arm before the left join does not change the rows. -/
 theorem leftJoin_prune_eq {K A B : Type} [DecidableEq K]
     (R : List (K × A)) (O : List (K × B)) :
     leftJoin R (prune R O) = leftJoin R O := by
-  induction R with
-  | nil => simp [leftJoin]
-  | cons r rs ih =>
-    obtain ⟨k, a⟩ := r
-    have hk : ∃ a', (k, a') ∈ (k, a) :: rs := ⟨a, by simp⟩
-    have hstep : joinKey k a (prune ((k, a) :: rs) O) = joinKey k a O := by
-      unfold joinKey
-      rw [filter_prune_eq ((k, a) :: rs) O k hk]
-    simp [leftJoin, hstep, ih]
+  have gen : ∀ (R' : List (K × A)) (R : List (K × A)) (O : List (K × B)),
+      (∀ r ∈ R', ∃ a, (r.1, a) ∈ R) →
+      leftJoin R' (prune R O) = leftJoin R' O := by
+    intro R' R O hsub
+    induction R' with
+    | nil => simp [leftJoin]
+    | cons r rs ih =>
+      obtain ⟨k, a⟩ := r
+      have hk : ∃ a', (k, a') ∈ R := hsub (k, a) (by simp)
+      have hstep : joinKey k a (prune R O) = joinKey k a O := by
+        unfold joinKey
+        rw [filter_prune_eq R O k hk]
+      have ih' : leftJoin rs (prune R O) = leftJoin rs O :=
+        ih (fun r' hr' => hsub r' (by simp [hr']))
+      calc leftJoin ((k, a) :: rs) (prune R O)
+          = joinKey k a (prune R O) ++ leftJoin rs (prune R O) := by
+              simp [leftJoin, List.flatMap_cons]
+        _ = joinKey k a O ++ leftJoin rs O := by rw [hstep, ih']
+        _ = leftJoin ((k, a) :: rs) O := by
+              simp [leftJoin, List.flatMap_cons]
+  exact gen R R O (fun r hr => ⟨r.2, hr⟩)
 
 -- Issue example: required (6,2), (6,2), (6,3); optional (6,2,101), (6,2,102), (7,3,103).
 abbrev Key := Nat × Nat
