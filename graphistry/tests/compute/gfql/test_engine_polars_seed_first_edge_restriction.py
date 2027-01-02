@@ -70,6 +70,14 @@ def _plans(graph: Any, text: str, scope: bool = True) -> List[str]:
     return plans
 
 
+ONE_SEED_CUT = r'col\("(?:[sd]|__to__)"\)\)? == (?!\(?col\()'
+
+
+def _seed_cuts(plans: List[str]) -> int:
+    """Seed restrictions in the plans: one seed compares the first-step endpoint to a scalar, several test membership."""
+    return len(re.findall(ONE_SEED_CUT + "|is_in", "\n".join(plans)))
+
+
 FORWARD = "MATCH (a)-[r1]->(b)-[r2]->(c) WHERE a.id = {a} AND r1.year = 2020 AND r1.t < r2.t RETURN a.id AS a, b.id AS b, c.id AS c, r1.t AS t1, r2.t AS t2 ORDER BY t1, t2"
 REVERSE = "MATCH (a)<-[r1]-(b)<-[r2]-(c) WHERE a.id = {a} AND r1.year = 2020 AND r1.t < r2.t RETURN a.id AS a, b.id AS b, c.id AS c, r1.t AS t1, r2.t AS t2 ORDER BY t1, t2"
 NO_EDGE_PREFILTER = "MATCH (a)-[r1]->(b)-[r2]->(c) WHERE a.id = {a} AND r1.t < r2.t RETURN a.id AS a, b.id AS b, c.id AS c, r1.t AS t1, r2.t AS t2 ORDER BY t1, t2"
@@ -153,19 +161,21 @@ def test_restricted_plan_equals_unrestricted(id_dtype, template, seed):
 
 
 @pytest.mark.route_engaged("polars-seed-first")
-def test_the_seed_membership_joins_the_prefilter_pass_in_one_filter_node():
-    text = FORWARD.format(a=1)
+@pytest.mark.parametrize("seeds, cut", [("a.id = 1", ONE_SEED_CUT), ("a.id IN [1, 2]", "is_in")], ids=["one seed", "two seeds"])
+def test_the_seed_restriction_joins_the_prefilter_pass_in_one_filter_node(seeds, cut):
+    text = FORWARD.format(a=1).replace("a.id = 1", seeds)
     with _thresholds(*ENGAGE):
         plan = "\n".join(_plans(_graph(), text))
-    assert re.search(r'FILTER .*year.*&.*is_in', plan) or re.search(r'FILTER .*is_in.*&.*year', plan), plan[:2000]
+    assert re.search(f'FILTER .*year.*&.*{cut}', plan) or re.search(f'FILTER .*{cut}.*&.*year', plan), plan[:2000]
+    assert ("is_in" in plan) == (cut == "is_in")
 
 
 def test_negative_route_the_restriction_is_off_when_disabled_or_over_threshold():
     text = FORWARD.format(a=1)
     with _thresholds(*ENGAGE):
-        assert "is_in" not in "\n".join(_plans(_graph(), text, scope=False))
+        assert _seed_cuts(_plans(_graph(), text, scope=False)) == 0
     with _thresholds(*NEVER):
-        assert "is_in" not in "\n".join(_plans(_graph(), text))
+        assert _seed_cuts(_plans(_graph(), text)) == 0
 
 
 @pytest.mark.parametrize("text", [
@@ -173,7 +183,7 @@ def test_negative_route_the_restriction_is_off_when_disabled_or_over_threshold()
 ], ids=["undirected"])
 def test_negative_route_other_shapes_never_take_the_restriction(text):
     with _thresholds(*ENGAGE):
-        assert not any("is_in" in p for p in _plans(_graph(), text))
+        assert _seed_cuts(_plans(_graph(), text)) == 0
 
 
 def test_variable_length_first_step_never_takes_the_restriction(monkeypatch):
@@ -189,8 +199,8 @@ def test_variable_length_first_step_never_takes_the_restriction(monkeypatch):
 @pytest.mark.route_engaged("polars-seed-first")
 def test_only_the_first_relationship_step_is_restricted():
     with _thresholds(*ENGAGE):
-        plan = "\n".join(_plans(_graph(), FORWARD.format(a=1)))
-    assert len(re.findall(r"is_in", plan)) == 1, plan[:2000]
+        plans = _plans(_graph(), FORWARD.format(a=1))
+    assert _seed_cuts(plans) == 1, "\n".join(plans)[:2000]
 
 
 def test_seeds_empty_duplicate_null_and_unknown_return_the_same_rows():
@@ -218,7 +228,7 @@ def test_an_unfiltered_first_node_covers_every_node_and_takes_no_restriction():
     """Q3/Q4 shape: the first node is unconstrained, so the seed set is every node and a membership filter could only add work."""
     text = "MATCH ()-[r1]->(b)-[r2]->() WHERE r1.year = 2020 AND r1.t < r2.t RETURN count(*) AS n"
     with _thresholds(*ENGAGE):
-        assert not any("is_in" in p for p in _plans(_graph(), text))
+        assert _seed_cuts(_plans(_graph(), text)) == 0
         assert _rows(_graph(), text, scope=False) == _rows(_graph(), text)
 
 
@@ -228,7 +238,7 @@ def test_route_off_takes_the_general_path_and_returns_identical_rows():
     with _thresholds(*ENGAGE):
         on = _rows(graph, text)
         with routes_off(["polars-seed-first"]):
-            assert "is_in" not in "\n".join(_plans(graph, text))
+            assert _seed_cuts(_plans(graph, text)) == 0
             off = _rows(graph, text)
     assert on == off
 
@@ -275,10 +285,10 @@ def test_default_on_engages_and_route_off_takes_the_general_path_and_matches_row
     real = row_pipeline._seed_first_restrict
     monkeypatch.setattr(row_pipeline, "_seed_first_restrict", lambda *a, **k: calls.append(1) or real(*a, **k))
     with _thresholds(*ENGAGE):
-        assert "is_in" in "\n".join(_plans(graph, text))
+        assert _seed_cuts(_plans(graph, text)) == 1
         assert calls
         calls.clear()
-        assert "is_in" not in "\n".join(_plans(graph, text, scope=False))
+        assert _seed_cuts(_plans(graph, text, scope=False)) == 0
         off_rows = _rows(graph, text, scope=False)
         assert not calls
         with routes_off(["polars-seed-first"]):
@@ -289,10 +299,10 @@ def test_default_on_engages_and_route_off_takes_the_general_path_and_matches_row
 def test_route_switch_restores_after_nested_use():
     text = FORWARD.format(a=1)
     with _thresholds(*ENGAGE):
-        assert "is_in" in "\n".join(_plans(_graph(), text))
+        assert _seed_cuts(_plans(_graph(), text)) == 1
         with routes_off(["polars-seed-first"]):
-            assert "is_in" not in "\n".join(_plans(_graph(), text))
-        assert "is_in" in "\n".join(_plans(_graph(), text))
+            assert _seed_cuts(_plans(_graph(), text)) == 0
+        assert _seed_cuts(_plans(_graph(), text)) == 1
 
 
 def test_gpu_target_never_takes_the_cpu_seed_first_restriction(monkeypatch):

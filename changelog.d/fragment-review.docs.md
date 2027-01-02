@@ -1,0 +1,1 @@
+- Reviewers accept a changelog fragment or a Development entry for routine contributions.

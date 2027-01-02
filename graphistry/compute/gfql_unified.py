@@ -94,6 +94,7 @@ from graphistry.compute.filter_by_dict import filter_by_dict
 from graphistry.compute.gfql.ir.compilation import PhysicalPlan, PlanContext
 from graphistry.compute.gfql.ir.logical_plan import LogicalPlan
 from graphistry.compute.gfql.physical_planner import PhysicalPlanner
+from graphistry.compute.gfql.merge import pandas_left_join_exact_int_dtypes
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
 from graphistry.compute.gfql.row.pipeline import (
     _RowPipelineAdapter,
@@ -782,7 +783,14 @@ def _apply_connected_optional_match(
                     joined, opt_rows_df, opt_only_cols, join_cols
                 )
             else:
-                joined = joined.merge(opt_rows_df[opt_only_cols], on=join_cols, how="left")
+                left_base = joined
+                right_payload = opt_rows_df[opt_only_cols]
+                joined = left_base.merge(right_payload, on=join_cols, how="left")
+                if isinstance(joined, pd.DataFrame):
+                    exact_dtypes = pandas_left_join_exact_int_dtypes(right_payload, joined, join_cols)
+                    if exact_dtypes:
+                        del joined
+                        joined = left_base.merge(right_payload.astype(exact_dtypes), on=join_cols, how="left")
         else:
             joined = _null_extend_full_arm_binding_schema(joined, opt_rows_df, arm.opt_only_aliases)
 
@@ -996,9 +1004,9 @@ def _apply_connected_match_join(
             base_graph, engine=requested_engine, identity_col=trail_identity_col
         )
 
-    # Both two-star fast paths serve only disjoint, unseeded arms (their seeds are filter_dicts-only)
+    # Both two-star fast paths serve only disjoint, unseeded arms (their seeds are filter_dicts-only), and no policy
     fast_grouped_count = (
-        None if arms_may_share_an_edge or start_nodes is not None
+        None if arms_may_share_an_edge or start_nodes is not None or policy
         else _run_fast_path_on_requested_target(
             engine,
             lambda: _connected_join_two_star_fast_grouped_count(
@@ -1012,7 +1020,7 @@ def _apply_connected_match_join(
         return out
 
     fast_rows = (
-        None if arms_may_share_an_edge or start_nodes is not None
+        None if arms_may_share_an_edge or start_nodes is not None or policy
         else _run_fast_path_on_requested_target(
             engine,
             lambda: _connected_join_two_star_fast_rows(
@@ -1746,12 +1754,20 @@ def _execute_compiled_query_via_physical_plan(
         )
 
     if connected_optional_match is not None:
-        return _apply_connected_optional_match(
+        joined_result = _apply_connected_optional_match(
             base_graph,
             connected_optional_match,
             engine=engine,
             policy=policy,
             context=context,
+        )
+        if compiled_query.result_projection is None or len(joined_result._nodes.columns) == 0:
+            return joined_result
+        return apply_result_projection(
+            joined_result,
+            compiled_query.result_projection,
+            source_node_id=base_graph._node,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
 
     if physical_plan.route in ("same_path", "row_pipeline"):
@@ -1762,7 +1778,7 @@ def _execute_compiled_query_via_physical_plan(
 
         _FastPathName = Literal[
             "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
-            "seeded_lazy_converging", "seeded_three_hop",
+            "seeded_lazy_converging", "seeded_three_hop", "lazy_hop_rows",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 
@@ -1851,7 +1867,7 @@ def _execute_compiled_query_via_physical_plan(
             "two_hop_count",
             lambda: _execute_two_hop_count_fast_path(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes,
-                unique_seeds=unique_seeds))
+                unique_seeds=unique_seeds, policy=policy))
         if fast_count is not None:
             return _count_the_null_row(fast_count, compiled_query.empty_result_row, engine=engine)
         fast_hop = _try_fast(
@@ -1868,6 +1884,33 @@ def _execute_compiled_query_via_physical_plan(
                 engine=engine, policy=policy, context=context, start_nodes=start_nodes))
         if fast_lookup is not None:
             return _read_returned_nan_as_null(fast_lookup)
+        if (
+            policy is None
+            and start_nodes is None
+            and compiled_query.empty_result_row is None
+            and "cypher-fast" not in {
+                route.strip()
+                for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
+                if route.strip()
+            }
+            and resolve_engine(
+                EngineAbstract(engine) if isinstance(engine, str) else engine,
+                base_graph,
+            ) == Engine.POLARS
+        ):
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.lazy_hop_rows import (
+                try_execute_lazy_hop_rows,
+            )
+
+            fast_hop_rows = _try_fast(
+                "lazy_hop_rows",
+                lambda: try_execute_lazy_hop_rows(
+                    base_graph, compiled_query, physical_plan,
+                    engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                ),
+            )
+            if fast_hop_rows is not None:
+                return fast_hop_rows
         from graphistry.compute.gfql.index.or_bindings import prepare_indexed_or_bindings
         indexed_dispatch = None
         if policy is None and start_nodes is None and compiled_query.empty_result_row is None:
@@ -3412,6 +3455,52 @@ def _gfql_with_strictness(
 
 
 
+_FLOAT64_EXACT_INT = 2 ** 53
+
+
+def _same_path_polars_to_pandas(g: Plottable, chain_obj: Chain) -> Plottable:
+    """Convert Polars input as AUTO does, declining compared integers float64 cannot hold exactly."""
+    import polars as pl
+    from graphistry.compute.ComputeMixin import _coerce_input_formats
+
+    frame_of_alias: Dict[str, str] = {}
+    for op in chain_obj.chain:
+        if isinstance(op, (ASTNode, ASTEdge)) and op._name:
+            frame_of_alias[op._name] = "nodes" if isinstance(op, ASTNode) else "edges"
+    compared: Dict[str, Set[str]] = {"nodes": set(), "edges": set()}
+    for clause in chain_obj.where:
+        for ref in (clause.left, clause.right):
+            if ref.alias in frame_of_alias:
+                compared[frame_of_alias[ref.alias]].add(ref.column)
+    # Collect lazy input once: the bounds check and the conversion then see the same rows.
+    if isinstance(g._nodes, pl.LazyFrame):
+        g = g.nodes(g._nodes.collect(), g._node)
+    if isinstance(g._edges, pl.LazyFrame):
+        g = g.edges(g._edges.collect(), g._source, g._destination)
+    # These integer types never exceed 2**53, so they need no bounds scan.
+    narrow = {pl.Int8, pl.Int16, pl.Int32, pl.UInt8, pl.UInt16, pl.UInt32}
+    for kind, columns in compared.items():
+        frame = g._nodes if kind == "nodes" else g._edges
+        if not columns or not isinstance(frame, pl.DataFrame):
+            continue
+        ints = sorted(c for c in columns if c in frame.schema and frame.schema[c].is_integer() and frame.schema[c] not in narrow)
+        if not ints:
+            continue
+        bounds = frame.select(
+            [pl.col(c).min().alias(f"{c}__min") for c in ints]
+            + [pl.col(c).max().alias(f"{c}__max") for c in ints]
+        ).row(0, named=True)
+        for c in ints:
+            lo, hi = bounds[f"{c}__min"], bounds[f"{c}__max"]
+            if (lo is not None and lo < -_FLOAT64_EXACT_INT) or (hi is not None and hi > _FLOAT64_EXACT_INT):
+                raise NotImplementedError(
+                    f"same-path WHERE compares {kind} column {c!r} with integers beyond +/-2**53; "
+                    "engine='pandas' cannot yet compare these exactly on Polars input and could "
+                    "drop valid matches (no silent fallback; parity-or-error by design)"
+                )
+    return _coerce_input_formats(g, Engine.PANDAS)
+
+
 def _chain_dispatch(
     g: Plottable,
     chain_obj: Chain,
@@ -3453,6 +3542,8 @@ def _chain_dispatch(
         abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
         is_cudf = resolve_engine(abstract_engine, g) == Engine.CUDF
         engine_enum = Engine.CUDF if is_cudf else Engine.PANDAS
+        if engine_enum == Engine.PANDAS and (is_polars_df(g._nodes) or is_polars_df(g._edges)):
+            g = _same_path_polars_to_pandas(g, chain_obj)
         if first_row_pipeline_idx is not None:
             same_path_prefix = chain_obj.chain[:first_row_pipeline_idx]
             row_suffix = chain_obj.chain[first_row_pipeline_idx:]

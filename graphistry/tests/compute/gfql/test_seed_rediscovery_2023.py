@@ -11,6 +11,7 @@ from typing import Dict, Hashable, List, Set, Tuple
 import pandas as pd
 import pytest
 
+import graphistry
 from graphistry.compute.gfql.seed_rediscovery import rediscovered_seed_ids as pandas_rule
 
 try:
@@ -147,6 +148,27 @@ def test_string_ids(engine):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("id_col", ["id", "s", "d", "index", "__src__", "__dst__", "__rank__", "__seed_root__"])
+@pytest.mark.parametrize("edges,seeds,ends", [
+    ([(0, 1), (1, 2)], [0], [1, 2]),
+    ([(0, 1), (1, 2)], [0, 2], [0, 1, 2]),
+    ([(0, 1), (1, 2), (2, 0)], [0], [0, 1, 2]),
+], ids=["path", "two_seeds", "cycle"])
+def test_node_id_with_the_name_of_another_column(engine, id_col, edges, seeds, ends):
+    ndf, edf = pd.DataFrame({id_col: [0, 1, 2]}), pd.DataFrame(edges, columns=["s", "d"])
+    seed_df = pd.DataFrame({id_col: seeds})
+    if engine == "polars":
+        ndf, edf, seed_df = pl.from_pandas(ndf), pl.from_pandas(edf), pl.from_pandas(seed_df)
+    if engine == "cudf":
+        ndf, edf, seed_df = cudf.from_pandas(ndf), cudf.from_pandas(edf), cudf.from_pandas(seed_df)
+    g = graphistry.nodes(ndf, id_col).edges(edf, "s", "d")
+    for kw in ({"hops": 3}, {"to_fixed_point": True}):
+        out = g.hop(nodes=seed_df, direction="undirected", return_as_wave_front=True, engine=engine, **kw)._nodes
+        out = out if engine == "pandas" else out.to_pandas()
+        assert sorted(out[id_col].tolist()) == ends
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_seed_dtype_narrower_than_edges(engine):
     src = pd.Series([0, 1, 2], dtype="int64")
     dst = pd.Series([1, 2, 0], dtype="int64")
@@ -183,3 +205,18 @@ def test_random_multigraphs_equal_the_reference(engine, ids):
         if rng.random() < 0.2 and n_nodes < len(ids):
             seeds.append(ids[n_nodes])
         assert run(engine, src, dst, seeds) == reference(src, dst, seeds), (src, dst, seeds)
+
+
+@pytest.mark.parametrize("names", [["__gfql_seed_id_0__"], ["__gfql_seed_id_0__", "__gfql_seed_id_1__"]])
+def test_seed_join_reserves_index_level_names(names):
+    edges = pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 1]})
+    seeds = pd.DataFrame({"id": [1, 4]})
+    if len(names) > 1:
+        seeds.index = pd.MultiIndex.from_arrays([[5, 6]] * len(names), names=names)
+    else:
+        seeds.index = pd.Index([5, 6], name=names[0])
+    before = seeds.copy()
+    for _ in range(2):
+        found = pandas_rule(edges, "s", "d", seeds, "id")
+        pd.testing.assert_frame_equal(found, before.iloc[:1])
+        pd.testing.assert_frame_equal(seeds, before)

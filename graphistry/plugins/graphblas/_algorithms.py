@@ -18,6 +18,7 @@ from graphistry.plugins.graphblas._validation import (
     validate_graphblas_graph_constraints,
 )
 from graphistry.plugins.graphblas._registry import (
+    DISTANCE_WEIGHT_ALGORITHMS,
     GRAPHBLAS_ALGORITHM_SPECS,
     GRAPH_ALGORITHMS,
     NODE_OUTPUTS,
@@ -326,7 +327,12 @@ def run_graphblas_algorithm(
             "ego_graph",
         },
         weight_context=f"GraphBLAS {alg}",
+        lightest_parallel_edge=alg in DISTANCE_WEIGHT_ALGORITHMS,
     )
+    if alg in {"square_clustering", "bethe_hessian_matrix"}:
+        adjacency = adjacency.apply("one").new()  # one edge per node pair, not a parallel-edge count
+    if alg == "square_clustering":
+        adjacency = adjacency.select("offdiag").new()  # graphblas-algorithms miscounts self-loops
     graph_type = ga.DiGraph if directed else ga.Graph
     graph = graph_type(adjacency)
     options = dict(params or {})

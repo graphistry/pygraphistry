@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     import polars as pl
     from graphistry.compute.gfql.lazy import RowFinishShape
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
-    from graphistry.compute.ast import ASTEdge, ASTObject
+    from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
     from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
@@ -126,6 +126,9 @@ CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
 }
 # Largest share of the nodes the seeds may be: above it the cut costs a pass over the edges and removes little.
 CPU_SEED_FIRST_MAX_SEED_SHARE = 0.1
+# The cut takes one destination id per this many edges, up to the largest id count measured.
+CPU_DESTINATION_FIRST_EDGES_PER_ID = 100
+CPU_DESTINATION_FIRST_MAX_IDS = 50_000
 _seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
 register_exempt(
     "_seed_first_min_edge_rows_override",
@@ -377,12 +380,12 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         start_node = node.args[1]
         length_node = node.args[2] if len(node.args) == 3 else None
         if not (isinstance(start_node, Literal) and isinstance(start_node.value, int)
-                and not isinstance(start_node.value, bool) and start_node.value >= 0):
+                and not isinstance(start_node.value, bool) and 0 <= start_node.value <= 2147483647):
             return None
         length_val = None
         if length_node is not None:
             if not (isinstance(length_node, Literal) and isinstance(length_node.value, int)
-                    and not isinstance(length_node.value, bool) and length_node.value >= 0):
+                    and not isinstance(length_node.value, bool) and 0 <= length_node.value <= 2147483647):
                 return None
             length_val = length_node.value
         if _expr_output_dtype(args[0]) != pl.String:
@@ -618,7 +621,7 @@ def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -
     parsed as pandas parses it, so both engines compare the same instant; None to decline."""
     import polars as pl
     from graphistry.compute.gfql.expr_parser import Literal
-    from .predicates import _parse_temporal_filter_scalar
+    from .predicates import _parse_temporal_filter_scalar, _temporal_ns_tick_count
     literal_on_left = _is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns)
     literal_on_right = _is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns)
     if literal_on_left == literal_on_right:
@@ -640,6 +643,13 @@ def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -
             return None
         if dtype.time_unit == "ms" and parsed.microsecond % 1000:
             return None
+        if dtype.time_unit == "ns":
+            ticks = _temporal_ns_tick_count(parsed)
+            if ticks is None:
+                return None
+            col_ticks = column.cast(pl.Int64)
+            lit_ticks = pl.lit(ticks, dtype=pl.Int64)
+            return _apply_binop(node.op, lit_ticks, col_ticks) if literal_on_left else _apply_binop(node.op, col_ticks, lit_ticks)
     value = pl.lit(parsed, dtype=dtype)
     return _apply_binop(node.op, value, column) if literal_on_left else _apply_binop(node.op, column, value)
 
@@ -1545,9 +1555,14 @@ def _fused_row_finish_frame(
     import polars as pl
     from graphistry.compute.gfql.agg_types import polars_conform_agg_dtype
 
-    aliases: Dict[str, str] = {alias: ref.text for alias, ref in fused.aliases}
+    joined_names = set(joined_state.collect_schema().names())
+    aliases: Dict[str, str] = {}
+    for alias, ref in fused.aliases:
+        if ref.text not in joined_names:
+            return FusedRowFinishFrame(None, f"with_ alias column {ref.text!r} is not a binding-rows column")
+        aliases[alias] = ref.text
     source_col = aliases.get(fused.key.text, fused.key.text)
-    if source_col not in set(joined_state.collect_schema().names()):
+    if source_col not in joined_names:
         return FusedRowFinishFrame(None, f"group key {source_col!r} is not a binding-rows column")
     state = joined_state
     for text in fused.filters:
@@ -2019,6 +2034,42 @@ def _origins_thunk(
     return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
 
 
+#: Node tables smaller than this keep the pre-join destination semi-join.
+BINDING_OPEN_NODE_MIN_NODE_ROWS = 1 << 16
+
+
+def _defers_destination_check(
+    next_op: "ASTNode", label_col: Optional[str], alias_prefilters: "Optional[AliasPrefilters]",
+    bound_aliases: Collection[str], seeded: bool = True,
+) -> bool:
+    """True when a narrow seeded walk's next node is unconstrained, so only its existence needs checking on reached ids."""
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    return (
+        seeded
+        and active_target() != ExecutionTarget.GPU
+        and not next_op.filter_dict
+        and label_col is None
+        and not (alias_prefilters and next_op._name in alias_prefilters)
+        and next_op._name not in bound_aliases
+    )
+
+
+def _endpoint_ids(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
+    """The caller checked that the endpoint and ID dtypes match."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    if (
+        active_target() is ExecutionTarget.CPU
+        and len(ids) == 1
+        and ids.dtype in (pl.Int32, pl.Int64, pl.UInt32, pl.UInt64, pl.String)
+        and ids.null_count() == 0
+    ):
+        return expr == pl.lit(ids.item(), dtype=ids.dtype)
+    return is_in_ids(expr, ids)
+
+
 def _seed_first_restrict(
     edges_f: "pl.LazyFrame", state: "pl.LazyFrame", candidates: "pl.LazyFrame", from_col: str, node_count: int,
     edge_rows: int, has_other_prefilter: bool,
@@ -2037,7 +2088,32 @@ def _seed_first_restrict(
     seeds = _lazy_collect_cpu(state.select(WALK_CURRENT_COL).unique())
     if seeds.height >= node_count:
         return None
-    return edges_f.filter(is_in_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
+    return edges_f.filter(_endpoint_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
+
+
+def _destination_first_id_cap(edge_rows: int) -> int:
+    return min(CPU_DESTINATION_FIRST_MAX_IDS, edge_rows // CPU_DESTINATION_FIRST_EDGES_PER_ID)
+
+
+def _destination_first_restrict(
+    oriented: "pl.LazyFrame", next_nodes: "pl.LazyFrame", node_id: str, edge_rows: int,
+) -> "Optional[pl.LazyFrame]":
+    """Keep the edges ending on the filtered destination ids with a filter on that column; None to decline.
+
+    Same rows as the semi join it replaces: a filter tests one column, where the join hashes every edge row."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect_cpu as _lazy_collect_cpu
+
+    if edge_rows < cpu_seed_first_min_edge_rows("no_prefilter"):
+        return None
+    if oriented.collect_schema().get(WALK_TO_COL) != next_nodes.collect_schema().get(node_id):
+        return None
+    # One id past the cap shows the filter is too broad; the filter itself still runs over every node.
+    cap = _destination_first_id_cap(edge_rows)
+    ids = _lazy_collect_cpu(next_nodes.select(node_id).head(cap + 1))
+    if ids.height > cap:
+        return None
+    return oriented.filter(_endpoint_ids(pl.col(WALK_TO_COL), ids.get_column(node_id).unique()))
 
 
 def _orient_alias_edges(
@@ -2630,9 +2706,9 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
         from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
         if active_target() == ExecutionTarget.GPU:
-            from graphistry.compute.gfql.cudf_compat import cudf_version
+            from graphistry.compute.gfql.cudf_compat import cudf_polars_version
 
-            if cudf_version() >= (26, 10):
+            if cudf_polars_version() >= (26, 10):
                 # RAPIDS 26.10 cudf-polars rejects HasNulls in grouped
                 # aggregations. Polars 1.32 also undercounts grouped n_unique,
                 # so count its null-free unique list on that release only.
@@ -3499,6 +3575,29 @@ def _binding_rows_polars_outcome(
                 alias_frames[first_alias] = seed_nodes
             node_aliases.append(first_alias)
 
+        _open_node_node_count = nodes.height if isinstance(nodes, pl.DataFrame) else None
+        _open_node_size_ok = (
+            _open_node_node_count is not None
+            and _open_node_node_count >= BINDING_OPEN_NODE_MIN_NODE_ROWS
+            and reentry_token_col is None
+            and seed_row_col is None
+        )
+        _start_has_constraint = (
+            seed_ids_lf is not None
+            or bool(first_op.filter_dict)
+            or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters)
+        )
+        _start_is_narrow = False
+        if (
+            _open_node_size_ok
+            and _open_node_node_count is not None
+            and _start_has_constraint
+            and active_target() != ExecutionTarget.GPU
+        ):
+            _start_df = _lazy_collect_cpu(state)
+            _start_is_narrow = _start_df.height <= max(1, int(_open_node_node_count * CPU_SEED_FIRST_MAX_SEED_SHARE))
+            state = _start_df.lazy()
+
         for edge_idx in range(1, len(ops), 2):
             edge_op = ops[edge_idx]
             if not isinstance(edge_op, ASTEdge):
@@ -3643,11 +3742,46 @@ def _binding_rows_polars_outcome(
                 categorical_columns=_source_categorical_columns(g, "nodes"),
             )
             next_node_ids = next_nodes.select(node_id).unique()
-            if not sem.is_multihop:
+            defers_check = False
+            if not sem.is_multihop and _open_node_size_ok and active_target() != ExecutionTarget.GPU:
+                from graphistry.compute.gfql.index.api import record_fast_path_decision
+
+                defers_check = bool(_defers_destination_check(
+                    next_op, dis_label_col, alias_prefilters, alias_frames, _start_is_narrow,
+                ))
+                record_fast_path_decision(
+                    path="binding_open_node",
+                    served=defers_check,
+                    reason=(
+                        "destinations checked after the join" if defers_check
+                        else "start set not narrow" if not _start_is_narrow
+                        else "next node constrained or bound"
+                    ),
+                    engine="polars",
+                )
+            if not sem.is_multihop and not defers_check:
                 # Filter endpoint candidates before joining from the current state.
                 # For graph-bench q5/q6/q7, pushed Interest/City predicates make
                 # this turn an all-edges scan into a small-domain edge semi-join.
-                oriented = oriented.join(
+                _destination_filtered = bool(next_op.filter_dict) or (
+                    isinstance(next_op._name, str) and alias_prefilters is not None and bool(alias_prefilters.get(next_op._name))
+                )
+                _cut = (
+                    _destination_first_restrict(oriented, next_nodes, node_id, known_edge_rows)
+                    if _destination_filtered and dis_label_col is None and known_edge_rows is not None
+                    and isinstance(nodes, pl.DataFrame) and active_target() is not ExecutionTarget.GPU
+                    else None
+                )
+                if _destination_filtered and active_target() is not ExecutionTarget.GPU:
+                    from graphistry.compute.gfql.index.api import record_fast_path_decision
+                    record_fast_path_decision(
+                        path="destination_first_edge_restriction",
+                        served=_cut is not None,
+                        reason=("cut edges to the destination ids" if _cut is not None
+                                else "edge-row threshold, id count or shape declined"),
+                        engine="polars",
+                    )
+                oriented = _cut if _cut is not None else oriented.join(
                     next_node_ids,
                     left_on=WALK_TO_COL,
                     right_on=node_id,
@@ -3795,9 +3929,19 @@ def _binding_rows_polars_outcome(
                     how="semi",
                     maintain_order="left",
                 )
-            # Non-multihop: the pre-join semi on next_node_ids already guarantees WALK_CURRENT_COL membership.
+            # Non-multihop: WALK_CURRENT_COL is a node id, checked by the pre-join semi or just below when deferred.
             if not sem.is_multihop and path_order is not None and _new_trail is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
+            if defers_check:
+                state = state.cache()  # read twice: for the ids reached, then to drop rows without a node
+                next_nodes = nodes_lf.join(
+                    state.select(WALK_CURRENT_COL).unique(),
+                    left_on=node_id, right_on=WALK_CURRENT_COL, how="semi", maintain_order="left",
+                ).cache()
+                state = state.join(
+                    next_nodes.select(node_id), left_on=WALK_CURRENT_COL, right_on=node_id,
+                    how="semi", maintain_order="left",
+                )
             next_alias = next_op._name
             if isinstance(next_alias, str):
                 state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(next_alias))
