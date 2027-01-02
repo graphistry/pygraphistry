@@ -186,3 +186,77 @@ def test_sparse_columns_keep_native_comparison(values, predicate):
     nodes = {"k": [0, 1], "x": pd.arrays.SparseArray(values), "tag": [0, 1]}
     assert _tags_for(nodes, {"x": predicate}, "pandas") == [0]
 
+
+
+# #3209: an edges-only graph with an int64 source and a uint64 destination built its node ids
+# through float64, so ids past 2**53 merged and joins missed. Path B+1 -> B+3 -> TOP.
+B = 2**53
+UINT64_ONLY = 2**63 + 5  # needs uint64; no signed id is negative, so uint64 holds them all
+
+MIXED_SIGN_RUNS = {
+    "match pairs": (lambda g: g.gfql("MATCH (a)-[]->(b) RETURN a.id AS a, b.id AS b"), lambda top: [(B + 1, B + 3), (B + 3, top)]),
+    "match two hops": (lambda g: g.gfql("MATCH (a)-[]->(b)-[]->(c) RETURN a.id AS a, c.id AS c"), lambda top: [(B + 1, top)]),
+    "match nodes": (lambda g: g.gfql("MATCH (n) RETURN n.id AS id"), lambda top: [(B + 1,), (B + 3,), (top,)]),
+    "count by id": (lambda g: g.gfql("MATCH (a)-[]->(b) RETURN b.id AS b, count(*) AS c"), lambda top: [(B + 3, 1), (top, 1)]),
+    "call degree": (
+        lambda g: g.gfql("CALL graphistry.degree() YIELD nodeId, degree RETURN nodeId, degree"),
+        lambda top: [(B + 1, 1), (B + 3, 2), (top, 1)],
+    ),
+    "chain": (lambda g: g.gfql([n(), e_forward(), n()]), lambda top: [(B + 1,), (B + 3,), (top,)]),
+    "hop": (lambda g: g.hop(), lambda top: [(B + 1,), (B + 3,), (top,)]),
+    "materialize_nodes": (lambda g: g.materialize_nodes(), lambda top: [(B + 1,), (B + 3,), (top,)]),
+}
+
+
+def _mixed_sign_graph(engine, top):
+    edges = pd.DataFrame({"s": pd.Series([B + 1, B + 3], dtype="int64"), "d": pd.Series([B + 3, top], dtype="uint64")})
+    return graphistry.edges(pl.from_pandas(edges) if engine == "polars" else edges, "s", "d")
+
+
+def _int_rows(out):
+    frame = out if isinstance(out, (pd.DataFrame, pl.DataFrame)) else out._nodes
+    if isinstance(frame, pl.DataFrame):
+        frame = frame.to_pandas()
+    assert not any(pd.api.types.is_float_dtype(dtype) for dtype in frame.dtypes)
+    return sorted(tuple(int(value) for value in row) for row in frame.itertuples(index=False))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("top", [B + 5, UINT64_ONLY], ids=["fits-int64", "fits-uint64"])
+@pytest.mark.parametrize("name", list(MIXED_SIGN_RUNS))
+def test_mixed_sign_endpoints_keep_exact_ids(engine, top, name):
+    run, expected = MIXED_SIGN_RUNS[name]
+    assert _int_rows(run(_mixed_sign_graph(engine, top))) == expected(top)
+
+
+@pytest.mark.parametrize(("signed", "unsigned", "expected"), [
+    ([B + 1], [B + 3], "int64"),
+    ([B + 1], [UINT64_ONLY], "uint64"),
+    ([-1], [UINT64_ONLY], None),  # no 64-bit type holds both: left as it was
+])
+@pytest.mark.parametrize("nullable", [False, True])
+def test_exact_endpoint_dtypes_picks_a_type_holding_every_id(signed, unsigned, expected, nullable):
+    from graphistry.compute.dataframe_utils import exact_endpoint_dtypes
+
+    dtypes = ("Int64", "UInt64") if nullable else ("int64", "uint64")
+    edges = pd.DataFrame({"s": pd.Series(signed, dtype=dtypes[0]), "d": pd.Series(unsigned, dtype=dtypes[1])})
+    out = exact_endpoint_dtypes(edges, "s", "d")
+    if expected is None:
+        assert out is edges
+        return
+    want = expected.replace("int", "Int").replace("uInt", "UInt") if nullable else expected
+    assert [str(dtype) for dtype in out.dtypes] == [want, want]
+    assert out["s"].tolist() == signed and out["d"].tolist() == unsigned
+
+    polars_out = exact_endpoint_dtypes(pl.from_pandas(edges), "s", "d")
+    assert polars_out.schema["s"] == polars_out.schema["d"] == (pl.Int64 if expected == "int64" else pl.UInt64)
+
+
+def test_exact_endpoint_dtypes_leaves_other_pairs_alone():
+    from graphistry.compute.dataframe_utils import exact_endpoint_dtypes
+
+    for dtypes in [("int64", "int64"), ("int64", "uint32"), ("uint64", "uint64"), ("int64", "float64")]:
+        edges = pd.DataFrame({"s": pd.Series([1], dtype=dtypes[0]), "d": pd.Series([2], dtype=dtypes[1])})
+        assert exact_endpoint_dtypes(edges, "s", "d") is edges
+    lazy = pl.DataFrame({"s": pl.Series([1], dtype=pl.Int64), "d": pl.Series([2], dtype=pl.UInt64)}).lazy()
+    assert exact_endpoint_dtypes(lazy, "s", "d") is lazy

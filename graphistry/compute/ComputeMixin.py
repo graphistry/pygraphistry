@@ -3,7 +3,7 @@ import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
-from graphistry.compute.dataframe_utils import comparable_endpoints
+from graphistry.compute.dataframe_utils import comparable_endpoints, exact_endpoint_dtypes
 from graphistry.compute.device_order import (
     attach_ordered_node_columns,
     device_ordered_output,
@@ -165,6 +165,11 @@ def _coerce_input_formats(g: "Plottable", engine: Engine) -> "Plottable":
         g = g.edges(df_to_engine(g._edges, engine), g._source, g._destination)
     if g._nodes is not None and not _is_already_correct(g._nodes):
         g = g.nodes(df_to_engine(g._nodes, engine), g._node)
+    # Only edges-only graphs: a bound node table already holds the ids, and its edges keep their dtypes and indexes
+    if g._nodes is None and g._edges is not None and g._source is not None and g._destination is not None:
+        exact_edges = exact_endpoint_dtypes(g._edges, g._source, g._destination)
+        if exact_edges is not g._edges:
+            g = g.edges(exact_edges, g._source, g._destination)
     # A NATIVE-polars input is "already correct" and skips df_to_engine above, so it never
     # gets the NaN->null normalization the pandas->polars path does (pl.from_pandas nan_to_null).
     # Without it, engine='polars' on a frame carrying real NaN keeps rows a filter/aggregation
