@@ -12,6 +12,20 @@ Follow transactions in your dataframes with Cypher or Python. No graph database 
 GFQL vectorizes queries on CPU or GPU, starting with 20 edges.
 A one-hop CPU query ran on a graph with :doc:`nearly 2 billion edges in seconds <benchmark_graphframes>`.
 
+Key Benefits
+------------
+
+- **Query your existing dataframes.** Start with pandas, Polars, or cuDF and
+  :doc:`choose an engine <engines>` for your data.
+- **Run on CPU or GPU.** See how GFQL :doc:`compares with Kuzu, Memgraph,
+  Neo4j, and Spark GraphFrames <performance>`.
+- **Write Cypher or Python.** Install GFQL with pip and run Cypher strings or
+  Python chains without setting up a server.
+- **Catch errors before execution.** :doc:`Validate queries <validation/fundamentals>`
+  and use structured error codes to :doc:`help agents correct them <validation/llm>`.
+- **Use results in Python.** Analyze the returned dataframes with your usual
+  tools or visualize the graph with PyGraphistry.
+
 Choose a Python package
 -----------------------
 
@@ -20,8 +34,7 @@ Choose a Python package
 - For the full PyGraphistry API, run ``python -m pip install graphistry``.
   If you already use PyGraphistry, you can query your graphs directly.
 
-Both installs include pandas. See :doc:`engines` for Polars and GPU options.
-For query validation, see :doc:`validation/fundamentals` and :doc:`validation/llm`.
+Both installs include pandas.
 
 Sample Dataset
 --------------
