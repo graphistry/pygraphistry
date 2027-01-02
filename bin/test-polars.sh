@@ -22,6 +22,8 @@ python -m pytest --version
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
     graphistry/tests/test_dot_export.py
+    # rows() results drop the upload identity on both engines (#3278).
+    graphistry/tests/test_dataset_id_invalidation.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
@@ -34,6 +36,10 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_where_bool_conformance.py
     graphistry/tests/compute/gfql/test_date_predicates_date32_and_params.py
     graphistry/tests/compute/gfql/cypher/test_relationship_projection_multiplicity.py
+    graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
+    graphistry/tests/compute/gfql/index/test_pandas_csr_no_polars.py
+    graphistry/tests/compute/gfql/index/test_explain_engine_plans.py
+
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
     graphistry/tests/compute/gfql/index/test_single_index_decision.py
@@ -45,7 +51,9 @@ POLARS_TEST_FILES=(
     # PageRank self-loop cases include a Polars frame; only this lane installs polars
     graphistry/tests/plugins/test_networkx.py
     graphistry/tests/plugins/scipy/test_scipy.py
+    graphistry/tests/plugins/graphblas/test_graphblas_pagerank_native.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
+    graphistry/tests/plugins/graphblas/test_conversion_polars_fast_path.py
     graphistry/tests/plugins/test_igraph.py
     # The cross-engine signed-zero regression includes Polars and Polars-GPU cases.
     graphistry/tests/compute/gfql/index/test_float64_round_signed_zero.py
@@ -61,14 +69,19 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
     graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
+    graphistry/tests/compute/gfql/cypher/test_polars_call_materialized.py
     graphistry/tests/compute/gfql/cypher/test_reentry_cross_row_tail_2904.py
+    graphistry/tests/compute/gfql/cypher/test_reentry_refusals_2904.py
     # #2805 CALL output names are engine-parametrized; Polars params only run in this lane
     graphistry/tests/compute/gfql/cypher/test_call_output_names.py
     # cache-coverage lock: its static scans run everywhere, but the functional pin for the
     # polars single-alias lowering memo can only execute where polars is installed
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
+    graphistry/tests/compute/gfql/test_engine_polars_khop_ball.py
+    graphistry/tests/compute/gfql/routes/test_route_switch_khop.py
     graphistry/tests/compute/gfql/test_polars_gpu_off_engine_calls.py
+    graphistry/tests/compute/gfql/test_polars_gpu_without_cudf.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
     graphistry/tests/compute/gfql/test_policy_polars_hooks.py
     graphistry/tests/compute/gfql/test_gpu_policy_hooks.py
@@ -82,12 +95,16 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_fused_row_finish_aggregate.py
     graphistry/tests/compute/gfql/test_q2_scheduled_precollect.py
     graphistry/tests/compute/gfql/test_engine_polars_semi_join_dedupe.py
+    graphistry/tests/compute/gfql/test_engine_polars_destination_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_seed_first_edge_restriction.py
+    graphistry/tests/compute/gfql/test_engine_polars_singleton_endpoint_equality.py
+    graphistry/tests/compute/gfql/test_engine_polars_singleton_endpoint_datasets.py
     graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.
     graphistry/tests/compute/gfql/test_issue_2601_merge_dtypes.py
+    graphistry/tests/compute/gfql/test_optional_match_int64_id_precision_3335.py
     # engine-parametrized (pandas/polars/cudf/polars-gpu); the pandas params also run in
     # test-gfql-core, but only this lane has polars installed
     graphistry/tests/compute/gfql/test_power_operator_tck.py
@@ -105,11 +122,17 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_conformance_matrix.py
     graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
     graphistry/tests/compute/gfql/test_relationship_parallel_edges_2720.py
+    graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows.py
+    graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows_bounds.py
+    graphistry/tests/compute/gfql/cypher/test_keyword_named_parameters.py
+    graphistry/tests/compute/gfql/test_relationship_type_flags.py
+    graphistry/tests/compute/gfql/test_plain_hop_index_coverage.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
     graphistry/tests/compute/gfql/test_polars_constant_in.py
     graphistry/tests/compute/gfql/test_polars_seeded_three_hop.py
+    graphistry/tests/compute/gfql/test_polars_lazy_hop_rows.py
     graphistry/tests/compute/gfql/test_polars_converging_row_order.py
     graphistry/tests/compute/gfql/test_polars_seeded_shared_count.py
     graphistry/tests/compute/gfql/test_polars_seeded_small_inputs.py
@@ -126,6 +149,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_categorical_predicates.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_nonstring_2335.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_families_2335.py
+    graphistry/tests/compute/gfql/test_string_expression_parity.py
     graphistry/tests/compute/gfql/cypher/test_order_by_null_placement.py
     graphistry/tests/compute/gfql/cypher/test_polars_procedure_user_nodeid.py
     # #2806 the CALL directed option is engine-parametrized; Polars params only run in this lane
@@ -209,6 +233,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_membership_seeded_hop.py
     graphistry/tests/compute/gfql/test_reentry_unique_seeds.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_polars_admission.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/test_open_endpoint_sample.py
     graphistry/tests/compute/gfql/lazy/engine/polars/test_predicates.py
     # #2527 missing-binding checks raise ValueError (no assert) in the polars engine
     graphistry/tests/compute/gfql/lazy/engine/polars/test_runtime_binding_checks.py
@@ -217,6 +242,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_point_rows.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_hotpaths.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_plain_single_hop.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_polars_filtered_undirected_onehop.py
     graphistry/tests/compute/gfql/test_polars_indexed_join_helpers.py
     graphistry/tests/compute/chain_specializations/test_native_admission.py
     graphistry/tests/compute/chain_specializations/test_point_rows.py
@@ -243,6 +269,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_engine_arrays.py
     graphistry/tests/compute/gfql/index/test_endpoint_rows_dense.py
     graphistry/tests/compute/gfql/index/test_auto_engine_agreement.py
+    graphistry/tests/compute/gfql/index/test_index_keeps_dataset_id.py
     graphistry/tests/compute/gfql/index/test_degree_consult.py
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
     graphistry/tests/compute/gfql/test_semi_join_key_frame.py
@@ -251,18 +278,23 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_fast_routes_missing_values.py
     graphistry/tests/compute/gfql/test_polars_seeded_lazy_missing_values.py
     graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass_cases.py
+    graphistry/tests/compute/gfql/test_polars_binding_open_node.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
     graphistry/tests/compute/gfql/test_searchany_float_categorical_2422.py
     graphistry/tests/compute/gfql/test_searchany_categorical_gate.py
     graphistry/tests/compute/gfql/test_decline_guidance_cross_engine.py
     graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py
+    graphistry/tests/compute/gfql/test_typed_pattern_with_where_type_membership.py
     graphistry/tests/compute/gfql/test_gfql_unified_routing_contracts.py
     graphistry/tests/compute/gfql/test_hop_kernel_contracts.py
     graphistry/tests/compute/gfql/test_polars_membership_isin.py
     graphistry/tests/compute/gfql/test_shortest_path_backend_graph_context.py
     graphistry/tests/compute/gfql/test_polars_dtype_classifier_contracts.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_fused_polars.py
+    graphistry/tests/compute/gfql/cypher/test_seeded_two_hop_aggregate_fused_polars.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
@@ -279,6 +311,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_chain_duplicate_node_rows_2051.py
     graphistry/tests/compute/gfql/cypher/test_variable_column_collision.py
     graphistry/tests/compute/test_chain_alias_column_collision.py
+    graphistry/tests/compute/test_same_path_explicit_pandas_polars_input_2758.py
     graphistry/tests/plugins/test_networkx_missing_endpoint_ids.py
     graphistry/tests/compute/test_gfql_op_list_hides_internal_columns.py
     graphistry/tests/compute/gfql/routes/test_route_harness.py
@@ -324,6 +357,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_explain_property_coverage.py
     graphistry/tests/compute/gfql/index/test_intermediate_graph_indexes.py
     graphistry/tests/compute/gfql/index/test_cross_alias_or_index.py
+    graphistry/tests/compute/gfql/index/test_cross_alias_or_default_policy.py
     graphistry/tests/compute/gfql/test_unseeded_binding_limit.py
     graphistry/tests/compute/gfql/test_rows_bindings_skip_traversal.py
     graphistry/tests/compute/gfql/test_polars_point_rows_scan.py
@@ -374,6 +408,10 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
+    graphistry/tests/compute/gfql/test_string_predicate_na.py
+    graphistry/tests/compute/gfql/test_call_filter_predicates_json.py
+    graphistry/tests/compute/gfql/cypher/test_whole_node_group_keeps_columns.py
+    graphistry/tests/compute/gfql/cypher/test_optional_match_whole_node_columns_3064.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_return_order_2968.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_named_like_property_2984.py
     # #2795 user columns ending in _x/_y: the polars params only run here
@@ -386,6 +424,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_bridge_polars_graph.py
     graphistry/tests/plugins/test_polars_graph_bridge.py
     graphistry/tests/layout/test_polars_layouts.py
+    graphistry/tests/layout/modularity_weighted/test_modularity_weighted.py
     # These modules were added by WS1a and are otherwise collection-skipped when Polars
     # is absent from the core lane.
     graphistry/tests/compute/test_igraph_polars_amplification.py
@@ -397,6 +436,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_result_order_repeatability.py
     graphistry/tests/compute/gfql/test_cudf_varlen_order_amplification.py
     graphistry/tests/compute/gfql/test_single_node_grouped.py
+    graphistry/tests/compute/gfql/test_duplicate_edge_index_3338.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

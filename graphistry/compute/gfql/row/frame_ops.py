@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Dict, Hashable, Iterable, List, Optional, Sequence, cast
 
+import numpy as np
 import pandas as pd
 
 from graphistry.compute.dataframe_utils import df_cons as template_df_cons
@@ -182,6 +183,10 @@ def row_table(ctx: RowPipelineCtx, table_df: Any) -> "Plottable":
     handoff = read_handoff(ctx)
     out = ctx.bind()
     clear_handoff(out)  # internal plumbing must never escape on a user-visible result
+    out._dataset_id = None
+    out._url = None
+    out._nodes_file_id = None
+    out._edges_file_id = None
     # polars has no row index, so reset_index is both unnecessary and absent.
     if not _is_polars(table_df):
         table_df = table_df.reset_index(drop=True)
@@ -457,11 +462,98 @@ def limit(ctx: RowPipelineCtx, value: Any) -> "Plottable":
     return row_table(ctx, table_df.iloc[:limit_count])
 
 
+_HOMOGENEOUS_SAFE_OBJECT_DTYPES = frozenset({
+    "string",
+    "boolean",
+    "integer",
+    "floating",
+    "bytes",
+    "decimal",
+    "date",
+    "datetime",
+    "datetime64",
+    "timedelta",
+    "timedelta64",
+    "empty",
+})
+
+
+def _is_missing_scalar(value: Hashable) -> bool:
+    """Return True for scalar missing sentinels (None, NaN, pd.NA, NaT), False for containers."""
+    if value is None or value is pd.NA or value is pd.NaT:
+        return True
+    if isinstance(value, (bool, np.bool_, str, bytes, int, np.integer)):
+        return False
+    if isinstance(value, (float, np.floating)):
+        return bool(value != value)
+    if isinstance(value, (list, tuple, dict, set, np.ndarray)):
+        return False
+    try:
+        res = pd.isna(value)
+        return bool(res) if isinstance(res, (bool, np.bool_)) else False
+    except (TypeError, ValueError):
+        return False
+
+
+def _object_series_needs_typed_keys(series: pd.Series) -> bool:
+    """Return True when an object Series may mix Python types that collide on equality/hash."""
+    if pd.api.types.infer_dtype(series, skipna=True) in _HOMOGENEOUS_SAFE_OBJECT_DTYPES:
+        return False
+    # Some pandas versions retain NaT during inference; retry without missing values.
+    try:
+        missing = series.isna()
+        if bool(missing.any()):
+            inferred = pd.api.types.infer_dtype(series[~missing], skipna=True)
+            return inferred not in _HOMOGENEOUS_SAFE_OBJECT_DTYPES
+    except (TypeError, ValueError):
+        pass
+    return True
+
+
+def _cypher_distinct_key(value: Hashable) -> Hashable:
+    """Hashable openCypher identity key. True == 1 in Python, but not in Cypher."""
+    if _is_missing_scalar(value):
+        return ("null",)
+    if isinstance(value, (bool, np.bool_)):
+        return ("bool", bool(value))
+    if isinstance(value, (list, tuple)):
+        return ("list", tuple(_cypher_distinct_key(item) for item in value))
+    if isinstance(value, dict):
+        return ("map", tuple(sorted((str(k), _cypher_distinct_key(v)) for k, v in value.items())))
+    try:
+        hash(value)
+    except TypeError:
+        return ("repr", repr(value))
+    return ("value", value)
+
+
+def _cypher_distinct_key_or_none(value: Hashable) -> Optional[Hashable]:
+    """Return None for missing scalars so nunique(dropna=True) excludes all null sentinels."""
+    if _is_missing_scalar(value):
+        return None
+    return _cypher_distinct_key(value)
+
+
 def distinct(ctx: RowPipelineCtx, subset: Optional[List[str]] = None) -> "Plottable":
     table_df = get_active_table(ctx)
     if _is_polars(table_df):
         # maintain_order matches pandas drop_duplicates(keep='first') semantics.
         return row_table(ctx, table_df.unique(maintain_order=True, subset=subset))
+    if isinstance(table_df, pd.DataFrame):
+        cols = list(table_df.columns) if subset is None else list(subset)
+        key_updates: Dict[str, pd.Series] = {}
+        for col in cols:
+            if col not in table_df.columns or str(table_df[col].dtype) != "object":
+                continue
+            series = table_df[col]
+            if _object_series_needs_typed_keys(series):
+                key_updates[col] = series.map(_cypher_distinct_key)
+            elif bool(series.isna().any()):
+                key_updates[col] = series.where(series.notna(), None)
+        if key_updates:
+            key_frame = table_df[cols].assign(**key_updates)
+            mask = ~key_frame.duplicated(keep="first")
+            return row_table(ctx, table_df.loc[mask])
     try:
         out_df = table_df.drop_duplicates(subset=subset)
     except Exception:

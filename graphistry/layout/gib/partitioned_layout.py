@@ -203,7 +203,13 @@ def partitioned_layout(
 
     # Vectorized global transform: merge treemap offsets once
     # Rename offsets cols to avoid suffix ambiguity (local_nodes has x/y but not ox/oy/odx/ody)
-    offsets_df = df_cons(engine)(partition_offsets)  # index=partition_id, cols: x y dx dy
+    # Index by the ids themselves: pandas 2 loses the values under a NaN key
+    # when it builds a frame from nested dicts.
+    partition_ids = list(partition_offsets['x'])
+    offsets_df = df_cons(engine)(
+        {prop: [by_id[p] for p in partition_ids] for prop, by_id in partition_offsets.items()},
+        index=partition_ids,
+    )
     offsets_df = offsets_df.rename(columns={'x': 'ox', 'y': 'oy', 'dx': 'odx', 'dy': 'ody'})
     local_nodes = g_locally_positioned._nodes
     offsets_df.index = offsets_df.index.astype(key_dtype)
