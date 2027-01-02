@@ -1,0 +1,33 @@
+{
+  "full-desktop": {
+    "kind": "pandas",
+    "pyodide": ["numpy", "pandas", "pyarrow", "requests", "packaging", "typing-extensions", "setuptools"],
+    "wheels": ["lark", "palettable", "graphistry", "gfql"],
+    "absent": ["polars", "igraph"],
+    "expect": "pass"
+  },
+  "pandas-without-pyarrow": {
+    "kind": "pandas",
+    "pyodide": ["numpy", "pandas", "requests", "packaging", "typing-extensions", "setuptools"],
+    "wheels": ["lark", "palettable", "graphistry", "gfql"],
+    "absent": ["pyarrow", "polars", "igraph"],
+    "expect": "unsupported",
+    "baseline": { "stage": "import", "missing": "pyarrow", "at": "graphistry/Engine.py" }
+  },
+  "polars-without-pandas-pyarrow": {
+    "kind": "polars",
+    "pyodide": ["numpy", "polars", "requests", "packaging", "typing-extensions", "setuptools"],
+    "wheels": ["lark", "palettable", "graphistry", "gfql"],
+    "absent": ["pandas", "pyarrow", "igraph"],
+    "expect": "unsupported",
+    "baseline": { "stage": "import", "missing": "pandas", "at": "graphistry/util.py" }
+  },
+  "compile-only": {
+    "kind": "compile",
+    "pyodide": ["packaging", "typing-extensions"],
+    "wheels": ["lark", "graphistry", "gfql"],
+    "absent": ["numpy", "pandas", "pyarrow", "polars", "requests", "igraph"],
+    "expect": "unsupported",
+    "baseline": { "stage": "import", "missing": "requests", "at": "graphistry/utils/requests.py" }
+  }
+}
