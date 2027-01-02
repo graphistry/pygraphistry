@@ -7,7 +7,7 @@ Import and call the helpers directly::
     print(to_mermaid(g))
 """
 
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple, cast
 
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_pylist
 
@@ -27,8 +27,8 @@ def _mermaid_escape(value: str) -> str:
 def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int) -> List[str]:
     if column is None:
         if not is_polars_df(nodes):
-            reduced = nodes.index.to_series().dropna().astype(str).drop_duplicates().sort_values().head(max_nodes)
-            return [str(value) for value in series_to_pylist(reduced)]
+            reduced_index = nodes.index.to_series().dropna().astype(str).drop_duplicates().sort_values().head(max_nodes)
+            return [str(value) for value in series_to_pylist(reduced_index)]
         return []
     if is_polars_df(nodes):
         import polars as pl
@@ -39,16 +39,16 @@ def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int)
             if isinstance(dtype, pl.Boolean)
             else pl.col(column).cast(pl.String)
         )
-        reduced = (
+        reduced_frame = (
             nodes.select(expression.alias("__dot_id__"))
             .drop_nulls("__dot_id__")
             .unique(subset="__dot_id__", keep="first", maintain_order=True)
             .sort("__dot_id__")
             .head(max_nodes)
         )
-        reduced = ensure_eager_df(reduced)
-        return [str(value) for value in series_to_pylist(reduced["__dot_id__"])]
-    reduced = (
+        reduced_polars = ensure_eager_df(reduced_frame)
+        return [str(value) for value in series_to_pylist(reduced_polars["__dot_id__"])]
+    reduced_table = (
         nodes[[column]]
         .dropna(subset=[column])
         .astype(str)
@@ -57,7 +57,7 @@ def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int)
         .sort_values(column)
         .head(max_nodes)
     )
-    return [str(value) for value in series_to_pylist(reduced[column])]
+    return [str(value) for value in series_to_pylist(reduced_table[column])]
 
 
 def _reduce_edges(edges: "DataFrameT", columns: Tuple[str, str], node_ids: List[str], max_edges: int) -> "DataFrameT":
@@ -73,21 +73,26 @@ def _reduce_edges(edges: "DataFrameT", columns: Tuple[str, str], node_ids: List[
                 return pl.col(name).cast(pl.String).str.to_titlecase()
             return pl.col(name).cast(pl.String)
 
-        selected = edges.select(text_expression(name).alias(name) for name in unique_columns)
+        selected_polars = edges.select(text_expression(name).alias(name) for name in unique_columns)
         masks = (
             pl.col(source).is_in(node_ids)
             if destination == source
             else pl.col(source).is_in(node_ids) & pl.col(destination).is_in(node_ids)
         )
-        reduced = ensure_eager_df(selected.filter(masks).drop_nulls(unique_columns))
-        return reduced.unique(subset=unique_columns, keep="first", maintain_order=True).sort(unique_columns).head(max_edges)
+        reduced_polars = ensure_eager_df(selected_polars.filter(masks).drop_nulls(unique_columns))
+        return (
+            cast(pl.DataFrame, reduced_polars)  # hygiene-ok: explicit-cast -- eager Polars frame
+            .unique(subset=unique_columns, keep="first", maintain_order=True)
+            .sort(unique_columns)
+            .head(max_edges)
+        )
     unique_columns = list(dict.fromkeys(columns))
     reduced = edges[unique_columns].dropna(subset=unique_columns).astype(str)
-    masks = reduced[unique_columns[0]].isin(node_ids)
+    masks_table = reduced[unique_columns[0]].isin(node_ids)
     if len(unique_columns) == 2:
-        masks &= reduced[unique_columns[1]].isin(node_ids)
-    reduced = reduced[masks]
-    return reduced.drop_duplicates().reset_index(drop=True).sort_values(unique_columns).head(max_edges)
+        masks_table &= reduced[unique_columns[1]].isin(node_ids)
+    reduced_table = reduced[masks_table]
+    return reduced_table.drop_duplicates().reset_index(drop=True).sort_values(unique_columns).head(max_edges)
 
 
 def _nodes_and_links(g: "Plottable", max_nodes: int, max_edges: int) -> Tuple[List[str], List[Tuple[str, str]]]:
