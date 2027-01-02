@@ -11,6 +11,8 @@ import sys
 import uuid
 import warnings
 from functools import lru_cache
+from ipaddress import IPv6Address, ip_address
+from urllib.parse import urlsplit
 
 from graphistry.models.ModelDict import ModelDict
 from .constants import VERBOSE, CACHE_COERCION_SIZE, TRACE
@@ -193,6 +195,25 @@ def hash_memoize(v: Any) -> str:
 
 
 
+def _is_remote_http(url: str) -> bool:
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme != "http" or not parsed.hostname:
+        return False
+    host = parsed.hostname.rstrip(".")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return host != "localhost" and not host.endswith(".localhost")
+    if isinstance(address, IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return not address.is_loopback
+
+
 def make_iframe(url, height, extra_html="", override_html_style=None):
     id = uuid.uuid4()
 
@@ -236,6 +257,32 @@ def make_iframe(url, height, extra_html="", override_html_style=None):
         style,
         extra_html,
     )
+
+    if _is_remote_http(url):
+        iframe = f"""
+            <div class="graphistry-warning-{id}" role="alert" hidden>
+                This HTTPS notebook may block the HTTP plot as mixed content.
+                Use an HTTPS URL for your Graphistry server.
+            </div>
+            <script>
+                (() => {{
+                    const {{protocol, origin, ancestorOrigins}} = window.location;
+                    const isHttps = value => value.startsWith('https:');
+                    if (protocol !== 'https:' && !isHttps(origin) &&
+                            !Array.from(ancestorOrigins || []).some(isHttps)) {{
+                        try {{
+                            if (window.top.location.protocol !== 'https:') return;
+                        }} catch {{
+                            // A cross-origin sandbox may hide both the ancestors and top URL.
+                            return;
+                        }}
+                    }}
+                    for (const warning of document.getElementsByClassName('graphistry-warning-{id}')) {{
+                        warning.hidden = false;
+                    }}
+                }})();
+            </script>
+        """ + iframe
 
     return iframe + scrollbug_workaround
 
