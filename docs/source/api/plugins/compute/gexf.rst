@@ -87,6 +87,9 @@ After loading, you can apply Graphistry's declarative encodings (for example,
 **Validation**
 
 The loader raises ``ValueError`` for common errors such as missing nodes, missing node IDs, or edges that reference unknown nodes.
+It also rejects time-varying attributes: when a node or edge has more than one ``<attvalue>`` for the same attribute
+(for example, disjoint ``start``/``end`` intervals), the loader raises ``ValueError`` instead of silently keeping the last
+value and exporting a static graph. Single-valued static and dynamic attributes still load normally.
 These checks run inside the GEXF loader (XML well-formedness + basic structural checks), not PyGraphistry's broader
 graph validation or full GEXF schema validation.
 For untrusted inputs, install ``defusedxml``; it will be used automatically for safer XML parsing.

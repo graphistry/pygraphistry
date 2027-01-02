@@ -8,6 +8,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GEXF reader time-varying attributes**: a node or edge with more than one `<attvalue>` for the same attribute no longer silently keeps the last interval's value and exports a static graph. The reader now raises `ValueError` naming the attribute and element, in either XML order, instead of losing the earlier values and their `start`/`end` ranges; single-valued and static imports are unchanged:
+
+  ```python
+  graphistry.gexf("dynamic.gexf")
+  # ValueError: Unsupported GEXF: multiple values for attribute 'phase' on node 'x'; time-varying (multi-interval) attributes are not supported
+  ```
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance

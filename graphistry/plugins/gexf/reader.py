@@ -100,10 +100,22 @@ def _apply_attvalues(parent: ET.Element, attr_defs: Dict[str, AttrDef], row: Dic
     attvalues_elem = parent.find("{*}attvalues")
     if attvalues_elem is None:
         return
+    seen_attr_ids: Set[str] = set()
     for attvalue in attvalues_elem.findall("{*}attvalue"):
         attr_id = attvalue.attrib.get("for")
         if attr_id is None:
             continue
+        if attr_id in seen_attr_ids:
+            attr_def = attr_defs.get(attr_id)
+            title = attr_def[0] if attr_def is not None else f"attr_{attr_id}"
+            kind = parent.tag.rsplit("}", 1)[-1]
+            element_id = parent.attrib.get("id")
+            where = f" on {kind} '{element_id}'" if element_id is not None else f" on {kind}"
+            raise ValueError(
+                f"Unsupported GEXF: multiple values for attribute '{title}'{where}; "
+                "time-varying (multi-interval) attributes are not supported"
+            )
+        seen_attr_ids.add(attr_id)
         raw_value = attvalue.attrib.get("value")
         attr_def = attr_defs.get(attr_id)
         if attr_def is None:

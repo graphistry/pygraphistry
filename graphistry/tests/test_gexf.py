@@ -84,6 +84,31 @@ def _read_gexf_bytes(filename: str) -> bytes:
         return f.read()
 
 
+def _available_parse_engines():
+    engines = ["auto", "stdlib"]
+    if importlib.util.find_spec("defusedxml") is not None:
+        engines.append("defused")
+    return engines
+
+
+def _time_varying_gexf(element_kind: str, attvalues: str) -> bytes:
+    if element_kind == "node":
+        attr_title, attr_type = "phase", "string"
+        nodes = f'<nodes><node id="x"><attvalues>{attvalues}</attvalues></node><node id="y"/></nodes>'
+        edges = '<edges><edge id="e" source="x" target="y"/></edges>'
+    else:
+        attr_title, attr_type = "since", "integer"
+        nodes = '<nodes><node id="x"/><node id="y"/></nodes>'
+        edges = f'<edges><edge id="e" source="x" target="y"><attvalues>{attvalues}</attvalues></edge></edges>'
+    return (
+        '<gexf xmlns="http://gexf.net/1.3" version="1.3">'
+        '<graph mode="dynamic" timeformat="integer" defaultedgetype="directed">'
+        f'<attributes class="{element_kind}" mode="dynamic">'
+        f'<attribute id="0" title="{attr_title}" type="{attr_type}"/></attributes>'
+        f"{nodes}{edges}</graph></gexf>"
+    ).encode("utf-8")
+
+
 class TestGEXF(NoAuthTestCase):
     def test_gexf_url_fetch_uses_default_timeout(self):
         payload = _read_gexf_bytes("sample-1.1draft-basic.gexf")
@@ -617,6 +642,66 @@ class TestGEXF(NoAuthTestCase):
             {"0": "8"},
             {"0": "9", "1": "2.5", "2": "3"},
         ]
+
+    def test_gexf_time_varying_node_attribute_rejected(self):
+        attvalues_by_order = {
+            "forward": (
+                '<attvalue for="0" value="one" start="1" end="2"/>'
+                '<attvalue for="0" value="two" start="3" end="4"/>'
+            ),
+            "reverse": (
+                '<attvalue for="0" value="two" start="3" end="4"/>'
+                '<attvalue for="0" value="one" start="1" end="2"/>'
+            ),
+        }
+        for order, attvalues in attvalues_by_order.items():
+            for parse_engine in _available_parse_engines():
+                with pytest.raises(ValueError, match="multiple values for attribute 'phase' on node 'x'"):
+                    graphistry.gexf(
+                        _time_varying_gexf("node", attvalues), parse_engine=parse_engine
+                    )
+
+    def test_gexf_time_varying_edge_attribute_rejected(self):
+        attvalues_by_order = {
+            "forward": (
+                '<attvalue for="0" value="1" start="1" end="2"/>'
+                '<attvalue for="0" value="2" start="3" end="4"/>'
+            ),
+            "reverse": (
+                '<attvalue for="0" value="2" start="3" end="4"/>'
+                '<attvalue for="0" value="1" start="1" end="2"/>'
+            ),
+        }
+        for order, attvalues in attvalues_by_order.items():
+            for parse_engine in _available_parse_engines():
+                with pytest.raises(ValueError, match="multiple values for attribute 'since' on edge 'e'"):
+                    graphistry.gexf(
+                        _time_varying_gexf("edge", attvalues), parse_engine=parse_engine
+                    )
+
+    def test_gexf_single_valued_and_multiple_attributes_still_load(self):
+        xml = (
+            '<gexf xmlns="http://gexf.net/1.3" version="1.3">'
+            '<graph mode="static" defaultedgetype="directed">'
+            '<attributes class="node" mode="static">'
+            '<attribute id="0" title="phase" type="string"/>'
+            '<attribute id="1" title="rank" type="integer"/></attributes>'
+            '<nodes><node id="x"><attvalues>'
+            '<attvalue for="0" value="one"/>'
+            '<attvalue for="1" value="7"/>'
+            '</attvalues></node><node id="y"/></nodes>'
+            '<edges><edge id="e" source="x" target="y"><attvalues>'
+            '<attvalue for="0" value="since" start="1" end="2"/>'
+            '</attvalues></edge></edges>'
+            '<attributes class="edge" mode="static">'
+            '<attribute id="0" title="kind" type="string"/></attributes>'
+            "</graph></gexf>"
+        )
+        for parse_engine in _available_parse_engines():
+            g = graphistry.gexf(xml.encode("utf-8"), parse_engine=parse_engine)
+            self.assertEqual(g._nodes.loc[g._nodes["node_id"] == "x", "phase"].tolist(), ["one"])
+            self.assertEqual(g._nodes.loc[g._nodes["node_id"] == "x", "rank"].tolist(), [7])
+            self.assertEqual(g._edges.loc[g._edges["edge_id"] == "e", "kind"].tolist(), ["since"])
 
 
 def test_to_gexf_removes_characters_xml_cannot_store():
