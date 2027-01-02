@@ -1,5 +1,9 @@
 # PyGraphistry: Turn a dataframe into an interactive graph
 
+[![Graphistry Discord](https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/JAnyW3JqCD)
+[![Follow @graphistry](https://img.shields.io/twitter/follow/graphistry)](https://x.com/graphistry)
+
+Explore graphs in your browser, from **10 edges to [10 million](https://www.graphistry.com/blog/graphistry-2-53-0-large-graph-visualization-at-10-million-edges)**.
 [Open the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) and zoom in to find people who connect clusters. No account needed.
 
 To plot the same 88,234 friendships from [Stanford SNAP](https://snap.stanford.edu/data/ego-Facebook.html), run `pip install graphistry`.
@@ -28,9 +32,7 @@ graphistry.edges(df, "src", "dst").plot()
 [![Latest Version](https://img.shields.io/pypi/pyversions/graphistry.svg)](https://pypi.org/project/graphistry/)
 [![License](https://img.shields.io/pypi/l/graphistry.svg)](https://pypi.org/project/graphistry/)
 ![PyPI - Downloads](https://img.shields.io/pypi/dm/graphistry)
-
-[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/) [<img src="https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white">](https://discord.gg/JAnyW3JqCD)
-[![Twitter Follow](https://img.shields.io/twitter/follow/graphistry)](https://twitter.com/graphistry)
+[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/)
 
 * [**Visualize & explore large graphs:**](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html#) In just a few minutes, create stunning interactive visualizations with millions of edges and many point-and-click built-ins like drilldowns, timebars, and filtering. When ready, customize with Python, JavaScript, and REST APIs.
 
