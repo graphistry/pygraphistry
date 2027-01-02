@@ -448,6 +448,58 @@ class Test_time_ring_degenerate(NoAuthTestCase):
         g_rev = _g_time(['2020-01-01'] * 3).time_ring_layout('t', reverse=True)
         assert (g_rev._nodes['r'] == MAX_R_DEFAULT).all()
 
+    def test_timezone_aware_times_use_local_time(self):
+        times = ['2024-03-09 12:00', '2024-03-10 12:00', None, '2024-03-14 12:00']
+        naive = _g_time(times).time_ring_layout('t')
+        for tz in ['UTC', 'US/Pacific']:
+            g = _g_time(times)
+            aware = g.nodes(g._nodes.assign(t=g._nodes['t'].dt.tz_localize(tz)))
+            for time_col in ['t', None]:
+                g2 = aware.time_ring_layout(time_col)
+                pd.testing.assert_frame_equal(g2._nodes[['x', 'y', 'r']], naive._nodes[['x', 'y', 'r']])
+                assert _axis_rows(g2) == _axis_rows(naive)
+                assert str(g2._nodes['t'].dt.tz) == tz
+
+    def test_timezone_aware_bounds_use_local_time(self):
+        hours = ['2024-01-15T10:00:00', '2024-01-15T11:00:00', '2024-01-15T12:00:00']
+        g = _g_time(hours)
+        for tz, offset, utc in [
+            ('America/New_York', '-05:00', ('15:00', '17:00')),
+            ('Asia/Kolkata', '+05:30', ('04:30', '06:30')),
+            ('UTC', '+00:00', ('10:00', '12:00')),
+        ]:
+            aware = g.nodes(g._nodes.assign(t=g._nodes['t'].dt.tz_localize(tz)))
+            same_bounds = [
+                (hours[0] + offset, hours[2] + offset),
+                (hours[0], hours[2]),
+                (f'2024-01-15T{utc[0]}:00Z', f'2024-01-15T{utc[1]}:00Z'),
+            ]
+            for start, end in same_bounds:
+                for use_start, use_end in [(True, True), (True, False), (False, True)]:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter('error')
+                        g2 = aware.time_ring_layout(
+                            't', num_rings=2, min_r=100, max_r=300,
+                            time_start=start if use_start else None, time_end=end if use_end else None)
+                    np.testing.assert_allclose(g2._nodes['r'], [100, 200, 300])
+                    assert [row['label'] for row in _axis_rows(g2)] == [h[:13] for h in hours]
+                    np.testing.assert_allclose([row['r'] for row in _axis_rows(g2)], [100, 200, 300])
+
+    def test_timezone_aware_bounds_reject_bad_text(self):
+        g = _g_time(['2024-01-15', '2024-01-16'])
+        aware = g.nodes(g._nodes.assign(t=g._nodes['t'].dt.tz_localize('UTC')))
+        for bad in ['not-a-date', 'NaT']:
+            for bound in ['time_start', 'time_end']:
+                with pytest.raises(ValueError):
+                    aware.time_ring_layout('t', **{bound: bad})
+
+    def test_local_times_repeat_when_clocks_go_back(self):
+        utc = pd.to_datetime(['2024-11-03 04:30', '2024-11-03 05:30', '2024-11-03 06:30'], utc=True)
+        g = _g_time([None, None, None])
+        local = g.nodes(g._nodes.assign(t=utc.tz_convert('America/New_York'))).time_ring_layout('t', num_rings=2)
+        assert local._nodes['r'][1] == local._nodes['r'][2]
+        assert g.nodes(g._nodes.assign(t=utc)).time_ring_layout('t', num_rings=2)._nodes['r'].is_monotonic_increasing
+
     def test_all_nat(self):
         g = _g_time([None, None, None]).time_ring_layout('t')
         assert g._nodes['r'].isna().all()

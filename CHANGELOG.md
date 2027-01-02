@@ -125,6 +125,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `g.collapse(node="a", column="k", attribute=1)` now preserves isolated nodes and the final bindings when a filter leaves an empty edge table (#3295).
 
 - **GFQL indexes on Polars keep the dataset ID** (#3283): adding a local index to unchanged Polars tables, for example `g.gfql_index_all(engine="polars")`, no longer clears `g._dataset_id`, the URL and the file IDs. They are still cleared when a table is converted or its `NaN` values become null.
+- `time_ring_layout()` accepts a time zone aware column, such as the result of `pd.to_datetime(..., utc=True)`. It raised `TypeError`, also when it had picked the column itself. Rings, labels, `time_start` and `time_end` use the column's local time.
 
 ### Docs
 
