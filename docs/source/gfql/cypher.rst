@@ -614,7 +614,8 @@ Expression Families
   ``d``, an ordinary edge column named ``src`` keeps resolving as payload data.
 - Temporal constructors and operations over ``date``, ``time``, ``datetime``,
   ``localtime``, ``localdatetime``, and ``duration`` in the current vectorized
-  subset.
+  subset. See :doc:`datetime_filtering` for the corresponding column types,
+  repeated local times and backend limitations.
 
 Bounded / Partial Forms
 ~~~~~~~~~~~~~~~~~~~~~~~

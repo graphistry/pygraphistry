@@ -1,0 +1,1 @@
+- **GFQL datetime filtering** (#3456): Document local and zoned timestamp comparisons before and after JSON, and align the wire examples with the reader.

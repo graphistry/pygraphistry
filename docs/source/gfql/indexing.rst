@@ -281,6 +281,7 @@ cover its canonical Python datetime/string comparison casts; NumPy nanosecond
 queries still receive the exact residual comparison. Temporal predicates without
 a proven native key encoding use the scan, including Polars temporal membership.
 Existing engine errors for incompatible timezones remain authoritative.
+See :doc:`datetime_filtering` for a repeated hour with two distinct instants.
 
 String business keys
 ~~~~~~~~~~~~~~~~~~~~

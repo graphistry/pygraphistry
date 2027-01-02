@@ -558,7 +558,7 @@ null                // null
 {
   "type": "datetime",
   "value": "2024-01-15T10:30:00",
-  "timezone": "America/New_York"  // Optional, defaults to "UTC"
+  "timezone": "America/New_York"
 }
 ```
 
@@ -593,7 +593,13 @@ Example:
 }
 ```
 
-**Note**: The `timezone` field is optional for DateTime values and defaults to "UTC" if omitted. This ensures consistent behavior across systems while allowing explicit timezone specification when needed.
+For ISO values, omitting `timezone` selects UTC. An explicit null zone is
+not supported by this reader. For a UTC instant, readers supporting
+[numeric epochs](../wire_protocol_examples.md) also accept
+`{"type": "datetime", "value": 1730611800, "unit": "s"}`.
+Use an exact integer in seconds or milliseconds within ±(2^53 − 1)
+and omit `timezone`. The writer normalizes epochs to UTC ISO strings.
+See [Working with Dates and Times](../datetime_filtering.md) for examples.
 
 ## Collections Payloads
 
