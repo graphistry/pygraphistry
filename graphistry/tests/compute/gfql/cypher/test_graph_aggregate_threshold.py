@@ -1185,3 +1185,109 @@ def test_polars_stdev_nonnull_identity(func, values):
     accessor = _PolarsNodeThresholdColumn(frame.lazy(), "v", pl.Float64, "float")
     expected = (math.sqrt(2) if func == "stdev" else 1.0) if len(values) == 3 else 0.0
     assert accessor.stdev(func) == pytest.approx(expected)
+
+
+EDGES_ONLY_SRC = [0, 1, 1, 3]
+EDGES_ONLY_DST = [1, 3, 3, 2]
+EDGES_ONLY_CUTOFF_QUERY = (
+    "GRAPH { MATCH (s) WITH max(s.id) AS cutoff MATCH (n)-[e]-(m) WHERE n.id >= cutoff }"
+)
+
+
+class _GpuWorkSentinel(AssertionError):
+    pass
+
+
+def _edges_only_polars_graph(*, lazy: bool):
+    import polars as pl
+    import graphistry
+
+    edges = pl.DataFrame(
+        {"src": EDGES_ONLY_SRC, "dst": EDGES_ONLY_DST},
+        schema={"src": pl.Int64, "dst": pl.Int64},
+    )
+    frame = edges.lazy() if lazy else edges
+    return graphistry.bind(node="id").edges(frame, "src", "dst"), frame
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_polars_gpu_cutoff_missing_nodes_declines_before_materialize(monkeypatch, lazy: bool) -> None:
+    pytest.importorskip("polars")
+    import importlib.util
+    from graphistry.compute.ComputeMixin import ComputeMixin
+    from graphistry.compute.gfql import lazy as gfql_lazy
+    import graphistry.compute.gfql_unified as unified
+
+    dependency_probes = []
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name, package=None):
+        if name == "cudf_polars":
+            dependency_probes.append(name)
+            return object()
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+
+    def _deny_materialize(self, *args, **kwargs):
+        raise _GpuWorkSentinel("implicit materialize_nodes under polars-gpu")
+
+    def _deny_collect(*args, **kwargs):
+        raise _GpuWorkSentinel("collect under polars-gpu")
+
+    def _deny_reduction(*args, **kwargs):
+        raise _GpuWorkSentinel("threshold reduction after missing-node decision")
+
+    def _deny_chain(*args, **kwargs):
+        raise _GpuWorkSentinel("chain or fallback after missing-node decision")
+
+    monkeypatch.setattr(ComputeMixin, "materialize_nodes", _deny_materialize)
+    monkeypatch.setattr(gfql_lazy, "collect", _deny_collect)
+    monkeypatch.setattr(unified, "_polars_node_aggregate_threshold", _deny_reduction)
+    monkeypatch.setattr(unified, "_chain_dispatch", _deny_chain)
+
+    g, frame = _edges_only_polars_graph(lazy=lazy)
+    before_nodes, before_edges = g._nodes, g._edges
+
+    with pytest.raises(NotImplementedError) as exc_info:
+        g.gfql(EDGES_ONLY_CUTOFF_QUERY, engine="polars-gpu")
+
+    message = str(exc_info.value)
+    assert "polars-gpu graph aggregate cutoffs require explicitly bound nodes" in message
+    assert "bind a node table before the query" in message
+    assert dependency_probes == ["cudf_polars"]
+    assert gfql_lazy.active_target() is gfql_lazy.ExecutionTarget.CPU
+    assert g._nodes is before_nodes
+    assert g._edges is before_edges
+    assert g._edges is frame
+
+
+@pytest.mark.parametrize("mode", ["polars-eager", "polars-lazy", "pandas"])
+def test_edges_only_graph_cutoff_cpu_modes(mode: str) -> None:
+    pytest.importorskip("polars")
+    import polars as pl
+    import graphistry
+
+    if mode == "pandas":
+        g = graphistry.bind(node="id").edges(
+            pd.DataFrame({"src": EDGES_ONLY_SRC, "dst": EDGES_ONLY_DST}), "src", "dst",
+        )
+        engine = "pandas"
+    else:
+        pl_edges = pl.DataFrame(
+            {"src": EDGES_ONLY_SRC, "dst": EDGES_ONLY_DST},
+            schema={"src": pl.Int64, "dst": pl.Int64},
+        )
+        frame = pl_edges.lazy() if mode == "polars-lazy" else pl_edges
+        g = graphistry.bind(node="id").edges(frame, "src", "dst")
+        engine = "polars"
+
+    result = g.gfql(EDGES_ONLY_CUTOFF_QUERY, engine=engine)
+    nodes = _to_pandas_frame(result._nodes)
+    out_edges = _to_pandas_frame(result._edges)
+    assert nodes is not None and out_edges is not None
+    assert sorted(nodes["id"].tolist()) == [1, 2, 3]
+    assert nodes["n"].dtype == bool
+    assert sorted(nodes.loc[nodes["n"], "id"].tolist()) == [3]
+    pairs = sorted(zip(out_edges["src"].tolist(), out_edges["dst"].tolist()))
+    assert pairs == [(1, 3), (1, 3), (3, 2)]
