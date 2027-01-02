@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>GFQL browser smoke test</title>
+<pre>Loading Python…</pre>
+<script type="module">
+  import { smoke } from './smoke.mjs'
+  const output = document.querySelector('pre')
+  try {
+    output.textContent = 'PASS ' + JSON.stringify(await smoke())
+  } catch (error) {
+    output.textContent = String(error)
+    throw error
+  }
+</script>

@@ -1,0 +1,1 @@
+- Add an experimental browser example for running GFQL Cypher queries on local data with Pyodide (#3496).
