@@ -1,0 +1,1 @@
+- Add a browser dependency matrix for GFQL: the full install must pass, and the current first failures without PyArrow, pandas or a dataframe library are recorded (#3521).

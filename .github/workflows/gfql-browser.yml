@@ -30,3 +30,5 @@ jobs:
           node-version: '22'
       - name: Test the packed module in Chrome
         run: npm --prefix demos/gfql/pyodide run test:browser
+      - name: Check the dependency profiles
+        run: node demos/gfql/pyodide/matrix/run.mjs
