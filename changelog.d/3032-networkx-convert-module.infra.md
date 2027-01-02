@@ -1,0 +1,1 @@
+- **NetworkX conversion moved out of `PlotterBase.py`** (#3032): the code behind `from_networkx()`, `networkx2pandas()` and `networkx_checkoverlap()` now lives in `graphistry/plugins/networkx/convert.py`. The `PlotterBase` methods keep their names, signatures and docstrings and delegate to it; results are unchanged.
