@@ -894,6 +894,8 @@ def _execute_backend_call(
     base_graph: Plottable,
     compiled_call: CompiledCypherProcedureCall,
     engine: Engine,
+    *,
+    endpoint_ids_present: bool = False,
 ) -> Plottable:
     # Preserve Polars frames for native-Polars backends instead of AUTO->pandas.
     materialize_engine: Optional[EngineAbstractType] = (
@@ -907,7 +909,7 @@ def _execute_backend_call(
         return _materialized_graph(base_graph).get_degrees()
 
     if compiled_call.call_function == "networkx":
-        return _execute_networkx_graph_call(base_graph, compiled_call)
+        return _execute_networkx_graph_call(base_graph, compiled_call, _endpoint_ids_present=endpoint_ids_present)
 
     if compiled_call.call_function == "compute_igraph":
         try:
@@ -1069,6 +1071,7 @@ def execute_cypher_call(
     engine: Union[EngineAbstract, str] = EngineAbstract.AUTO,
     policy: Optional['PolicyDict'] = None,
     context: Optional['ExecutionContext'] = None,
+    _endpoint_ids_present: bool = False,
 ) -> Plottable:
     resolved_engine = resolve_engine(
         EngineAbstract(engine) if isinstance(engine, str) else engine,
@@ -1087,7 +1090,9 @@ def execute_cypher_call(
             policy=policy, context=context,
         )
     if compiled_call.result_kind == "graph":
-        result_graph = _execute_backend_call(base_graph, compiled_call, resolved_engine)
+        result_graph = _execute_backend_call(
+            base_graph, compiled_call, resolved_engine, endpoint_ids_present=_endpoint_ids_present,
+        )
         definition = _definition_from_compiled_call(compiled_call)
         effect = schema_effect_for_procedure_output(
             backend=compiled_call.backend,

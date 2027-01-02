@@ -485,7 +485,9 @@ def _reject_structural_output(
         )
 
 
-def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> Plottable:
+def execute_networkx_graph_call(
+    base_graph: Plottable, compiled_call: CompiledCypherProcedureCall, *, _endpoint_ids_present: bool = False,
+) -> Plottable:
     if compiled_call.row_kind == "node":
         base_graph = materialized_graph(base_graph)
         value_columns = networkx_normalized_value_columns(compiled_call)
@@ -505,7 +507,8 @@ def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCy
         _reject_structural_output(base_graph, compiled_call, "edge", (out_col,))
         if base_graph._edges is not None:
             base_graph = base_graph.edges(ensure_eager_df(base_graph._edges))
-        _reject_missing_endpoint_ids(base_graph, compiled_call)
+        if not _endpoint_ids_present:
+            _reject_missing_endpoint_ids(base_graph, compiled_call)
         rows_df = networkx_edge_rows(base_graph, compiled_call)
         return merge_edge_property_rows(
             base_graph,
