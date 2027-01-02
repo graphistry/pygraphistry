@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **CPU graph conversion observability (`_cpu_graph_substrate` and GraphBLAS)** (#3396): emit opt-in OpenTelemetry spans, `DEBUG` logs, and GFQL `index_trace()` / `gfql_explain()` steps reporting `lookup_path`, bounded PII-safe `fallback_reason`, input dtypes, `matrix_build_path`, and lazy `DenseGraphInput.pairs` materialization without altering `gfql_explain()` index summaries.
+
 ### Fixed
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.

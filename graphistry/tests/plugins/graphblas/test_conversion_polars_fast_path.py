@@ -560,3 +560,123 @@ def test_networkit_consumes_lazy_pairs():
     assert [k for k, _ in got] == [k for k, _ in want]
     for (_, a), (_, b) in zip(got, want):
         assert a == pytest.approx(b, abs=1e-12)
+
+
+class _FakeOtelSpan:
+    def __init__(self, name: str, attrs):
+        self.name = name
+        self.attrs = dict(attrs or {})
+
+    def set_attribute(self, key: str, value) -> None:
+        self.attrs[key] = value
+
+
+def test_graphblas_conversion_otel_and_debug_logging(monkeypatch, caplog):
+    _require_graphblas()
+    import logging
+    from contextlib import contextmanager
+    import graphistry.plugins._cpu_graph_substrate as sub
+    import graphistry.plugins.graphblas._conversion as conv
+
+    spans = []
+
+    @contextmanager
+    def _fake_span(name: str, attrs=None):
+        span = _FakeOtelSpan(name, attrs)
+        spans.append(span)
+        yield span
+
+    monkeypatch.setattr(sub, "otel_enabled", lambda: True)
+    monkeypatch.setattr(sub, "otel_span", _fake_span)
+    monkeypatch.setattr(conv, "otel_enabled", lambda: True)
+    monkeypatch.setattr(conv, "otel_span", _fake_span)
+
+    nodes, edges = _case_frames("str")
+    g = _polars_graph(nodes, edges)
+
+    with caplog.at_level(logging.DEBUG, logger=conv.logger.name):
+        conv._to_graphblas_with_data(g, directed=False, weights=None)
+        gb_spans = [s for s in spans if s.name == "graphistry.plugins.graphblas.to_graphblas"]
+        assert gb_spans[-1].attrs["graphistry.matrix_build_path"] == "ewise_add"
+        assert gb_spans[-1].attrs["graphistry.pairs_materialized"] is False
+
+        conv._to_graphblas_with_data(g, directed=False, weights="w", lightest_parallel_edge=True)
+        gb_spans = [s for s in spans if s.name == "graphistry.plugins.graphblas.to_graphblas"]
+        assert gb_spans[-1].attrs["graphistry.matrix_build_path"] == "ewise_add"
+
+        conv._to_graphblas_with_data(g, directed=False, weights="w", lightest_parallel_edge=False)
+        gb_spans = [s for s in spans if s.name == "graphistry.plugins.graphblas.to_graphblas"]
+        assert gb_spans[-1].attrs["graphistry.matrix_build_path"] == "coo_2e"
+
+        conv._to_graphblas_with_data(g, directed=True, weights="w")
+        gb_spans = [s for s in spans if s.name == "graphistry.plugins.graphblas.to_graphblas"]
+        assert gb_spans[-1].attrs["graphistry.matrix_build_path"] == "coo_directed"
+
+    assert "matrix_build_path=ewise_add" in caplog.text
+    assert "matrix_build_path=coo_2e" in caplog.text
+    assert "matrix_build_path=coo_directed" in caplog.text
+
+
+def test_graphblas_conversion_otel_disabled_creates_no_spans(monkeypatch):
+    _require_graphblas()
+    import graphistry.plugins._cpu_graph_substrate as sub
+    import graphistry.plugins.graphblas._conversion as conv
+
+    def _forbid(*_args, **_kwargs):
+        raise AssertionError("otel_span must not be called when otel_enabled() is False")
+
+    monkeypatch.setattr(sub, "otel_enabled", lambda: False)
+    monkeypatch.setattr(sub, "otel_span", _forbid)
+    monkeypatch.setattr(conv, "otel_enabled", lambda: False)
+    monkeypatch.setattr(conv, "otel_span", _forbid)
+
+    nodes, edges = _case_frames("str")
+    conv._to_graphblas_with_data(_polars_graph(nodes, edges), directed=True, weights=None)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("kind", ["str", "fallback"])
+def test_gfql_explain_surfaces_cpu_graph_conversion_for_graphblas_call(engine, kind):
+    _require_graphblas()
+    if kind == "str":
+        nodes, edges = _case_frames("str")
+        g = _pandas_graph(nodes, edges) if engine == "pandas" else _polars_graph(nodes, edges)
+        expected_lookup = "arrow"
+    elif engine == "polars":
+        nodes, edges = _case_frames("categorical")
+        g = _polars_graph(nodes, edges)
+        expected_lookup = "pandas_fallback"
+    else:
+        t0, t1, t2 = object(), object(), object()
+        g = graphistry.nodes(
+            pd.DataFrame({"id": pd.Series([t0, t1, t2], dtype=object)}), "id"
+        ).edges(
+            pd.DataFrame(
+                {
+                    "s": pd.Series([t0, t1], dtype=object),
+                    "d": pd.Series([t1, t2], dtype=object),
+                }
+            ),
+            "s",
+            "d",
+        )
+        expected_lookup = "pandas_fallback"
+
+    report = g.gfql_explain("CALL graphistry.graphblas.pagerank() YIELD nodeId, pagerank")
+    assert report["error"] is None
+    assert report["used_index"] is False
+    assert report["decision_code"] is None
+    conv_steps = [s for s in report["steps"] if s.get("op") == "cpu_graph_conversion"]
+    assert len(conv_steps) == 1
+    step = conv_steps[0]
+    assert step["plugin"] == "GraphBLAS"
+    assert step["lookup_path"] == expected_lookup
+    assert step["matrix_build_path"] == "coo_directed"
+    assert step["pairs_materialized"] is False
+    if expected_lookup == "pandas_fallback":
+        assert step["fallback_reason"]
+    else:
+        assert step["fallback_reason"] is None
+    assert step["node_dtype"]
+    assert step["source_dtype"]
+    assert step["destination_dtype"]

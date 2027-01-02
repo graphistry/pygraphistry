@@ -72,7 +72,9 @@ def gfql_explain(
         except Exception as ex:  # report, don't raise — explain is diagnostic
             error = f"{type(ex).__name__}: {ex}"
         total_ms = (time.perf_counter() - start) * 1000.0 if start is not None else None
-    index_steps = [s for s in steps if s.get("op") != "fast_path"]  # a served fast path is not an index
+    index_steps = [
+        s for s in steps if s.get("op") not in ("fast_path", "cpu_graph_conversion")
+    ]  # a served fast path or CPU plugin conversion is not an index
     used_index = any(s.get("path") == "index" for s in index_steps)
     # Surface the planner's cost signal at the top level (LP1): prefer the step that
     # actually took the index, else the last decision. `est_seed_cardinality` = number

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+import logging
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
 
 import numpy as np
@@ -9,7 +11,9 @@ import pandas as pd
 
 from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
+from graphistry.otel import otel_enabled, otel_span
 from graphistry.Plottable import Plottable
+from graphistry.util import setup_logger
 from graphistry.plugins._cpu_graph_substrate import (
     guard_output_columns,
     prepare_dense_graph_input,
@@ -33,6 +37,7 @@ if TYPE_CHECKING:
     import graphblas as gb  # type: ignore[import-not-found]
 
 compute_algs = COMPUTE_ALGS
+logger = setup_logger(__name__)
 
 
 def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, directed: bool = True) -> np.ndarray:
@@ -158,19 +163,37 @@ def compute_graphblas(
     original_nodes, original_edges = self._nodes, self._edges
     if alg == "triangles":
         gb = _graphblas()
-        data = prepare_dense_graph_input(self, False, {}, plugin_name="GraphBLAS")
-        pairs = simple_undirected_pairs(data.pairs)
-        pairs = pairs[pairs[:, 0] != pairs[:, 1]]
-        pairs = np.concatenate((pairs, pairs[:, ::-1]), axis=0)
-        adjacency = gb.Matrix.from_coo(
-            pairs[:, 0],
-            pairs[:, 1],
-            np.ones(len(pairs)),
-            nrows=len(data.row_vids),
-            ncols=len(data.row_vids),
-            dtype=gb.dtypes.FP64,
-            dup_op=gb.binary.plus,
-        )
+        with (
+            otel_span(
+                "graphistry.plugins.graphblas.to_graphblas",
+                attrs={
+                    "graphistry.plugin": "GraphBLAS",
+                    "graphistry.directed": False,
+                    "graphistry.weighted": False,
+                    "graphistry.matrix_build_path": "coo_2e",
+                    "graphistry.pairs_materialized": True,
+                },
+            )
+            if otel_enabled()
+            else nullcontext(None)
+        ):
+            data = prepare_dense_graph_input(self, False, {}, plugin_name="GraphBLAS")
+            pairs = simple_undirected_pairs(data.pairs)
+            pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+            pairs = np.concatenate((pairs, pairs[:, ::-1]), axis=0)
+            adjacency = gb.Matrix.from_coo(
+                pairs[:, 0],
+                pairs[:, 1],
+                np.ones(len(pairs)),
+                nrows=len(data.row_vids),
+                ncols=len(data.row_vids),
+                dtype=gb.dtypes.FP64,
+                dup_op=gb.binary.plus,
+            )
+            if data._trace_step is not None:
+                data._trace_step["matrix_build_path"] = "coo_2e"
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("GraphBLAS to_graphblas (triangles): matrix_build_path=coo_2e pairs_materialized=True")
     else:
         adjacency, data = _to_graphblas_with_data(
             self,
