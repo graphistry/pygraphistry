@@ -39,6 +39,26 @@ def _graph():
         ("CALL graphistry.degree()", "call"),
         ("CALL graphistry.degree() YIELD nodeId, degree RETURN nodeId, degree", "call"),
         ("GRAPH g = GRAPH { CALL graphistry.degree.write() } USE g MATCH (n) RETURN n.id", "call"),
+        ("MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", "optional_match"),
+        ("MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN b", "optional_match"),
+        ("MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a, b", "optional_match"),
+        ("MATCH (a) WITH a OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", "optional_match"),
+        ("MATCH (a)-[r]->(b), (a)-[q]->(c) RETURN count(*) AS n", "match"),
+        ("MATCH (a)-[r]->(b), (a)-[q]->(c), (a)-[z]->(d) RETURN d.id AS d", "match"),
+        ("MATCH (a {id: 'u'}) WITH a MATCH (a)-[r]->(b) RETURN b.id AS b", "with"),
+        ("MATCH (a) WITH a ORDER BY a.t LIMIT 1 MATCH (a)-[r]->(b) RETURN b.id AS b", "with"),
+        ("GRAPH g = GRAPH { MATCH (a)-[r]->(b) } USE g MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", "optional_match"),
+        ("GRAPH g = GRAPH { MATCH (a)-[r]->(b) } USE g MATCH (a)-[r]->(b), (a)-[q]->(c) RETURN count(*) AS n", "match"),
+        ("RETURN 1 AS x", "match"),
+        ("UNWIND [1, 2] AS x RETURN sum(x) AS s", "match"),
+        ("WITH 1 AS x RETURN x", "match"),
+        ("GRAPH g = GRAPH { MATCH (a)-[r]->(b) } USE g RETURN 1 AS x", "match"),
+        ("MATCH (a) RETURN a, a.t + 1 AS z", "return"),
+        ("MATCH (a) RETURN a, a.t AS z", "return"),
+        ("MATCH (a) WITH a, a.t + 1 AS z RETURN a, z", "return"),
+        ("MATCH (a)-[r]->(b) RETURN r, r.w + 1 AS z", "return"),
+        ("MATCH (a)-[r]->(b) RETURN a, b, b.t + 1 AS z", "return"),
+        ("GRAPH g = GRAPH { MATCH (a)-[r]->(b) } USE g MATCH (a) RETURN a, 7 AS z", "return"),
     ],
 )
 def test_unrepresentable_cypher_declines_before_io(query, field, validate):
@@ -54,6 +74,43 @@ def test_unrepresentable_cypher_declines_before_io(query, field, validate):
     g.upload.assert_not_called()
     g._pygraphistry.refresh.assert_not_called()
     post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b",
+        "MATCH (a)-[r]->(b), (b)-[q]->(c) RETURN a.id AS a, c.id AS c",
+        "MATCH (a) WITH a.id AS x RETURN x",
+        "MATCH (a)-[r]->(b) RETURN count(*) AS n, sum(b.t) AS s",
+    ],
+)
+def test_match_kept_whole_in_the_chain_still_sends(query):
+    g = _graph()
+    wire = _send(query)["gfql_query"]
+    out = g.gfql(Chain.from_json(wire))
+    pd.testing.assert_frame_equal(out._nodes, g.gfql(query)._nodes)
+
+
+@pytest.mark.parametrize(
+    "query,columns",
+    [
+        ("MATCH (a) RETURN a", {"id", "t"}),
+        ("MATCH (a) RETURN a, a.t", {"id", "t"}),
+        ("MATCH (a)-[r]->(b) RETURN a, b", {"a.id", "a.t", "b.id", "b.t"}),
+        ("MATCH (a)-[r]->(b) RETURN a, b.id", {"a.id", "a.t", "b.id"}),
+        ("MATCH (a)-[r]->(b) RETURN a, count(b) AS n", {"a.id", "a.t", "n"}),
+    ],
+)
+def test_whole_entity_return_sends_every_value(query, columns):
+    """The chain yields the entity's columns under its own names; ``g.gfql()`` relabels them afterwards."""
+    g = _graph()
+    out = g.gfql(Chain.from_json(_send(query)["gfql_query"]))._nodes
+    local = g.gfql(query)._nodes
+    assert columns <= set(out.columns)
+    for name in columns:
+        local_name = name if name in local.columns else f"a.{name}"
+        assert out[name].tolist() == local[local_name].tolist()
 
 
 def test_native_safelisted_call_still_serializes():
