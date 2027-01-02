@@ -1,4 +1,4 @@
-import Std
+import Init
 
 /-!
 # Two-hop self-loop counting for GFQL
@@ -20,7 +20,7 @@ where `commonIds I O` is the incoming IDs that also occur in `O`, representing
 the intersection of the two duplicate-free inputs.
 -/
 
-namespace TwoHopLoopCount
+namespace GFQL.TwoHopLoopCount
 
 section GenericLists
 
@@ -88,6 +88,10 @@ def permittedPairs : List α → List α → List (α × α)
 def commonIds (xs ys : List α) : List α :=
   xs.filter (fun x => ys.contains x)
 
+/-- Negative control: subtract once when a middle node has any loop ID in common. -/
+def perVertexFlagCount (xs ys : List α) : Nat :=
+  xs.length * ys.length - if (commonIds xs ys).isEmpty then 0 else 1
+
 theorem permittedPairs_cons_length (x : α) (xs ys : List α) :
     (permittedPairs (x :: xs) ys).length =
       (ys.filter (fun y => !(y == x))).length +
@@ -113,22 +117,25 @@ theorem commonIds_cons_length (x : α) (xs ys : List α) :
 theorem filter_beq_length (y : α) (ys : List α) (hys : ys.Nodup) :
     (ys.filter (fun x => x == y)).length =
       if y ∈ ys then 1 else 0 := by
-  have hfilter :
-      (ys.filter (fun x => x == y)).length = ys.count y := by
-    rw [List.count_eq_countP]
-    rw [List.countP_eq_length_filter]
-  rw [hfilter]
-  have hle : ys.count y ≤ 1 := (List.nodup_iff_count.mp hys) y
-  by_cases hmem : y ∈ ys
-  · simp [hmem]
-    have hzero : ys.count y = 0 ↔ ¬y ∈ ys := List.count_eq_zero
-    have hne : ys.count y ≠ 0 := by
-      intro hc
-      exact hzero.mp hc hmem
-    have hpos : 0 < ys.count y := Nat.pos_of_ne_zero hne
-    exact Nat.le_antisymm hle (Nat.succ_le_of_lt hpos)
-  · simp [hmem]
-    exact List.count_eq_zero.mpr hmem
+  induction ys with
+  | nil =>
+      simp
+  | cons z zs ih =>
+      rw [List.filter_cons]
+      have hnodup := List.nodup_cons.mp hys
+      have hz : z ∉ zs := hnodup.1
+      have hzs : zs.Nodup := hnodup.2
+      have htail := ih hzs
+      cases h : (z == y)
+      · have hne : z ≠ y := by
+          intro heq
+          have htrue : (z == y) = true := beq_iff_eq.mpr heq
+          simp [h] at htrue
+        simp [h, htail, List.mem_cons, Ne.symm hne]
+      · have hzy : z = y := LawfulBEq.eq_of_beq h
+        have hyz : y ∉ zs := by
+          simpa [hzy] using hz
+        simp [h, htail, List.mem_cons, hzy, hyz]
 
 /-- Fixing the first ID removes exactly one second-hop ID when it is a loop. -/
 theorem allowed_for_one_length (x : α) (ys : List α) (hys : ys.Nodup) :
@@ -210,12 +217,18 @@ theorem ordinary_match_count (xs ys : List α)
 
 end Counting
 
-section Q8Example
+section Examples
 
 variable {α : Type} [BEq α] [LawfulBEq α]
 
 #eval (permittedPairs [7, 8, 9] [7, 8, 10]).length
 #eval (orderedPairs [7, 8, 9] [7, 8, 10]).length
+#eval perVertexFlagCount [7, 8, 9] [7, 8, 10]
+#eval (permittedPairs [0, 1] [0, 1, 2]).length
+#eval (orderedPairs [0, 1] [0, 1, 2]).length
+#eval perVertexFlagCount [0, 1] [0, 1, 2]
+#eval (permittedPairs [1, 2] [2]).length
+#eval (orderedPairs [1, 2] [2]).length
 
 theorem q8_ordinary_match_count :
     (permittedPairs [7, 8, 9] [7, 8, 10]).length = 7 := by
@@ -225,6 +238,40 @@ theorem q8_reuse_match_count :
     (orderedPairs [7, 8, 9] [7, 8, 10]).length = 9 := by
   decide
 
-end Q8Example
+theorem q8_per_vertex_flag_negative_control :
+    perVertexFlagCount [7, 8, 9] [7, 8, 10] = 8 := by
+  decide
 
-end TwoHopLoopCount
+theorem parallel_loop_ordinary_match_count :
+    (permittedPairs [0, 1] [0, 1, 2]).length = 4 := by
+  decide
+
+theorem parallel_loop_reuse_match_count :
+    (orderedPairs [0, 1] [0, 1, 2]).length = 6 := by
+  decide
+
+theorem parallel_loop_per_vertex_flag_negative_control :
+    perVertexFlagCount [0, 1] [0, 1, 2] = 5 := by
+  decide
+
+theorem separate_match_middle_two_ordinary_count :
+    (permittedPairs [1, 2] [2]).length = 1 := by
+  decide
+
+theorem separate_match_middle_two_reuse_count :
+    (orderedPairs [1, 2] [2]).length = 2 := by
+  decide
+
+theorem separate_match_ordinary_total :
+    (permittedPairs [0] [1]).length +
+      (permittedPairs [1, 2] [2]).length = 2 := by
+  decide
+
+theorem separate_match_reuse_total :
+    (orderedPairs [0] [1]).length +
+      (orderedPairs [1, 2] [2]).length = 3 := by
+  decide
+
+end Examples
+
+end GFQL.TwoHopLoopCount
