@@ -192,11 +192,46 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
           attestations: true
 
+  test-published-wheel:
+    name: Import the TestPyPI wheel
+    needs: publish-testpypi
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dists-${{ github.run_id }}
+          path: dist
+      - name: Download and verify the exact published wheel
+        run: |
+          wheel=(dist/graphistry-*.whl)
+          filename=$(basename "${wheel[0]}")
+          version=${filename#graphistry-}
+          for delay in 0 5 15 30; do
+            sleep "$delay"
+            python -m pip download --no-deps --only-binary=:all: --dest published \
+              --index-url https://test.pypi.org/simple/ "graphistry==${version%%-*}" && break
+          done
+          cmp "${wheel[0]}" "published/$filename"
+      - name: Install with runtime dependencies and import
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements/uv.lock
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/wheel-smoke"
+          uv pip install --python "$RUNNER_TEMP/wheel-smoke/bin/python" published/graphistry-*.whl
+          "$RUNNER_TEMP/wheel-smoke/bin/python" -I -c 'import graphistry; print(graphistry.__version__)'
+
   publish-pypi:
     name: Publish distribution 📦 to PyPI
     needs:
       - attest
-      - publish-testpypi
+      - test-published-wheel
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
       (github.event_name == 'workflow_dispatch' &&
