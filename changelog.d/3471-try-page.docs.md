@@ -1,0 +1,1 @@
+- Add a no-install page that shows one- and two-hop GFQL queries with highlighted paths (`MATCH (a {id: 'Ada'})-[]->(b)-[]->(c) RETURN c.id AS friend`), linked from the GFQL docs and README (#3471).
