@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- **GFQL Cypher graph-local `nodeQuantile(...)` filter**: `GRAPH { MATCH (n)-[e]-(m) WHERE n.pagerank >= nodeQuantile(n.pagerank, $pagerank_quantile) }` now computes the percentile threshold once from the resolved target graph's node series before the chain runs (pandas and cuDF) and applies it as the standard scalar `>=` node filter. Supported only for a single node alias and the same real integer or standard float node property on pandas and cuDF; extended-precision floats, boolean, object, and other unsupported dtypes or shapes fail closed.
+
 ### Fixed
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.

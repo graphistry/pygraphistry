@@ -107,6 +107,11 @@ from graphistry.compute.gfql.expr_parser import (
     walk_expr_nodes,
     is_expr_node,
 )
+from graphistry.compute.gfql.cypher.graph_residuals import (
+    CompiledGraphResidualFilter as CompiledGraphResidualFilter,
+    CompiledNodeQuantile as CompiledNodeQuantile,
+    node_quantile_residual_for_target,
+)
 from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
 from graphistry.compute.gfql.cypher.ast import (
     BooleanExpr,
@@ -226,21 +231,6 @@ class CompiledCypherExecutionExtras:
     logical_plan: Optional[LogicalPlan] = None
     logical_plan_defer_reason: Optional[str] = None
     logical_plan_defer_code: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class CompiledGraphResidualFilter:
-    """GRAPH WHERE expression left after normal chain-filter lowering.
-
-    Example: ``GRAPH { MATCH (n) WHERE n.score > 1 OR n.score IS NULL }``.
-    The OR cannot fit the Chain's simple node-filter map, but it still reads
-    only node alias ``n``, so execution can mask the node table and stay in
-    graph state without materializing joined match rows.
-    """
-    alias: str
-    kind: Literal["node", "edge"]
-    expr: str
-    pre_filters: Tuple[ASTCall, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -7823,31 +7813,27 @@ def _cypher_return_output_names(clause: ReturnClause) -> Tuple[str, ...]:
         names.append(item.alias or item.expression.text)
     return tuple(names)
 
+_CHAIN_SUGGESTION = 'Execute the query through g.gfql("...", language="cypher") instead of cypher_to_gfql().'
+
+
+def _compiled_to_chain(compiled: Union[CompiledCypherQuery, CompiledCypherUnionQuery, CompiledCypherGraphQuery]) -> Chain:
+    if isinstance(compiled, CompiledCypherUnionQuery):
+        raise GFQLValidationError(ErrorCode.E108, "Cypher UNION cannot be represented as a single GFQL Chain", field="union", value=compiled.union_kind, suggestion=_CHAIN_SUGGESTION, language="cypher")
+    if compiled.procedure_call is not None:
+        raise GFQLValidationError(ErrorCode.E108, "Cypher CALL cannot be represented as a single GFQL Chain", field="call", value=compiled.procedure_call.procedure, suggestion=_CHAIN_SUGGESTION, language="cypher")
+    if compiled.graph_bindings:
+        raise GFQLValidationError(ErrorCode.E108, "Multi-graph GRAPH binding pipelines cannot be represented as a single GFQL Chain", suggestion=_CHAIN_SUGGESTION, language="cypher")
+    if compiled.graph_residual_filters:
+        raise GFQLValidationError(ErrorCode.E108, "GRAPH residual filters cannot be represented as a single GFQL Chain", field="graph_constructor", value=[r.expr for r in compiled.graph_residual_filters], suggestion=_CHAIN_SUGGESTION, language="cypher")
+    return compiled.chain
+
+
 def lower_cypher_query(
-    query: Union[CypherQuery, CypherUnionQuery],
+    query: Union[CypherQuery, CypherUnionQuery, CypherGraphQuery],
     *,
     params: Optional[Mapping[str, Any]] = None,
 ) -> Chain:
-    compiled = compile_cypher_query(query, params=params)
-    if isinstance(compiled, CompiledCypherUnionQuery):
-        raise GFQLValidationError(
-            ErrorCode.E108,
-            "Cypher UNION cannot be represented as a single GFQL Chain",
-            field="union",
-            value=compiled.union_kind,
-            suggestion="Execute the Cypher query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-            language="cypher",
-        )
-    if compiled.procedure_call is not None:
-        raise GFQLValidationError(
-            ErrorCode.E108,
-            "Cypher CALL cannot be represented as a single GFQL Chain",
-            field="call",
-            value=compiled.procedure_call.procedure,
-            suggestion="Execute the Cypher query through g.gfql(\"...\", language=\"cypher\") instead of cypher_to_gfql().",
-            language="cypher",
-        )
-    return compiled.chain
+    return _compiled_to_chain(compile_cypher_query(query, params=params))
 
 
 def _compile_call_query(
@@ -7957,18 +7943,6 @@ def _compile_graph_residual_filters(
     target = alias_targets.get(alias)
     if isinstance(target, ASTNode):
         kind: Literal["node", "edge"] = "node"
-        if not (
-            len(lowered.query) == 1
-            and isinstance(lowered.query[0], ASTNode)
-            and lowered.query[0]._name == alias
-        ):
-            raise _unsupported(
-                "Cypher GRAPH node residual predicates are only supported for single-node GRAPH MATCH masks",
-                field="graph_constructor",
-                value=expr.text,
-                line=expr.span.line,
-                column=expr.span.column,
-            )
     elif isinstance(target, ASTEdge):
         kind = "edge"
     else:
@@ -7976,6 +7950,29 @@ def _compile_graph_residual_filters(
             "Cypher GRAPH residual predicates must target a node or edge alias",
             field="graph_constructor",
             value=alias,
+            line=expr.span.line,
+            column=expr.span.column,
+        )
+    deferred_node_quantile: Optional[CompiledNodeQuantile] = None
+    if "nodequantile" in expr.text.lower():
+        row_expr = _parse_row_expr(
+            expr.text, params=params, alias_targets=alias_targets,
+            field="graph_constructor", line=expr.span.line, column=expr.span.column,
+        )
+        deferred_node_quantile = node_quantile_residual_for_target(
+            row_expr, alias=alias, expr_text=expr.text,
+            line=expr.span.line, column=expr.span.column,
+            target_kind=kind, has_pre_filters=bool(lowered.row_pre_filters),
+        )
+    if kind == "node" and deferred_node_quantile is None and not (
+        len(lowered.query) == 1
+        and isinstance(lowered.query[0], ASTNode)
+        and lowered.query[0]._name == alias
+    ):
+        raise _unsupported(
+            "Cypher GRAPH node residual predicates are only supported for single-node GRAPH MATCH masks",
+            field="graph_constructor",
+            value=expr.text,
             line=expr.span.line,
             column=expr.span.column,
         )
@@ -7991,12 +7988,18 @@ def _compile_graph_residual_filters(
         line=expr.span.line,
         column=expr.span.column,
     )
+    rendered_expr = (
+        expr.text
+        if deferred_node_quantile is not None
+        else _row_expr_arg(expr, params=params, alias_targets=alias_targets, field="graph_constructor")
+    )
     return (
         CompiledGraphResidualFilter(
             alias=alias,
             kind=kind,
-            expr=_row_expr_arg(expr, params=params, alias_targets=alias_targets, field="graph_constructor"),
+            expr=rendered_expr,
             pre_filters=tuple(lowered.row_pre_filters),
+            deferred_node_quantile=deferred_node_quantile,
         ),
     )
 
