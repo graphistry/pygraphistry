@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Iterator, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 import numpy as np
 import pandas as pd
@@ -254,6 +254,78 @@ def _dense_endpoint_ids_pair(
         return np.asarray(source, dtype=np.int64), np.asarray(destination, dtype=np.int64)
 
 
+def _dense_weight_values(edges: Any, params: Mapping[str, object]) -> Optional[np.ndarray]:
+    weight_name = params.get("weights")
+    if isinstance(weight_name, str):
+        if weight_name not in edges.columns:
+            raise ValueError(f"weight column {weight_name!r} is missing")
+        return series_to_numpy(edges[weight_name])
+    if weight_name is not None:
+        weight_values = np.asarray(weight_name)
+        if len(weight_values) != len(edges):
+            raise ValueError("weights must have one value per edge")
+        return weight_values
+    return None
+
+
+def _polars_replace_strict_pair(
+    node_series: "GraphSeries",
+    source_series: "GraphSeries",
+    destination_series: "GraphSeries",
+    *,
+    plugin_name: str,
+) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """Native multi-threaded Polars `replace_strict` ID map; None when it does not apply."""
+    try:
+        import polars as pl
+    except ImportError:
+        return None
+    if not hasattr(pl, "thread_pool_size") or not hasattr(pl.Series, "replace_strict"):
+        return None
+    if not (
+        isinstance(node_series, pl.Series)
+        and isinstance(source_series, pl.Series)
+        and isinstance(destination_series, pl.Series)
+    ):
+        return None
+    if pl.thread_pool_size() <= 1:
+        return None
+    if not (source_series.dtype == destination_series.dtype == node_series.dtype):
+        return None
+    dtype = node_series.dtype
+    if not (dtype == pl.String or dtype.is_integer()):
+        return None
+    if node_series.null_count() > 0:
+        raise ValueError(f"{plugin_name} cannot preserve null node IDs")
+    if node_series.n_unique() != len(node_series):
+        raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
+    if source_series.null_count() > 0 or destination_series.null_count() > 0:
+        raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
+    if len(source_series) == 0 and len(destination_series) == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    dense_ids = pl.arange(0, len(node_series), dtype=pl.Int64, eager=True)
+    try:
+        source = source_series.replace_strict(
+            node_series, dense_ids, default=-1, return_dtype=pl.Int64
+        )
+        destination = destination_series.replace_strict(
+            node_series, dense_ids, default=-1, return_dtype=pl.Int64
+        )
+    except (TypeError, AttributeError):
+        return None
+    if (
+        source.null_count() > 0
+        or destination.null_count() > 0
+        or bool((source < 0).any())
+        or bool((destination < 0).any())
+    ):
+        raise ValueError("unknown endpoint IDs")
+    return (
+        np.ascontiguousarray(source.to_numpy(), dtype=np.int64),
+        np.ascontiguousarray(destination.to_numpy(), dtype=np.int64),
+    )
+
+
 def prepare_dense_graph_input(
     graph: Plottable,
     use_vids: bool,
@@ -278,6 +350,24 @@ def prepare_dense_graph_input(
         )
 
     node_series = nodes[working._node]
+    if not use_vids:
+        fast_pair = _polars_replace_strict_pair(
+            node_series,
+            edges[working._source],
+            edges[working._destination],
+            plugin_name=plugin_name,
+        )
+        if fast_pair is not None:
+            if len(node_series) != len(nodes):
+                raise ValueError("invalid node ID column")
+            return DenseGraphInput(
+                graph=working,
+                row_vids=np.arange(len(nodes), dtype=np.int64),
+                src_ids=fast_pair[0],
+                dst_ids=fast_pair[1],
+                weight_values=_dense_weight_values(edges, params),
+                _node_ids=None,
+            )
     try:
         node_array = series_to_arrow(node_series)
     except (
@@ -358,16 +448,7 @@ def prepare_dense_graph_input(
         )
         row_vids = np.arange(len(nodes), dtype=np.int64)
 
-    weight_name = params.get("weights")
-    weight_values = None
-    if isinstance(weight_name, str):
-        if weight_name not in edges.columns:
-            raise ValueError(f"weight column {weight_name!r} is missing")
-        weight_values = series_to_numpy(edges[weight_name])
-    elif weight_name is not None:
-        weight_values = np.asarray(weight_name)
-        if len(weight_values) != len(edges):
-            raise ValueError("weights must have one value per edge")
+    weight_values = _dense_weight_values(edges, params)
     src_ids = np.ascontiguousarray(src, dtype=np.int64)
     dst_ids = np.ascontiguousarray(dst, dtype=np.int64)
     return DenseGraphInput(
