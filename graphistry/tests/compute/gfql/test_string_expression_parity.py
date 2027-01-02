@@ -125,6 +125,8 @@ ANSWERED = [
     ("substring(n.s, 1)", ["", "s", "ΔΟΣ", ".b", "", None], False),
     ("substring(n.s, 0, 2)", ["ß", "ss", "ΟΔ", "a.", "", None], False),
     ("substring(n.s, 9, 2)", ["", "", "", "", "", None], False),
+    ("substring(n.s, 0, 2147483647)", TEXT, False),
+    ("substring(n.s, 2147483647)", ["", "", "", "", "", None], False),
     ("size(n.s)", [1, 2, 4, 3, 0, None], False),
     ("n.s + '!'", ["ß!", "ss!", "ΟΔΟΣ!", "a.b!", "!", None], False),
     ("n.s + n.p", ["ßs", "ssS", "ΟΔΟΣΔ", "a.b.", "", None], False),
@@ -229,3 +231,13 @@ def test_negative_substring_is_an_error(expr, route, monkeypatch):
     """The Cypher manual requires an error for a negative start or length."""
     with pytest.raises((GFQLCallExecutionError, GFQLTypeError, NotImplementedError)):
         _returned(expr, route, monkeypatch)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("expr", ["substring(n.s, 2147483648)", "substring(n.s, 0, 2147483648)"])
+def test_oversized_substring_is_an_error(expr, route, monkeypatch):
+    """Start and length must be at most 2147483647 (#3340); Polars declines."""
+    with pytest.raises((GFQLCallExecutionError, GFQLTypeError, NotImplementedError)):
+        _returned(expr, route, monkeypatch)
+    with pytest.raises((GFQLCallExecutionError, GFQLTypeError, NotImplementedError)):
+        _filtered(f"{expr} = 'x'", route, monkeypatch)

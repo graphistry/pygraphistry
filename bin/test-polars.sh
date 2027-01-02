@@ -51,7 +51,9 @@ POLARS_TEST_FILES=(
     # PageRank self-loop cases include a Polars frame; only this lane installs polars
     graphistry/tests/plugins/test_networkx.py
     graphistry/tests/plugins/scipy/test_scipy.py
+    graphistry/tests/plugins/graphblas/test_graphblas_pagerank_native.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
+    graphistry/tests/plugins/graphblas/test_conversion_polars_fast_path.py
     graphistry/tests/plugins/test_igraph.py
     # The cross-engine signed-zero regression includes Polars and Polars-GPU cases.
     graphistry/tests/compute/gfql/index/test_float64_round_signed_zero.py
@@ -67,6 +69,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
     graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
+    graphistry/tests/compute/gfql/cypher/test_polars_call_materialized.py
     graphistry/tests/compute/gfql/cypher/test_reentry_cross_row_tail_2904.py
     graphistry/tests/compute/gfql/cypher/test_reentry_refusals_2904.py
     # #2805 CALL output names are engine-parametrized; Polars params only run in this lane
@@ -122,6 +125,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows.py
     graphistry/tests/compute/gfql/test_seeded_two_hop_ordered_rows_bounds.py
     graphistry/tests/compute/gfql/cypher/test_keyword_named_parameters.py
+    graphistry/tests/compute/gfql/test_relationship_type_flags.py
+    graphistry/tests/compute/gfql/test_plain_hop_index_coverage.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
@@ -238,6 +243,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_point_rows.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_hotpaths.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_plain_single_hop.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_polars_filtered_undirected_onehop.py
     graphistry/tests/compute/gfql/test_polars_indexed_join_helpers.py
     graphistry/tests/compute/chain_specializations/test_native_admission.py
     graphistry/tests/compute/chain_specializations/test_point_rows.py

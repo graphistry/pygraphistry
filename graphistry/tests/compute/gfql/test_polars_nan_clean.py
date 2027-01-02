@@ -73,3 +73,36 @@ def test_lazyframe_keeps_unconditional_rewrite():
     out = _pl_nan_to_null(lf)
     assert isinstance(out, pl.LazyFrame)
     assert out.collect().get_column("w").null_count() == 1
+
+
+def test_same_shape_in_place_mutation_and_recovery():
+    """Same-shape in-place mutation keeps id(df), so rebinding the same object
+    stays stale until a fresh clone is bound or gfql_clear_caches() is called."""
+    import graphistry
+    from graphistry.compute.gfql_unified import gfql_clear_caches
+
+    df = pl.DataFrame({"id": [1, 2, 3], "w": [1.0, 2.0, 3.0]})
+    g = graphistry.nodes(df, "id")
+    assert _pl_nan_to_null(df) is df
+    assert id(df) in _nan_free_frame_id_cache
+
+    df.replace_column(1, pl.Series("w", [1.0, float("nan"), 3.0]))
+
+    # Negative: rebinding the same mutated object keeps id(df) -> stale verdict
+    rebound_same = g.nodes(df, "id")
+    stale = _pl_nan_to_null(rebound_same._nodes)
+    assert stale is df
+    assert bool(stale.get_column("w").is_nan().any())
+    assert stale.get_column("w").null_count() == 0
+
+    # Recovery 1: binding a fresh copy misses the id cache and cleans NaN -> null
+    rebound_copy = g.nodes(df.clone(), "id")
+    cleaned_copy = _pl_nan_to_null(rebound_copy._nodes)
+    assert cleaned_copy.get_column("w").null_count() == 1
+    assert not bool(cleaned_copy.get_column("w").is_nan().any())
+
+    # Recovery 2: gfql_clear_caches() evicts the stale verdict for the mutated frame
+    gfql_clear_caches()
+    cleaned_after_clear = _pl_nan_to_null(df)
+    assert cleaned_after_clear.get_column("w").null_count() == 1
+    assert not bool(cleaned_after_clear.get_column("w").is_nan().any())

@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tarfile
-from typing import Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import AbstractSet, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, TypeVar, Union
 from typing_extensions import TypedDict
 import zipfile
 
@@ -26,7 +26,44 @@ KINDS = ("wheel", "sdist")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 FULL_REF_RE = re.compile(r"^[0-9a-f]{40}$")
 POLARS_MARKER = 'extra == "polars"'
+GFQL_LOCAL_ONLY_EXTRAS = frozenset({"test"})
+DISALLOWED_FORWARDED_EXTRAS = frozenset({"all", "build", "dev", "docs", "test", "testai"})
+_MARKER_TOKEN_RE = re.compile(
+    r"""\s*(?:(\()|(\))|("[^"]*"|'[^']*')|(not\s+in\b|===|==|!=|<=|>=|~=|<|>|\bin\b|\band\b|\bor\b)|([A-Za-z0-9_.-]+))"""
+)
+_EXTRA_LITERAL_RE = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
+_MARKER_OPS = frozenset({"==", "!=", "<=", ">=", "<", ">", "~=", "===", "in", "not in"})
+_MAX_MARKER_DEPTH = 64
 _T = TypeVar("_T")
+
+
+class _MarkerParseError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class _MarkerOr:
+    branches: Tuple["_MarkerNode", ...]
+
+
+@dataclass(frozen=True)
+class _MarkerAnd:
+    terms: Tuple["_MarkerNode", ...]
+
+
+@dataclass(frozen=True)
+class _MarkerExtraAtom:
+    op: str
+    value: Optional[str]
+    extra_on_left: bool
+
+
+@dataclass(frozen=True)
+class _MarkerUnknown:
+    pass
+
+
+_MarkerNode = Union[_MarkerOr, _MarkerAnd, _MarkerExtraAtom, _MarkerUnknown]
 
 
 class ErrorEntry(TypedDict):
@@ -131,70 +168,391 @@ def _parse_metadata(text: str) -> ParsedMetadata:
     )
 
 
-def _exact_pin(req: Requirement) -> Tuple[Optional[str], Optional[ErrorEntry]]:
+def _exact_pin(req: Requirement, raw_text: str) -> Tuple[Optional[str], Optional[ErrorEntry]]:
     specs = list(req.specifier)
     if len(specs) != 1 or specs[0].operator != "==" or "*" in specs[0].version:
-        return None, _err("relaxed_pin", f"not an exact pin: {req}")
+        return None, _err("relaxed_pin", f"not an exact pin: {raw_text}")
     version = specs[0].version
     try:
         normalized = str(Version(version))
     except InvalidVersion:
-        return None, _err("invalid_pin_version", f"invalid pin: {req}")
+        return None, _err("invalid_pin_version", f"invalid pin: {raw_text}")
     if normalized != version:
-        return None, _err("unnormalized_pin_version", f"pin not normalized: {req}")
+        return None, _err("unnormalized_pin_version", f"pin not normalized: {raw_text}")
     return normalized, None
 
 
-def _validate_gfql_pins(meta: ParsedMetadata, expected: str, label: str) -> List[ErrorEntry]:
+def _parse_requirement(text: str) -> Optional[Requirement]:
+    try:
+        return Requirement(text)
+    except (InvalidRequirement, RecursionError):
+        return None
+
+
+def _marker_text(req: Requirement) -> Optional[str]:
+    if req.marker is None:
+        return None
+    try:
+        return str(req.marker)
+    except RecursionError:
+        return None
+
+
+def _extra_marker(extra_name: str) -> str:
+    return f'extra == "{extra_name}"'
+
+
+def _tokenize_marker(expr: str) -> Optional[List[str]]:
+    expr = expr.strip()
+    tokens: List[str] = []
+    pos = 0
+    while pos < len(expr):
+        match = _MARKER_TOKEN_RE.match(expr, pos)
+        if match is None:
+            return None
+        token = next((group for group in match.groups() if group is not None), None)
+        if token is None:
+            return None
+        tokens.append(token if token[0] in ("'", '"') else re.sub(r"\s+", " ", token))
+        pos = match.end()
+    return tokens
+
+
+def _unquote_marker_value(token: str) -> Optional[str]:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"') and "\\" not in token:
+        return token[1:-1]
+    return None
+
+
+def _parse_marker_or(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[_MarkerNode, int]:
+    first, pos = _parse_marker_and(tokens, pos, depth)
+    branches: List[_MarkerNode] = [first]
+    while pos < len(tokens) and tokens[pos] == "or":
+        nxt, pos = _parse_marker_and(tokens, pos + 1, depth)
+        branches.append(nxt)
+    return (branches[0] if len(branches) == 1 else _MarkerOr(tuple(branches))), pos
+
+
+def _parse_marker_and(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[_MarkerNode, int]:
+    first, pos = _parse_marker_atom(tokens, pos, depth)
+    terms: List[_MarkerNode] = [first]
+    while pos < len(tokens) and tokens[pos] == "and":
+        nxt, pos = _parse_marker_atom(tokens, pos + 1, depth)
+        terms.append(nxt)
+    return (terms[0] if len(terms) == 1 else _MarkerAnd(tuple(terms))), pos
+
+
+def _parse_marker_atom(tokens: Sequence[str], pos: int, depth: int = 0) -> Tuple[_MarkerNode, int]:
+    if pos < len(tokens) and tokens[pos] == "(":
+        if depth >= _MAX_MARKER_DEPTH:
+            raise _MarkerParseError
+        inner, pos = _parse_marker_or(tokens, pos + 1, depth + 1)
+        if pos >= len(tokens) or tokens[pos] != ")":
+            raise _MarkerParseError
+        return inner, pos + 1
+    if pos + 2 >= len(tokens):
+        raise _MarkerParseError
+    lhs, op, rhs = tokens[pos], tokens[pos + 1], tokens[pos + 2]
+    if op not in _MARKER_OPS or lhs in ("(", ")", "and", "or") or rhs in ("(", ")", "and", "or"):
+        raise _MarkerParseError
+    pos += 3
+    if lhs == "extra" and rhs == "extra":
+        return _MarkerExtraAtom(op=op, value=None, extra_on_left=True), pos
+    if lhs == "extra" or rhs == "extra":
+        raw_val = _unquote_marker_value(rhs if lhs == "extra" else lhs)
+        if raw_val is not None and op not in ("in", "not in") and _is_pep440_version(canonicalize_name(raw_val)):
+            raise _MarkerParseError
+        return _MarkerExtraAtom(op=op, value=raw_val, extra_on_left=(lhs == "extra")), pos
+    return _MarkerUnknown(), pos
+
+
+def _collect_extra_literals(node: _MarkerNode, out: Set[str]) -> None:
+    if isinstance(node, _MarkerOr):
+        for branch in node.branches:
+            _collect_extra_literals(branch, out)
+    elif isinstance(node, _MarkerAnd):
+        for term in node.terms:
+            _collect_extra_literals(term, out)
+    elif isinstance(node, _MarkerExtraAtom) and node.value is not None and node.op in ("==", "!="):
+        out.add(canonicalize_name(node.value))
+
+
+def _is_pep440_version(raw: str) -> bool:
+    try:
+        Version(raw)
+        return True
+    except InvalidVersion:
+        return False
+
+
+def _compare_marker_values(op: str, left: str, right: str) -> Optional[bool]:
+    if op == "in":
+        return left in right
+    if op == "not in":
+        return left not in right
+    if op == "==":
+        return left == right
+    if op == "!=":
+        return left != right
+    if op == "<":
+        return left < right
+    if op == "<=":
+        return left <= right
+    if op == ">":
+        return left > right
+    if op == ">=":
+        return left >= right
+    return None
+
+
+def _eval_extra_atom(atom: _MarkerExtraAtom, extra_val: str, *, is_sentinel: bool) -> Optional[bool]:
+    if atom.value is None:
+        return None if (is_sentinel or extra_val == "") else False
+    val = canonicalize_name(atom.value)
+    if atom.op in ("==", "!="):
+        return _compare_marker_values(atom.op, extra_val, val)
+    if is_sentinel:
+        return None
+    left = extra_val if atom.extra_on_left else val
+    right = val if atom.extra_on_left else extra_val
+    result = _compare_marker_values(atom.op, left, right)
+    if result is not None:
+        return result
+    return None if extra_val == "" else False
+
+
+def _eval_marker(node: _MarkerNode, extra_val: str, *, is_sentinel: bool) -> Optional[bool]:
+    if isinstance(node, _MarkerUnknown):
+        return None
+    if isinstance(node, _MarkerExtraAtom):
+        return _eval_extra_atom(node, extra_val, is_sentinel=is_sentinel)
+    if isinstance(node, _MarkerAnd):
+        has_unknown = False
+        for term in node.terms:
+            val = _eval_marker(term, extra_val, is_sentinel=is_sentinel)
+            if val is False:
+                return False
+            if val is None:
+                has_unknown = True
+        return None if has_unknown else True
+    has_unknown = False
+    for branch in node.branches:
+        val = _eval_marker(branch, extra_val, is_sentinel=is_sentinel)
+        if val is True:
+            return True
+        if val is None:
+            has_unknown = True
+    return None if has_unknown else False
+
+
+def _marker_positive_extras(expr: str) -> FrozenSet[str]:
+    tokens = _tokenize_marker(expr)
+    if not tokens:
+        return frozenset()
+    try:
+        ast, end = _parse_marker_or(tokens, 0, 0)
+        if end != len(tokens):
+            return frozenset()
+        mentioned: Set[str] = set()
+        _collect_extra_literals(ast, mentioned)
+        mentioned.discard("")
+        if not mentioned:
+            return frozenset()
+        sentinel = "other-sentinel"
+        while sentinel in mentioned:
+            sentinel += "-x"
+        if _eval_marker(ast, "", is_sentinel=False) is not False:
+            return frozenset()
+        if _eval_marker(ast, sentinel, is_sentinel=True) is not False:
+            return frozenset()
+        return frozenset(name for name in mentioned if _eval_marker(ast, name, is_sentinel=False) is not False)
+    except (_MarkerParseError, RecursionError):
+        return frozenset()
+
+
+def _raw_marker(text: str, req: Requirement) -> Optional[str]:
+    if req.marker is None:
+        return None
+    start = 0
+    if req.url:
+        idx = text.find(req.url)
+        if idx != -1:
+            start = idx + len(req.url)
+    semi = text.find(";", start)
+    if semi == -1:
+        return None
+    return text[semi + 1 :]
+
+
+def _raw_marker_has_canonical_extra(raw_text: str, req: Requirement, extra_name: str) -> bool:
+    marker_text = _raw_marker(raw_text, req)
+    if marker_text is None:
+        return False
+    matches = _EXTRA_LITERAL_RE.findall(marker_text)
+    return matches == [extra_name]
+
+
+@dataclass(frozen=True)
+class ParsedGfqlReqs:
+    base: Tuple[Tuple[Requirement, str], ...]
+    forwarded: Dict[str, Tuple[Tuple[Requirement, str], ...]]
+    errors: Tuple[ErrorEntry, ...]
+
+
+def _parse_gfql_requirements(meta: ParsedMetadata, label: str) -> ParsedGfqlReqs:
     errors: List[ErrorEntry] = []
-    base: List[Requirement] = []
-    polars: List[Requirement] = []
+    base: List[Tuple[Requirement, str]] = []
+    forwarded: Dict[str, List[Tuple[Requirement, str]]] = {}
     for text in meta.requires_dist:
-        try:
-            req = Requirement(text)
-        except InvalidRequirement:
+        req = _parse_requirement(text)
+        if req is None:
             errors.append(_err("invalid_requirement", f"{label}: invalid Requires-Dist {text!r}"))
             continue
         if canonicalize_name(req.name) != "graphistry":
+            marker_text = _marker_text(req)
+            local_match = next(
+                (
+                    name
+                    for name in GFQL_LOCAL_ONLY_EXTRAS
+                    if marker_text == _extra_marker(name) and _raw_marker_has_canonical_extra(text, req, name)
+                ),
+                None,
+            )
+            if local_match is None:
+                errors.append(
+                    _err(
+                        "unexpected_gfql_dependency",
+                        f"{label}: non-graphistry requirement outside local extras: {text!r}",
+                    )
+                )
             continue
-        if req.extras == {"polars"}:
-            polars.append(req)
-        elif req.extras:
-            errors.append(_err("unexpected_graphistry_extra", f"{label}: unsupported graphistry extras: {req}"))
+        if any(canonicalize_name(item) != item for item in req.extras):
+            errors.append(_err("noncanonical_graphistry_extra", f"{label}: non-canonical graphistry extra: {text}"))
+            continue
+        canonical_extras = {canonicalize_name(item) for item in req.extras}
+        if len(canonical_extras) == 1:
+            extra_name = next(iter(canonical_extras))
+            forwarded.setdefault(extra_name, []).append((req, text))
+        elif canonical_extras:
+            errors.append(_err("unexpected_graphistry_extra", f"{label}: unsupported graphistry extras: {text}"))
         elif req.marker is not None:
-            errors.append(_err("conditional_base_pin", f"{label}: conditional base pin: {req}"))
+            errors.append(_err("conditional_base_pin", f"{label}: conditional base pin: {text}"))
         else:
-            base.append(req)
+            base.append((req, text))
+    return ParsedGfqlReqs(
+        base=tuple(base),
+        forwarded={name: tuple(items) for name, items in forwarded.items()},
+        errors=tuple(errors),
+    )
 
-    if len(base) != 1:
+
+def _validate_extra_pin(
+    extra_name: str,
+    reqs: Sequence[Tuple[Requirement, str]],
+    expected: str,
+    provides: AbstractSet[str],
+    label: str,
+    *,
+    required: bool,
+) -> List[ErrorEntry]:
+    errors: List[ErrorEntry] = []
+    prefix = "polars" if required else "forwarded_extra"
+    if not required and extra_name in DISALLOWED_FORWARDED_EXTRAS:
         errors.append(
-            _err("missing_or_duplicate_base_pin", f"{label}: expected 1 base graphistry pin, got {len(base)}")
+            _err("disallowed_forwarded_extra", f"{label}: gfql must not forward internal extra {extra_name!r}")
         )
-    for req in base:
-        version, error = _exact_pin(req)
+    if len(reqs) != 1:
+        code = "missing_or_duplicate_polars_pin" if required else "duplicate_forwarded_extra_pin"
+        errors.append(_err(code, f"{label}: expected 1 graphistry[{extra_name}] pin, got {len(reqs)}"))
+    expected_marker = _extra_marker(extra_name)
+    for req, raw_text in reqs:
+        version, error = _exact_pin(req, raw_text)
         if error:
             errors.append(_err(error["code"], f"{label}: {error['detail']}"))
         elif version != expected:
-            errors.append(_err("wrong_base_pin_version", f"{label}: {req} != {expected}"))
+            errors.append(_err(f"wrong_{prefix}_pin_version", f"{label}: {raw_text} != {expected}"))
+        if _marker_text(req) != expected_marker or not _raw_marker_has_canonical_extra(raw_text, req, extra_name):
+            errors.append(_err(f"{prefix}_marker_mismatch", f"{label}: {extra_name} pin must use {expected_marker}"))
+    if extra_name not in provides:
+        code = "missing_polars_provides_extra" if required else "missing_forwarded_provides_extra"
+        errors.append(_err(code, f"{label}: missing Provides-Extra: {extra_name}"))
+    return errors
 
-    if len(polars) != 1:
+
+def _validate_gfql_pins(meta: ParsedMetadata, expected: str, label: str) -> List[ErrorEntry]:
+    parsed = _parse_gfql_requirements(meta, label)
+    errors: List[ErrorEntry] = list(parsed.errors)
+
+    if len(parsed.base) != 1:
         errors.append(
-            _err("missing_or_duplicate_polars_pin", f"{label}: expected 1 graphistry[polars] pin, got {len(polars)}")
+            _err("missing_or_duplicate_base_pin", f"{label}: expected 1 base graphistry pin, got {len(parsed.base)}")
         )
-    for req in polars:
-        version, error = _exact_pin(req)
+    for req, raw_text in parsed.base:
+        version, error = _exact_pin(req, raw_text)
         if error:
             errors.append(_err(error["code"], f"{label}: {error['detail']}"))
         elif version != expected:
-            errors.append(_err("wrong_polars_pin_version", f"{label}: {req} != {expected}"))
-        if req.marker is None or str(req.marker) != POLARS_MARKER:
-            errors.append(_err("polars_marker_mismatch", f"{label}: polars pin must use {POLARS_MARKER}"))
-        elif not req.marker.evaluate({"extra": "polars"}) or req.marker.evaluate({"extra": "other"}):
-            errors.append(_err("polars_marker_scope", f"{label}: marker must select only polars"))
+            errors.append(_err("wrong_base_pin_version", f"{label}: {raw_text} != {expected}"))
 
-    provides = {canonicalize_name(item) for item in meta.provides_extra}
-    if "polars" not in provides:
-        errors.append(_err("missing_polars_provides_extra", f"{label}: missing Provides-Extra: polars"))
+    for raw_extra in meta.provides_extra:
+        if canonicalize_name(raw_extra) != raw_extra:
+            errors.append(_err("noncanonical_provides_extra", f"{label}: non-canonical Provides-Extra: {raw_extra!r}"))
+
+    provides: AbstractSet[str] = {canonicalize_name(item) for item in meta.provides_extra}
+    errors.extend(
+        _validate_extra_pin("polars", parsed.forwarded.get("polars", ()), expected, provides, label, required=True)
+    )
+    for forwarded_name, reqs in sorted(parsed.forwarded.items()):
+        if forwarded_name != "polars":
+            errors.extend(_validate_extra_pin(forwarded_name, reqs, expected, provides, label, required=False))
+
+    forwarded_names: AbstractSet[str] = set(parsed.forwarded)
+    for orphan_name in sorted(provides - GFQL_LOCAL_ONLY_EXTRAS - {"polars"} - forwarded_names):
+        errors.append(
+            _err(
+                "orphan_gfql_provides_extra",
+                f"{label}: Provides-Extra {orphan_name!r} has no matching graphistry[{orphan_name}] pin",
+            )
+        )
+    return errors
+
+
+def _graphistry_populated_extras(meta: ParsedMetadata) -> FrozenSet[str]:
+    populated: Set[str] = set()
+    for text in meta.requires_dist:
+        req = _parse_requirement(text)
+        if req is None:
+            continue
+        raw_marker = _raw_marker(text, req)
+        if raw_marker is not None:
+            populated.update(_marker_positive_extras(raw_marker))
+    return frozenset(populated)
+
+
+def _validate_forwarded_extras_against_graphistry(
+    graphistry_meta: ParsedMetadata, gfql_meta: ParsedMetadata, label: str
+) -> List[ErrorEntry]:
+    errors: List[ErrorEntry] = []
+    parsed = _parse_gfql_requirements(gfql_meta, label)
+    graphistry_provides: AbstractSet[str] = {
+        canonicalize_name(item) for item in graphistry_meta.provides_extra
+    }
+    graphistry_populated = _graphistry_populated_extras(graphistry_meta)
+    for extra_name in sorted(parsed.forwarded):
+        if extra_name not in graphistry_provides:
+            errors.append(
+                _err(
+                    "missing_graphistry_forwarded_extra",
+                    f"{label}: gfql forwards extra {extra_name!r} absent from graphistry Provides-Extra",
+                )
+            )
+        elif extra_name not in graphistry_populated:
+            errors.append(
+                _err(
+                    "empty_graphistry_forwarded_extra",
+                    f"{label}: graphistry extra {extra_name!r} has no Requires-Dist entries",
+                )
+            )
     return errors
 
 
@@ -205,12 +563,11 @@ def _validate_graphistry_polars(meta: ParsedMetadata, label: str) -> List[ErrorE
         errors.append(_err("missing_graphistry_polars_provides_extra", f"{label}: missing Provides-Extra: polars"))
     matches: List[Requirement] = []
     for text in meta.requires_dist:
-        try:
-            req = Requirement(text)
-        except InvalidRequirement:
+        req = _parse_requirement(text)
+        if req is None:
             errors.append(_err("invalid_requirement", f"{label}: invalid Requires-Dist {text!r}"))
             continue
-        if canonicalize_name(req.name) == "polars" and req.marker is not None and str(req.marker) == POLARS_MARKER:
+        if canonicalize_name(req.name) == "polars" and _marker_text(req) == POLARS_MARKER:
             matches.append(req)
     if not matches:
         errors.append(_err("missing_graphistry_polars_requirement", f"{label}: missing polars requirement"))
@@ -517,6 +874,14 @@ def validate(manifest_path: Path, graphistry_dist: Path, gfql_dist: Path) -> Val
         sdist = by_project[project].get("sdist")
         if wheel is not None and sdist is not None and wheel.metadata is not None and sdist.metadata is not None:
             errors.extend(_compare_wheel_and_sdist(project, wheel.metadata, sdist.metadata))
+
+    for kind in ("wheel", "sdist"):
+        g_item = by_project["graphistry"].get(kind)
+        q_item = by_project["gfql"].get(kind)
+        if g_item is not None and q_item is not None and g_item.metadata is not None and q_item.metadata is not None:
+            errors.extend(
+                _validate_forwarded_extras_against_graphistry(g_item.metadata, q_item.metadata, q_item.filename)
+            )
 
     summaries: List[ArtifactSummary] = [
         {
