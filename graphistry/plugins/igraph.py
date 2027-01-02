@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 from graphistry.constants import NODE
 from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import (
+    Engine,
     assign_columns,
     ensure_eager_df,
     series_dtypes_equal,
@@ -153,6 +154,10 @@ def from_igraph(self: Plottable,
     original_nodes = self._nodes
     original_edges = self._edges
     g = self.bind()
+    from graphistry.compute.gfql.merge import (
+        gfql_merge_preserve_integer_payloads,
+        pandas_join_preserve_integer_payloads,
+    )
 
     #Compute nodes: need indexing for edges
 
@@ -211,7 +216,9 @@ def from_igraph(self: Plottable,
             g_nodes_trimmed = g_nodes_pandas[
                 [x for x in g_nodes_pandas if x not in nodes_df or x == g._node]
             ]
-            merged = nodes_df.merge(ensure_pandas(g_nodes_trimmed), how='left', on=g._node)
+            merged = gfql_merge_preserve_integer_payloads(
+                nodes_df, ensure_pandas(g_nodes_trimmed), how='left', on=g._node, engine=Engine.PANDAS
+            )
             # pandas < 2.1 moves the key column last when the left frame is empty
             nodes_df = merged[list(nodes_df.columns) + [c for c in merged.columns if c not in nodes_df.columns]]
 
@@ -315,15 +322,19 @@ def from_igraph(self: Plottable,
             node_id_dtype = _pandas_dtype(g._nodes, source_node_column)
             edges_df = edges_df.astype({'source': node_id_dtype, 'target': node_id_dtype})
         elif ig_index_to_node_id_df is not None:
-            edges_df['source'] = edges_df[['source']].merge(
+            edges_df['source'] = gfql_merge_preserve_integer_payloads(
+                edges_df[['source']],
                 ig_index_to_node_id_df.rename(columns={'ig_index': 'source'}),
                 how='left',
-                on='source'
+                on='source',
+                engine=Engine.PANDAS,
             )[node_id_col]
-            edges_df['target'] = edges_df[['target']].merge(
+            edges_df['target'] = gfql_merge_preserve_integer_payloads(
+                edges_df[['target']],
                 ig_index_to_node_id_df.rename(columns={'ig_index': 'target'}),
                 how='left',
-                on='target'
+                on='target',
+                engine=Engine.PANDAS,
             )[node_id_col]
 
         if renamed_name_attr is not None:
@@ -356,11 +367,19 @@ def from_igraph(self: Plottable,
             missing = [col for col in g_edges_frame if col not in edges_df]
             if missing:
                 if edge_key is not None and edge_key in edges_df:
-                    edges_df = edges_df.merge(g_edges_frame[[edge_key, *missing]], how='left', on=edge_key)
+                    edges_df = gfql_merge_preserve_integer_payloads(
+                        edges_df,
+                        g_edges_frame[[edge_key, *missing]],
+                        how='left',
+                        on=edge_key,
+                        engine=Engine.PANDAS,
+                    )
                 else:
                     logger.warning('No shared edge ID; assuming igraph preserved the original edge order')
-                    edges_df = edges_df.reset_index(drop=True).join(
-                        g_edges_frame[missing].reset_index(drop=True), how='left'
+                    edges_df = pandas_join_preserve_integer_payloads(
+                        edges_df.reset_index(drop=True),
+                        g_edges_frame[missing].reset_index(drop=True),
+                        how='left',
                     )
 
         g = g.edges(edges_df, src_col, dst_col)

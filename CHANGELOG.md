@@ -11,6 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
+- **64-bit integer precision across pandas nullable joins** (#3359): `gfql_merge_preserve_integer_payloads()` now preserves `int64`/`uint64` payload columns outside `[-2**53, 2**53]` as nullable `Int64`/`UInt64` on pandas `left`/`right`/`outer` joins (fixing silent float64 rounding in `from_igraph(..., merge_if_existing=True)` node/edge joins, `g_with_pgv_layout()` orphan-endpoint position merges, and GFQL pandas joins such as `MATCH (a) WHERE a.active = true OPTIONAL MATCH (a)-[e]->(b) RETURN a.id, b.big_i`), while keeping small-integer and matched joins on the single native pandas merge path; `bin/ci/ci_gfql_merge_guard.py` now also covers sibling GFQL and guarded plugin modules with a pandas precision oracle.
 
 ### Tests
 
