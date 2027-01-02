@@ -2704,8 +2704,7 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
         ddof = 1 if func == "stdev" else 0
         values = col
         if dtype is not None and dtype.is_integer():
-            # Center within the group before conversion. Never subtract a
-            # negative minimum from a positive value (signed overflow).
+            # Anchor at the point in the group range nearest zero to avoid signed overflow.
             anchor = col.min().clip(lower_bound=0)
             if dtype.is_signed_integer():
                 anchor = anchor + col.max().clip(upper_bound=0)
@@ -2888,8 +2887,7 @@ def _percentile_plan(
 
     span = n - 1
     raw = span * q
-    # GRAPH follows the threshold oracle's unadjusted quantile index.
-    # Keep the original payload dtype for ordered integer comparisons.
+    # Keep integer comparisons exact by selecting the original value at the unadjusted index.
     if interpolation in ("higher", "lower"):
         pick = raw.ceil() if interpolation == "higher" else raw.floor()
         return groups.with_columns((offset + pick.cast(pl.Int64)).alias(row)).join(
@@ -2910,14 +2908,12 @@ def _percentile_plan(
     ).join(lookup.rename({value: high}), on=row, how="left")
     a, b, w = pl.col(low).cast(pl.Float64), pl.col(high).cast(pl.Float64), pl.col(weight)
     if interpolation == "linear":
-        # NumPy lerp evaluates from the nearer endpoint. Reassociation can
-        # change equality predicates by one ULP at a GRAPH boundary.
+        # Interpolate from the nearer endpoint to match NumPy at equality boundaries.
         delta = ((pl.col(high) - pl.col(low)).cast(pl.Float64)
                  if _dtype_is_float(dtype) else b - a)
         from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
         if active_target() == ExecutionTarget.GPU:
-            # Separate products from sums in the lazy DAG. Polars 1.35 otherwise
-            # emits fused arithmetic unsupported by cudf-polars 26.02.
+            # Separate products and sums to avoid unsupported fused arithmetic in cudf-polars 26.02.
             left, right = prefix + "from_low", prefix + "from_high"
             groups = groups.with_columns(
                 (delta * w).alias(left), (delta * (1 - w)).alias(right),
