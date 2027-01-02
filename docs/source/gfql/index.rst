@@ -7,11 +7,7 @@ Polars-GPU, and on a remote Graphistry server. Install it with
 ``pip install graphistry``. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU.
 Use ``engine='polars-gpu'`` for GPU acceleration.
 
-**From 20 rows to 1.8 billion edges.** GFQL optimizes queries and graph
-algorithms for CPUs and GPUs. In :doc:`single-machine benchmarks <benchmark_graphframes>`,
-a one-hop query on CPU took under a second on 117 million edges and a few
-seconds on 1.8 billion. On the 117-million-edge graph, GPU PageRank also
-finished in seconds.
+Vectorized CPU and GPU execution scales from 20 edges to :doc:`nearly 2 billion <benchmark_graphframes>`.
 
 **Find friends of friends.** The only two-hop path from Ada is **Ada → Ben → Dee**.
 
