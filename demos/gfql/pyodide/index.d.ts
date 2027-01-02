@@ -1,7 +1,11 @@
-export type Row = Record<string, string | number | boolean | null>
+export type Row = Record<string, unknown>
+
+// Named interfaces need not declare a string index signature. The second
+// union member also accepts inline literals with extra scalar properties.
+type InputRow<T> = T | (T & Record<string, string | number | boolean | null>)
 export interface GraphData {
-  nodes: (Row & { id: string })[]
-  edges: (Row & { src: string, dst: string })[]
+  nodes: readonly InputRow<{ id: string }>[]
+  edges: readonly InputRow<{ src: string, dst: string }>[]
 }
 export function createGFQL(options?: {
   indexURL?: string
