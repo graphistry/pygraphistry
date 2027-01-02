@@ -363,6 +363,8 @@ messages, permissions and review limits.
   `ai-friendly` with a First-Review Acceptance Checklist pointing to `.agents/skills/contribute/SKILL.md`).
 - **Include full proposed contributor response text inline** inside each PR's section.
 
+For [GFQL proofs](../gfql-lean/SKILL.md#coverage), report independent Lean checks, what holds for which inputs, production evidence and remaining gaps. Name a useful generalization and distinguish blockers from optional work. Mark unrelated runtime gates inapplicable only for proof-only submissions.
+
 ## Per-PR Required Template
 
 ```markdown

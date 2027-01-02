@@ -27,6 +27,8 @@ Immediately after security screening (`screen-untrusted`), run deterministic int
 
 When an intake gate fails on a screened `PASS` head, issue a consolidated `🤖` bounce pointing to the missing criteria instead of starting Wave 1.
 
+For [GFQL proofs](../gfql-lean/SKILL.md#review), independently check Lean and compare the theorem to the production path. Only standalone proofs with supporting prose and a release note may substitute Lean evidence for red-first and runtime checks.
+
 ## Conversion and execution controls
 
 For lazy scans, verify projection, filters, row indices, partition columns and
