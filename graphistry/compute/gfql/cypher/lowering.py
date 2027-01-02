@@ -8178,13 +8178,12 @@ def _compile_graph_constructor_with_threshold(
         where_node = parse_expr(prepared_where)
     except (GFQLExprParseError, GFQLValidationError) as exc:
         _fail(f"GRAPH WITH threshold WHERE is not supported: {exc}")
-    parsed_op = _NODE_THRESHOLD_OPS.get(where_node.op) if isinstance(where_node, BinaryOp) else None
-    if parsed_op is None:
+    if not isinstance(where_node, BinaryOp) or where_node.op not in _NODE_THRESHOLD_OPS:
         _fail(
             "GRAPH WITH threshold WHERE must be a single '<node>.<property> <op> <cutoff>' "
             "comparison (op in =, <>, <, <=, >, >=)"
         )
-    assert isinstance(where_node, BinaryOp)
+    parsed_op = _NODE_THRESHOLD_OPS[where_node.op]
     lhs, rhs = where_node.left, where_node.right
     if (
         isinstance(lhs, PropertyAccessExpr)

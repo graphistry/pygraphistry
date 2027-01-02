@@ -11,6 +11,7 @@ Operators: =, <>, <, <=, >, >= (either operand order).
 from __future__ import annotations
 
 import math
+from importlib import metadata
 
 import numpy as np
 import pandas as pd
@@ -20,6 +21,14 @@ import graphistry
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
 from graphistry.compute.gfql.cypher.parser import parse_cypher
+
+
+def _require_python_graphblas() -> None:
+    try:
+        metadata.version("python-graphblas")
+    except metadata.PackageNotFoundError:
+        pytest.skip("GraphBLAS single-query regression requires python-graphblas")
+
 
 AGGREGATES = ["min", "max", "avg", "stDev", "stDevP", "percentileCont", "percentileDisc"]
 OPERATORS = ["=", "<>", "<", "<=", ">", ">="]
@@ -763,7 +772,7 @@ def test_auto_default_matches_pinned_pandas_aggregate() -> None:
 
 
 def test_graphblas_single_full_query_matches_two_step_scalar_reference() -> None:
-    pytest.importorskip("graphblas")
+    _require_python_graphblas()
     nodes = pd.DataFrame({
         "id": ["a", "b", "c", "d", "e", "f"],
         "degree": [1, 2, 2, 2, 1, 1],

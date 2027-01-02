@@ -1038,7 +1038,42 @@ def test_group_by_polars_malformed_agg_declines_not_crashes():
     assert group_by_polars(g, ["k"], ["not-a-spec"]) is None  # non-list/tuple item
     assert group_by_polars(g, ["k"], [("alias",)]) is None  # wrong arity
     assert group_by_polars(g, ["k"], [("alias", "stdev", "v")]) is None  # unsupported func
+    assert group_by_polars(g, ["k"], [("alias", "stDevP", "v")]) is None  # unsupported func
+    assert group_by_polars(g, ["k"], [("alias", "StDeVp", "v")]) is None  # mixed-case unsupported func
     assert group_by_polars(g, ["missing"], [("count", "count", "v")]) is None  # bad key
+
+
+def test_group_by_polars_supports_grouped_average():
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import group_by_polars
+
+    out = group_by_polars(_polars_graph(), ["k"], [("mean_v", "avg", "v")])
+    assert out is not None
+    assert out._nodes.sort("k").to_dicts() == [
+        {"k": "a", "mean_v": 1.5}, {"k": "b", "mean_v": 3.5},
+    ]
+
+
+@pytest.mark.parametrize("func", ["stDev", "stDevP"])
+def test_cypher_return_stdev_aggregates_still_reject(func):
+    with pytest.raises(GFQLValidationError, match="aggregate function is not supported"):
+        _polars_graph().gfql(f"MATCH (n) RETURN {func}(n.v) AS s", engine="polars")
+
+
+@pytest.mark.parametrize("func", ["stdev", "StDeVp"])
+def test_group_by_polars_stdev_gpu_target_raises_e110_and_restores(func):
+    from graphistry.compute.exceptions import ErrorCode
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import group_by_polars
+
+    before = lazy.active_target()
+    assert before == lazy.ExecutionTarget.CPU
+    with lazy.target_mode(lazy.ExecutionTarget.GPU):
+        with pytest.raises(GFQLUnsupportedError) as exc:
+            group_by_polars(_polars_graph(), ["k"], [("s", func, "v")])
+    assert exc.value.code == ErrorCode.E110
+    assert exc.value.context["value"] == "group_by"
+    assert exc.value.context["engine"] == "polars-gpu"
+    assert lazy.active_target() == before
 
 
 def test_polars_rows_binding_ops_undirected_self_loop_multiplicity():
