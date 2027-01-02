@@ -1917,6 +1917,12 @@ def _resolve_deferred_node_thresholds_polars(
     with target_mode(target):
         graph_with_nodes = base_graph
         if graph_with_nodes._nodes is None:
+            if concrete_engine == Engine.POLARS_GPU:
+                raise NotImplementedError(
+                    "polars-gpu graph aggregate cutoffs require explicitly bound nodes; "
+                    "bind a node table before the query (for example graph.nodes(nodes_df)) "
+                    "and retry with engine='polars-gpu'."
+                )
             graph_with_nodes = graph_with_nodes.materialize_nodes(engine=engine)
         nodes_df = graph_with_nodes._nodes
         if nodes_df is None:
