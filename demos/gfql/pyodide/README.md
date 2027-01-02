@@ -11,6 +11,28 @@ any local static server. Open [the smoke test](http://127.0.0.1:8000/smoke.html)
 in Chrome. Expect `PASS [{"friend":"Dee"}]` after a two-hop query, an invalid
 query and a successful one-hop retry. Inspect the console for failures.
 
+## Test the packed module
+
+From a repository checkout, with Node 22 or later, Google Chrome and network
+access, run this in this directory. Set `CHROME` to use another Chrome binary.
+
+```sh
+npm run test:browser
+```
+
+It packs the module, installs the tarball into an empty project and loads it
+through an import map in headless Chrome. It fails if the page requests
+anything outside the local server before `createGFQL()`. It then checks the
+two-hop result, a malformed query and a one-hop retry. The JSON report gives
+browser and package versions, transferred and decoded bytes for each
+downloaded file, and timings for a cold load, a reload with the HTTP cache and
+21 repeat queries. Timings never fail the test.
+
+In CI the workflow is `.github/workflows/gfql-browser.yml`. It is not a
+required check. On a pull request, add the `browser-ci` label. A maintainer
+must create that label once. The "Run workflow" button appears only after the
+workflow file reaches the default branch, `master`.
+
 ## Embed it
 
 Import from a module script. Call the initializer on demand and reuse its
