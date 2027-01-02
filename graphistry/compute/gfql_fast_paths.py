@@ -49,9 +49,11 @@ from graphistry.compute.gfql.agg_types import (
     GFQL_NUMERIC_ONLY_AGGREGATIONS,
     numeric_agg_all_null_value,
     pandas_agg_kernel_null_fill,
+    pandas_decategorize_for_agg,
     pandas_dtype_is_numeric_for_agg,
     pandas_non_numeric_agg_dtype,
     pandas_object_series_is_bool_like,
+    _object_series_is_str_like,
     polars_all_null_agg_literal,
     polars_conform_agg_dtype,
     polars_non_numeric_agg_dtype,
@@ -2861,9 +2863,15 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             size_col = generate_safe_column_name("group_size", work, prefix="__gfql_", suffix="__")
             work = work.assign(**{size_col: 1})
         try:
-            grouped = work.groupby(group_keys, sort=False, dropna=False)
+            grouped = work.groupby(group_keys, sort=False, dropna=False, observed=True)
+            group_kwargs: Dict[str, bool] = {"sort": False, "dropna": False, "observed": True}
         except TypeError:
-            grouped = work.groupby(group_keys, sort=False)
+            try:
+                grouped = work.groupby(group_keys, sort=False, dropna=False)
+                group_kwargs = {"sort": False, "dropna": False}
+            except TypeError:
+                grouped = work.groupby(group_keys, sort=False)
+                group_kwargs = {"sort": False}
         sized = grouped[size_col] if size_col is not None else grouped
         out_df = sized.size().reset_index(name="__gfql_group_size__")[group_keys]
         for alias, func, expr_alias in aggregations:
@@ -2895,9 +2903,29 @@ def _execute_single_hop_grouped_aggregate_fast_path(
                     # Twin of the row-pipeline sum() null repair: cypher sum() never answers null.
                     agg_df = agg_df.assign(**{alias: agg_df[alias].fillna(null_fill)})
             elif func == "min" and expr_alias is not None:
-                agg_df = grouped[expr_alias].min().reset_index(name=alias)
+                agg_grouped = grouped
+                col_s = work[expr_alias]
+                if "category" in str(col_s.dtype).lower():
+                    agg_grouped = work.assign(**{expr_alias: pandas_decategorize_for_agg(col_s)}).groupby(
+                        group_keys, **group_kwargs
+                    )
+                elif str(col_s.dtype).lower() == "object" and _object_series_is_str_like(col_s):
+                    agg_grouped = work.assign(**{expr_alias: col_s.astype("string")}).groupby(
+                        group_keys, **group_kwargs
+                    )
+                agg_df = agg_grouped[expr_alias].min().reset_index(name=alias)
             elif func == "max" and expr_alias is not None:
-                agg_df = grouped[expr_alias].max().reset_index(name=alias)
+                agg_grouped = grouped
+                col_s = work[expr_alias]
+                if "category" in str(col_s.dtype).lower():
+                    agg_grouped = work.assign(**{expr_alias: pandas_decategorize_for_agg(col_s)}).groupby(
+                        group_keys, **group_kwargs
+                    )
+                elif str(col_s.dtype).lower() == "object" and _object_series_is_str_like(col_s):
+                    agg_grouped = work.assign(**{expr_alias: col_s.astype("string")}).groupby(
+                        group_keys, **group_kwargs
+                    )
+                agg_df = agg_grouped[expr_alias].max().reset_index(name=alias)
             else:
                 return None
             out_df = cast(DataFrameT, out_df.merge(agg_df, on=group_keys, how="left", sort=False))

@@ -307,6 +307,37 @@ def pandas_object_series_is_bool_like(series: "SeriesT") -> bool:
     return len(values) > 0 and all(isinstance(v, (bool, np.bool_)) for v in values)
 
 
+def pandas_decategorize_for_agg(series: "SeriesT") -> "SeriesT":
+    """Convert a categorical column to its value dtype for pandas/cuDF aggregates.
+
+    Numeric (non-bool) categoricals keep their numeric dtype (using a nullable
+    integer dtype when nulls are present so values stay numeric instead of being
+    stringified). Other categoricals convert to ``string`` so unordered text
+    categoricals compare by value in ``min``/``max`` and cuDF does not return
+    category labels from ``count(DISTINCT)``.
+    """
+    import pandas as pd
+    import pandas.api.types as pd_types
+
+    dtype = series.dtype
+    if not isinstance(dtype, pd.CategoricalDtype):
+        return series.astype("string") if "category" in str(dtype).lower() else series
+
+    cat_dtype = dtype.categories.dtype
+    if pd_types.is_numeric_dtype(cat_dtype) and not pd_types.is_bool_dtype(cat_dtype):
+        if pd_types.is_integer_dtype(cat_dtype) and bool(series.isna().any()):
+            name = str(cat_dtype).lower()
+            if name.startswith("uint"):
+                target = "UInt" + name[4:]
+            elif name.startswith("int"):
+                target = "Int" + name[3:]
+            else:
+                target = "Int64"
+            return series.astype(target)
+        return series.astype(cat_dtype)
+    return series.astype("string")
+
+
 def _object_series_is_str_like(series: "SeriesT") -> bool:
     """Every non-null value in a bounded head sample is a ``str`` (and there is at least one).
 
