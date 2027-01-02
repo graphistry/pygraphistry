@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Cypher two-star grouped `ORDER BY ... DESC` with nulls on pandas** (#3143): queries such as `MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) RETURN count(p) AS n, c.city AS city ORDER BY n DESC, city DESC LIMIT 1` now place `NULL` first on `DESC` keys and last on `ASC` keys per key on pandas/cuDF, matching openCypher and Polars.
 - `rotate()` works on Polars graphs instead of raising `AttributeError`: the x/y columns are rotated in Polars, lazy frames stay lazy, and other columns are left as they were.
 
 ### Tests

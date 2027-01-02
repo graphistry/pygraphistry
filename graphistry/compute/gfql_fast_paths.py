@@ -1418,7 +1418,18 @@ def _connected_join_two_star_fast_grouped_count(
     else:
         out_df = pd.DataFrame({agg_alias: [int(joined[left_count_col].sum())]})
     if order_keys:
-        out_df = cast(DataFrameT, out_df.sort_values(by=[key for key, _ in order_keys], ascending=[not desc for _, desc in order_keys]))
+        # Per-key NULL placement (openCypher: ASC nulls last, DESC nulls first) via indicator columns.
+        sort_cols: List[str] = []
+        ascending: List[bool] = []
+        helper_cols: List[str] = []
+        for key, desc in order_keys:
+            indicator = generate_safe_column_name("nullrank", out_df)
+            out_df[indicator] = out_df[key].isna()
+            sort_cols.extend([indicator, key])
+            ascending.extend([not desc, not desc])
+            helper_cols.append(indicator)
+        out_df = out_df.sort_values(by=sort_cols, ascending=ascending)
+        out_df = out_df.drop(columns=helper_cols)
     if limit_value is not None:
         out_df = cast(DataFrameT, out_df.head(limit_value))
     if select_items is not None:
