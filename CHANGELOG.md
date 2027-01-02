@@ -226,6 +226,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Cypher `WHERE` between two nodes with the later node on the left** (#2969, thanks @akshaytheflash; pandas, cuDF): over two or more hops, `MATCH (a)-->(m)-->(c) WHERE c.score > a.score RETURN a.id, c.id` compared in the wrong direction and returned wrong or missing rows. `=` and `<>` between different properties, such as `c.x = a.y` and `(c {x: a.y})`, read the wrong columns. Branches such as `(a)-->(b), (a)-->(c)` had the same problem.
 - **cuGraph PageRank counts parallel edges** (#2450): `compute_cugraph("pagerank")` sums parallel input rows into edge weights, directed and undirected, for `kind="Graph"` and `kind="MultiGraph"`, so ranks on graphs with repeated edges change.
 - **GFQL Cypher parameters named after keywords**: `SKIP $skip LIMIT $limit`, `WHERE n.score = $end` and other parameters whose name is a Cypher keyword (`$match`, `$where`, `$return`, `$order`, `$by`, `$with`, `$in`, `$and`, `$desc`, `$as`, `$null`, `$true`, ...) raised `GFQLSyntaxError`; they now parse and bind like any other parameter name, as in openCypher (#3213).
 

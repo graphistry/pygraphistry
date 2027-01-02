@@ -813,6 +813,58 @@ class TestP0FeatureComposition:
         _assert_parity(graph, chain, where)
 
     @pytest.mark.parametrize(
+        "forward_where, reversed_where",
+        [
+            (
+                compare(col("a", "score"), "<", col("c", "score")),
+                compare(col("c", "score"), ">", col("a", "score")),
+            ),
+            (
+                compare(col("a", "score"), "<=", col("c", "score")),
+                compare(col("c", "score"), ">=", col("a", "score")),
+            ),
+            (
+                compare(col("a", "score"), "!=", col("c", "score")),
+                compare(col("c", "score"), "!=", col("a", "score")),
+            ),
+        ],
+        ids=["lt_gt", "lte_gte", "neq"],
+    )
+    def test_non_adjacent_where_operand_order_is_equivalent(self, forward_where, reversed_where):
+        # The later alias may be written on the left of the comparison (issue #2969)
+        graph = make_cg_graph_from_rows(
+            [{"id": 1, "score": 10}, {"id": 2, "score": 20}, {"id": 3, "score": 30}, {"id": 4, "score": 5}],
+            [{"src": 1, "dst": 2}, {"src": 2, "dst": 3}, {"src": 2, "dst": 4}, {"src": 3, "dst": 4}],
+        )
+        chain = _alias_two_edge_chain()
+        forward_list = [forward_where]
+        reversed_list = [reversed_where]
+
+        _assert_parity(graph, chain, forward_list)
+        _assert_parity(graph, chain, reversed_list)
+
+        forward_result = execute_same_path_chain(graph, chain, forward_list, Engine.PANDAS)
+        reversed_result = execute_same_path_chain(graph, chain, reversed_list, Engine.PANDAS)
+        assert forward_result._nodes is not None and reversed_result._nodes is not None
+        assert sorted(forward_result._nodes["id"].tolist()) == sorted(reversed_result._nodes["id"].tolist())
+
+    def test_cypher_where_operand_order_is_equivalent(self):
+        # MATCH (a)-->(m)-->(c) WHERE c.score > a.score must match WHERE a.score < c.score (issue #2969)
+        import pandas as pd
+        import graphistry
+
+        g = graphistry.nodes(
+            pd.DataFrame({"id": [1, 2, 3, 4], "score": [10, 20, 30, 5]}), "id"
+        ).edges(pd.DataFrame({"src": [1, 2, 2, 3], "dst": [2, 3, 4, 4]}), "src", "dst")
+        results = []
+        for where in ("a.score < c.score", "c.score > a.score"):
+            query = f"MATCH (a)-->(m)-->(c) WHERE {where} RETURN a.id AS a, c.id AS c"
+            out = g.gfql(query, engine="pandas")
+            results.append(out._nodes.sort_values(["a", "c"]).to_dict("records"))
+        assert results[0] == [{"a": 1, "c": 3}]
+        assert results[1] == results[0]
+
+    @pytest.mark.parametrize(
         "node_rows, edge_rows, chain, where",
         [
             (
