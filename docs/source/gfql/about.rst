@@ -8,8 +8,12 @@
    :width: 200px
    :align: center
 
-Find people, follow transactions, and filter the results with Cypher or
-Python. Both syntaxes run on the dataframes you already have.
+GFQL uses vectorized CPU and GPU operations to optimize graph queries on
+dataframes **from 20 edges to nearly 2 billion**. Write queries in Cypher or Python.
+
+In :doc:`single-machine benchmarks <benchmark_graphframes>`, a one-hop query on
+CPU took under a second on 117 million edges and a few seconds on 1.8 billion.
+GPU PageRank finished in seconds on the 117-million-edge graph.
 
 Choose a Python package
 -----------------------
