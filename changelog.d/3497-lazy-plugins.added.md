@@ -1,0 +1,1 @@
+- Load optional igraph and GraphBLAS wheels on first use in the experimental GFQL browser module, e.g. `CALL graphistry.igraph.pagerank()` (#3497).

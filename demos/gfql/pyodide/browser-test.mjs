@@ -19,7 +19,7 @@ const page = `<!doctype html>
 <title>GFQL packed module test</title>
 <script type="importmap">{"imports":{"@graphistry/gfql":"/node_modules/@graphistry/gfql/index.js"}}</script>
 <script type="module">
-  import { createGFQL } from '@graphistry/gfql'
+  import { createGFQL, PluginLoadError } from '@graphistry/gfql'
   import { check, data, twoHop } from '/node_modules/@graphistry/gfql/smoke.mjs'
   const timed = fn => { const start = performance.now(); const rows = fn(); return [rows, performance.now() - start] }
   window.run = async repeats => {
@@ -31,9 +31,22 @@ const page = `<!doctype html>
       const [rows, firstQueryMs] = timed(query)
       check(runtime)
       const repeatMs = Array.from({ length: repeats }, () => timed(query)[1]).sort((a, b) => a - b)
+      if (!repeats) {
+        window.rank = backend => runtime.queryAsync(data, 'CALL graphistry.' + backend +
+          '.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank ORDER BY pagerank DESC')
+        window.failedLoad = async backend => {
+          try { await window.rank(backend) } catch (err) {
+            if (!(err instanceof PluginLoadError) || !err.cause) throw err
+            check(runtime)
+            return err.backend
+          }
+        }
+        window.finish = () => runtime.dispose()
+        await runtime.queryAsync(data, "RETURN 'CALL graphistry.igraph.pagerank()' AS text")
+      }
       return { rows, setupMs, firstQueryMs, repeatMs }
     } finally {
-      runtime.dispose()
+      if (repeats) runtime.dispose()
     }
   }
 </script>
@@ -185,10 +198,34 @@ try {
 
   const { repeatMs, versions, ...cold } = await load(browser, origin,
     () => browser.call('Page.navigate', { url: `${origin}/index.html` }), repeats)
+  assert(!versions.igraph && !versions.python_graphblas)
   assert(cold.externalRequests > 0, 'no runtime download was observed, so the deferral check proves nothing')
-  const { repeatMs: _, versions: __, assets, ...reload } = await load(browser, origin, () => browser.call('Page.reload'), 0)
+  const { repeatMs: _, versions: reloadVersions, assets, ...reload } = await load(browser, origin, () => browser.call('Page.reload'), 0)
+
+  assert(!reloadVersions.igraph && !reloadVersions.python_graphblas)
+  const backends = {}
+  for (const name of ['igraph', 'graphblas']) {
+    const call = `window.rank('${name}')`
+    await browser.call('Network.setBlockedURLs', { urls: ['*.whl'] })
+    assert.equal(await browser.evaluate(`window.failedLoad('${name}')`), name)
+    await browser.call('Network.setBlockedURLs', { urls: [] })
+    browser.take()
+    const [rows, concurrent] = await browser.evaluate(`Promise.all([${call}, ${call}])`)
+    assert.deepEqual(concurrent, rows)
+    assert.equal(rows.length, 4)
+    assert.equal(rows[0].nodeId, 'Dee')
+    assert(Math.abs(rows[0].pagerank - 0.3648175) < 1e-6)
+    const loaded = traffic(browser.take(), origin)
+    assert(loaded.versions[name === 'igraph' ? 'igraph' : 'python_graphblas'])
+    assert(!loaded.versions[name === 'igraph' ? 'python_graphblas' : 'igraph'])
+    assert.deepEqual(await browser.evaluate(call), rows)
+    assert.equal(traffic(browser.take(), origin).externalRequests, 0)
+    backends[name] = loaded
+  }
+  await browser.evaluate('window.finish()')
 
   console.log(JSON.stringify({
+    backends,
     result: 'PASS',
     environment: { node: process.version, browser: browser.product, os: `${platform()} ${arch()}`, ...versions },
     fixture: { nodes: 4, edges: 3, rows: [{ friend: 'Dee' }] },
