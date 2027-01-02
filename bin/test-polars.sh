@@ -412,6 +412,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_call_filter_predicates_json.py
     graphistry/tests/compute/gfql/cypher/test_whole_node_group_keeps_columns.py
     graphistry/tests/compute/gfql/cypher/test_optional_match_whole_node_columns_3064.py
+    graphistry/tests/compute/gfql/cypher/test_optional_match_whole_node_rows_3077.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_return_order_2968.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_named_like_property_2984.py
     # #2795 user columns ending in _x/_y: the polars params only run here

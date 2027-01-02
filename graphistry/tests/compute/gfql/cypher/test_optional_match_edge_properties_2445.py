@@ -184,7 +184,7 @@ def test_optional_match_bare_edge_entity_keeps_only_edge_properties():
     }]
     assert len(unmatched) == 2
     assert all(
-        row == {"edge.kind": None, "edge.weight": None, "edge.edge_only": None}
+        list(row) == ["edge.kind", "edge.weight", "edge.edge_only"] and all(map(_is_null, row.values()))
         for row in unmatched
     )
 

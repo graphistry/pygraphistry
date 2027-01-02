@@ -6748,12 +6748,6 @@ def test_string_cypher_failfast_rejects_with_stage_unsound_relationship_multipli
 @pytest.mark.parametrize(
     "query",
     [
-        # optional-arm WHERE + mixed seed/optional whole rows: served when the
-        # arm matches, but the unmatched case (num=999) cannot null-extend the
-        # multi-alias whole-row projection -- honest decline (#1891 regression
-        # fix serves the optional-only projection twin, see
-        # test_optional_match_semantics.py section E)
-        "MATCH (n:Single) OPTIONAL MATCH (n)-[r]-(m) WHERE m.num = 999 RETURN n, m",
         "MATCH (a:A), (c:C) OPTIONAL MATCH (a)-->(b)-->(c) RETURN b",
     ],
 )
@@ -9151,14 +9145,12 @@ def test_string_cypher_supports_bound_optional_match_whole_row_with_scalar_proje
 
     # Null-fill emits the #1650 flattened whole-entity columns; the unmatched
     # seed's null-extension row is null across them and the scalar projection.
-    assert result._nodes.to_dict(orient="records") == [
+    rows = result._nodes.astype(object).where(result._nodes.notna(), None)
+    assert rows.to_dict(orient="records") == [
         {"b.id": "b", "label": "b!"},
         {"b.id": None, "label": None},
     ]
-    assert entity_text_records(result, {"b": "nodes"}) == [
-        {"b": "()", "label": "b!"},
-        {"b": None, "label": None},
-    ]
+    assert [row["b"] for row in entity_text_records(result, {"b": "nodes"})] == ["()", None]
 
 
 def test_string_cypher_supports_top_level_optional_match_null_rows_for_whole_row_edge_projection() -> None:
