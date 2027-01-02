@@ -44,6 +44,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Local Gremlin Server harness (`test/db/gremlin/`)** (#3380): a Dockerfile pinned to `tinkerpop/gremlin-server:3.8.3` and a README with build, run and teardown commands, a seed graph, and `g.gremlin(...)` examples with their verified output.
 
 ### Fixed
+
+- **GFQL test route switch `routes_off(["cypher-fast"])`** (#2990): the switch now also disables the fast routes the dispatcher imports at call time (lazy seeded two-hop, lazy converging two-hop, seeded three-hop, lazy hop rows), so fast-vs-general comparisons in tests actually exercise the general path for those routes.
+
 - **GFQL Polars one-hop queries beside an index that cannot serve them**: with index policy `use`, a one-hop pattern such as `MATCH (a {id: 0})-[e]-(b) RETURN count(DISTINCT b.id)` on a graph holding only a forward adjacency index left the single-pass lane and ran the full chain, 2-4x slower than with no index. The lane now steps aside only when the resident adjacency indexes cover the hop's direction or a property or type-segment index is resident; `auto`, `force` and `off` are unchanged, and results are unchanged (#3224).
 
 - Cypher `MATCH (a)-[:R|S]->(b) RETURN b.id`, node type membership filters (`MATCH (a) WHERE a.type IN ['P', 'Q']`, `n({"type": is_in(['P', 'Q'])})`), and direct helpers (`filter_nodes_by_dict`, `filter_edges_by_dict`, eager `hop(edge_match=...)`) now match label-flag unions on tables with `label__*` columns across pandas, Polars (eager/lazy), and cuDF (boolean and 0/1 integer flags). A row with multiple matching labels matches once, a `type` column still takes precedence, strict mode and bound-schema checks name the missing label, and plain-list `{"type": [...]}` / `{"labels": is_in(...)}` / `RETURN type(r)` behavior is unchanged.

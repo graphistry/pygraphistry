@@ -66,6 +66,16 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
         out += [(gfql_fast_paths, name) for name in (
             "_seeded_two_hop_distinct_count_polars",
             "_seeded_two_hop_grouped_aggregate_polars")]
+        # The dispatcher imports these at call time, so patching the defining
+        # module is the only switch point (#2990).
+        from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import (
+            lazy_hop_rows, seeded_converging, seeded_lazy, seeded_three_hop)
+        out += [
+            (seeded_lazy, "try_execute_seeded_lazy_two_hop"),
+            (seeded_converging, "try_execute_seeded_converging_two_hop"),
+            (seeded_three_hop, "try_execute_seeded_three_hop"),
+            (lazy_hop_rows, "try_execute_lazy_hop_rows"),
+        ]
     if "cross-alias-or" in routes or "cypher-fast" in routes:
         out.append((or_bindings, "prepare_indexed_or_bindings"))
     if "bindings-skip-traversal" in routes:
