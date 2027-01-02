@@ -2,6 +2,14 @@
 
 [![Graphistry Discord](https://img.shields.io/badge/Discord-Graphistry%20chat-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/JAnyW3JqCD)
 [![Follow @graphistry](https://img.shields.io/twitter/follow/graphistry)](https://x.com/graphistry)
+![Build Status](https://github.com/graphistry/pygraphistry/workflows/CI%20Tests/badge.svg)
+[![CodeQL](https://github.com/graphistry/pygraphistry/workflows/CodeQL/badge.svg)](https://github.com/graphistry/pygraphistry/actions?query=workflow%3ACodeQL)
+[![Documentation Status](https://readthedocs.org/projects/pygraphistry/badge/?version=latest)](https://pygraphistry.readthedocs.io/en/latest/)
+[![Latest Version](https://img.shields.io/pypi/v/graphistry.svg)](https://pypi.org/project/graphistry/)
+[![Latest Version](https://img.shields.io/pypi/pyversions/graphistry.svg)](https://pypi.org/project/graphistry/)
+[![License](https://img.shields.io/pypi/l/graphistry.svg)](https://pypi.org/project/graphistry/)
+![PyPI - Downloads](https://img.shields.io/pypi/dm/graphistry)
+[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/)
 
 Explore **10 edges to [10 million](https://www.graphistry.com/blog/graphistry-2-53-0-large-graph-visualization-at-10-million-edges)** in your browser.
 [Try the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) without signing in.
@@ -24,15 +32,6 @@ graphistry.edges(df, "src", "dst").plot()
 [Visualize your data](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html) · [Query locally with GFQL](https://pygraphistry.readthedocs.io/en/latest/gfql/index.html)
 
 [![Explore clusters in the Facebook friendship graph](https://i.imgur.com/z8SIh2E.png)](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true)
-
-![Build Status](https://github.com/graphistry/pygraphistry/workflows/CI%20Tests/badge.svg)
-[![CodeQL](https://github.com/graphistry/pygraphistry/workflows/CodeQL/badge.svg)](https://github.com/graphistry/pygraphistry/actions?query=workflow%3ACodeQL)
-[![Documentation Status](https://readthedocs.org/projects/pygraphistry/badge/?version=latest)](https://pygraphistry.readthedocs.io/en/latest/)
-[![Latest Version](https://img.shields.io/pypi/v/graphistry.svg)](https://pypi.org/project/graphistry/)
-[![Latest Version](https://img.shields.io/pypi/pyversions/graphistry.svg)](https://pypi.org/project/graphistry/)
-[![License](https://img.shields.io/pypi/l/graphistry.svg)](https://pypi.org/project/graphistry/)
-![PyPI - Downloads](https://img.shields.io/pypi/dm/graphistry)
-[![Uptime Robot status](https://img.shields.io/uptimerobot/status/m787548531-e9c7b7508fc76fea927e2313?label=hub.graphistry.com)](https://status.graphistry.com/)
 
 * [**Visualize & explore large graphs:**](https://pygraphistry.readthedocs.io/en/latest/visualization/10min.html#) In just a few minutes, create stunning interactive visualizations with millions of edges and many point-and-click built-ins like drilldowns, timebars, and filtering. When ready, customize with Python, JavaScript, and REST APIs.
 
