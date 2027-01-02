@@ -1,5 +1,8 @@
-GFQL: The Dataframe-Native Graph Query Language
-===============================================
+GFQL: Graph query language and algorithms for dataframes
+========================================================
+
+Start with 20 edges on CPU or GPU. GFQL ran a one-hop CPU query on a graph
+with :doc:`nearly 2 billion edges in seconds <benchmark_graphframes>`.
 
 GFQL is a graph query language that runs directly on Python dataframes. It
 needs no graph database. The same query runs on pandas, Polars, cuDF (GPU), or
@@ -7,13 +10,31 @@ Polars-GPU, and on a remote Graphistry server. Install it with
 ``pip install graphistry``. With ``engine='polars'``, GFQL runs vectorized dataframe operations in Rust on CPU.
 Use ``engine='polars-gpu'`` for GPU acceleration.
 
+**Find friends of friends.** The only two-hop path from Ada is **Ada → Ben → Dee**.
+
+.. code-block:: python
+
+   import graphistry
+   import pandas as pd
+
+   df = pd.DataFrame({
+       "src": ["Ada", "Ada", "Ben"],
+       "dst": ["Ben", "Cam", "Dee"],
+   })
+   g = graphistry.edges(df, "src", "dst")
+   result = g.gfql("""
+       MATCH (a {id: 'Ada'})-[]->(b)-[]->(c)
+       RETURN c.id AS friend
+   """)
+   print(result._nodes["friend"].tolist())
+
+The query prints ``['Dee']``. Return ``b.id`` instead of ``c.id`` to see who connects Ada to Dee.
+
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
-steps. The Cypher syntax, ``g.gfql("MATCH (a)-[e]->(b) ...")``, covers a
-bounded subset of Cypher, the graph query language popularized by Neo4j. Both
-compile to vectorized dataframe operations, so one machine handles graphs of
-100M+ edges in interactive time. See the comparisons with
-:doc:`Neo4j + GDS <benchmark_filter_pagerank>` and
-:doc:`Apache Spark GraphFrames <benchmark_graphframes>`.
+steps. For :doc:`Cypher <cypher>`, pass the query directly to ``g.gfql()``.
+Both compile to vectorized dataframe operations. Compare GFQL with
+:doc:`Apache Spark GraphFrames <benchmark_graphframes>` or
+:doc:`Neo4j + GDS <benchmark_filter_pagerank>`.
 
 Where to start
 --------------
