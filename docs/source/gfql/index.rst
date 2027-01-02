@@ -11,6 +11,7 @@ No graph database required.
 ``pip install gfql`` includes PyGraphistry. Existing PyGraphistry users can call ``g.gfql(...)`` directly.
 
 **Find friends of friends.** The only two-hop path from Ada is **Ada → Ben → Dee**.
+`Try it in your browser <../_static/gfql/try.html>`__ with no install.
 
 .. code-block:: python
 

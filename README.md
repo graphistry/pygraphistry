@@ -4,7 +4,7 @@
 [![Follow @graphistry](https://img.shields.io/twitter/follow/graphistry)](https://x.com/graphistry)
 
 Explore **10 edges to [10 million](https://www.graphistry.com/blog/graphistry-2-53-0-large-graph-visualization-at-10-million-edges)** in your browser.
-[Try the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) without signing in.
+[Try the Facebook demo](https://hub.graphistry.com/graph/graph.html?dataset=Facebook&splashAfter=true) or [follow a two-hop GFQL query](https://pygraphistry.readthedocs.io/en/latest/_static/gfql/try.html) without signing in.
 
 Run `pip install graphistry` to plot the same [88,234 friendships](https://snap.stanford.edu/data/ego-Facebook.html).
 `plot()` uploads them to your [Graphistry Hub account](https://hub.graphistry.com/).

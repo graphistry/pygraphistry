@@ -799,6 +799,15 @@ def setup(app: Sphinx):
     app.connect('doctree-resolved', replace_iframe_src)
     app.connect("doctree-resolved", assert_external_images_removed)
 
+    def local_gfql_example(app: Sphinx, doctree: nodes.document, docname: str) -> None:
+        # GitHub needs the public URL. Each HTML build ships its own copy.
+        if docname in ("index", "README") and app.builder.format == "html":
+            for link in doctree.findall(nodes.reference):
+                if link.get("refuri") == "https://pygraphistry.readthedocs.io/en/latest/_static/gfql/try.html":
+                    link["refuri"] = "_static/gfql/try.html"
+
+    app.connect("doctree-resolved", local_gfql_example)
+
     def on_builder(app: Sphinx) -> None:
         if not hasattr(app, 'builder'):
             print('No app.builder found for app type=', type(app))
