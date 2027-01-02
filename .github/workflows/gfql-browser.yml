@@ -1,0 +1,32 @@
+name: GFQL browser test
+
+# Opt-in: add the `browser-ci` label to a pull request, or run it by hand.
+# It downloads about 27 MB from jsDelivr and PyPI, so it is not part of required CI.
+on:
+  pull_request:
+    types:
+      - labeled
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # The label name is part of the group so that adding another label does not cancel a running test.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  packed-module:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'browser-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test the packed module in Chrome
+        run: npm --prefix demos/gfql/pyodide run test:browser

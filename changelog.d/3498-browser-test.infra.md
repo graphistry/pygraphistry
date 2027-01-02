@@ -1,0 +1,1 @@
+- Add an opt-in browser test and CI workflow for the packed GFQL Pyodide module (#3498).
