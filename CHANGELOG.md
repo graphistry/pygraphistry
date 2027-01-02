@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Docs
+
+- **GFQL reviewer exercise: the weaker theorem** (part of #3460): a small Markdown exercise for reviewers of proof-style GFQL changes, `docs/contributing/gfql-lean-weaker-theorem-exercise.md`, linked from `CONTRIBUTING.md`. It shows one existing claim shape — a count route taking a `WITH <node>` carried frame as its first-node domain — being narrowed to the honest version that carries the unique-key premise: `WITH DISTINCT m` with unique ids, checked by `unique_reentry_seeds` (`graphistry/compute/gfql_fast_paths.py`) and pinned by `test_reentry_unique_seeds.py`. Concrete example, `WITH DISTINCT m` versus `WITH m` on a 3-node graph: `MATCH (p)-[{rel: 'F'}]->(m) WHERE p.id IN [0] WITH DISTINCT m MATCH (m)-[{rel: 'F'}]->(t) RETURN t.city AS city, count(*) AS n` returns `[('y', 1)]`, while the bag form `WITH m` returns `[('y', 2)]`; treating the carried rows as a key set loses the second binding. Also contrasts a harmless proof-only edit, a second key-set witness (`duplicate_seed_id`), reviewer checks for caller guarantee / satisfiability / pinning test, and an optional author self-review prompt.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance
