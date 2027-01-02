@@ -345,6 +345,10 @@ _doc_files = sorted(
 def test_gfql_doc_examples(doc_path: Path) -> None:
     """All non-skipped code blocks in a GFQL doc file must execute (or be marked xfail)."""
     os.environ.setdefault("PYGRAPHISTRY_ROOT", str(Path(__file__).resolve().parent.parent))
+    if doc_path == GFQL_DOCS / "quickstart.rst":
+        # From docs/source, the gfql/ docs directory is an importable namespace.
+        if pytest.importorskip("gfql").__file__ is None:
+            pytest.skip("standalone gfql package is not installed")
     results = _run_file_blocks(doc_path)
     if not results:
         pytest.skip("no runnable code blocks")
@@ -498,7 +502,10 @@ def test_let_binding_output_examples(doc_name: str, result_name: str, engine: st
     exec(compile(SETUP_CODE, "setup", "exec"), ns)
     blocks = _extract_code_blocks(GFQL_DOCS / doc_name)
     if doc_name == "about.rst":
-        exec(compile(blocks[0][1], doc_name, "exec"), ns)
+        dataframes, _, pygraphistry_binding = blocks[:3]
+        for line, code, marker in (dataframes, pygraphistry_binding):
+            assert marker is None
+            exec(compile(code, f"{doc_name}:{line}", "exec"), ns)
     if engine == "polars":
         g = ns["g"]
         ns["g"] = g.nodes(pl.from_pandas(g._nodes), g._node).edges(

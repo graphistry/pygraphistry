@@ -12,6 +12,8 @@ Why are you contributing? A sentence is plenty, for example using GFQL in a proj
 
 > _your answer (optional)_
 
+**Standalone Lean proofs** — Under Validation, give the tested commit, Lean version, files, commands, results, warnings, elapsed time and main theorem axiom output. Explain which runtime checks are inapplicable. Leave unrun boxes unchecked.
+
 ## GPU scope (including plugins)
 
 - [ ] CPU-only or shared change without GPU-specific behavior, or
@@ -26,8 +28,6 @@ For GPU work include base and head SHAs, GPU, CUDA and package versions, command
 - [ ] If adding a local Docker harness under `test/db/<db>/`: scoped strictly to `Dockerfile` + `README.md` only (no `.sh` scripts or `.github/workflows/**` automations).
 
 ## Validation
-
-<!-- For standalone Lean proofs, give the Lean version, files, commands, results and warnings here. Explain which runtime checks are inapplicable. Leave unrun boxes unchecked. -->
 
 Paste the commands you ran and the last lines of their output (not just a tick).
 

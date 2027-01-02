@@ -338,6 +338,12 @@ messages, permissions and review limits.
 
 ## Output Rules (Strict)
 
+- **Do not abbreviate formal dispositions in chat.** After the decision table, give the
+  full per-PR template in chat, even for repeat decisions or requests for another review
+  wave. Links and attachments may supplement the sections but cannot replace them.
+- For performance-sensitive changes, explain the risk and distinguish current-head
+  measurements from earlier results. Cover Airlines, Bluesky, LDBC and GraphBench.
+  Mark missing runs `NOT RUN` and explain why any workload is `N/A`.
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
   groups, or cross-references. A maintainer must be able to read a single PR's block and
   decide without opening any other file.
