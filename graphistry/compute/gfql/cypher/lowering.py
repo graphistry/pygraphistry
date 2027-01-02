@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, time
 import math
 import re
-from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast
+from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, NoReturn, Optional, Sequence, Set, Tuple, Union, cast
 from typing_extensions import Literal
 import pandas as pd
 from graphistry.Engine import ShortestPathBackend
@@ -109,8 +109,9 @@ from graphistry.compute.gfql.expr_parser import (
 )
 from graphistry.compute.gfql.cypher.graph_residuals import (
     CompiledGraphResidualFilter as CompiledGraphResidualFilter,
-    CompiledNodeQuantile as CompiledNodeQuantile,
-    node_quantile_residual_for_target,
+    CompiledNodeAggregateThreshold,
+    NodeAggregateName,
+    NodeAggregateThresholdOp,
 )
 from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
 from graphistry.compute.gfql.cypher.ast import (
@@ -7953,18 +7954,7 @@ def _compile_graph_residual_filters(
             line=expr.span.line,
             column=expr.span.column,
         )
-    deferred_node_quantile: Optional[CompiledNodeQuantile] = None
-    if "nodequantile" in expr.text.lower():
-        row_expr = _parse_row_expr(
-            expr.text, params=params, alias_targets=alias_targets,
-            field="graph_constructor", line=expr.span.line, column=expr.span.column,
-        )
-        deferred_node_quantile = node_quantile_residual_for_target(
-            row_expr, alias=alias, expr_text=expr.text,
-            line=expr.span.line, column=expr.span.column,
-            target_kind=kind, has_pre_filters=bool(lowered.row_pre_filters),
-        )
-    if kind == "node" and deferred_node_quantile is None and not (
+    if kind == "node" and not (
         len(lowered.query) == 1
         and isinstance(lowered.query[0], ASTNode)
         and lowered.query[0]._name == alias
@@ -7988,19 +7978,277 @@ def _compile_graph_residual_filters(
         line=expr.span.line,
         column=expr.span.column,
     )
-    rendered_expr = (
-        expr.text
-        if deferred_node_quantile is not None
-        else _row_expr_arg(expr, params=params, alias_targets=alias_targets, field="graph_constructor")
-    )
+    rendered_expr = _row_expr_arg(expr, params=params, alias_targets=alias_targets, field="graph_constructor")
     return (
         CompiledGraphResidualFilter(
             alias=alias,
             kind=kind,
             expr=rendered_expr,
             pre_filters=tuple(lowered.row_pre_filters),
-            deferred_node_quantile=deferred_node_quantile,
         ),
+    )
+
+
+_NODE_AGGREGATE_ARITY: Dict[str, int] = {
+    "min": 1,
+    "max": 1,
+    "avg": 1,
+    "stdev": 1,
+    "stdevp": 1,
+    "percentilecont": 2,
+    "percentiledisc": 2,
+}
+_NODE_AGGREGATE_NAMES: Dict[str, NodeAggregateName] = {
+    "min": "min",
+    "max": "max",
+    "avg": "avg",
+    "stdev": "stDev",
+    "stdevp": "stDevP",
+    "percentilecont": "percentileCont",
+    "percentiledisc": "percentileDisc",
+}
+_NODE_THRESHOLD_OPS: Dict[str, NodeAggregateThresholdOp] = {
+    "=": "=",
+    "<>": "<>",
+    "<": "<",
+    "<=": "<=",
+    ">": ">",
+    ">=": ">=",
+}
+_NODE_THRESHOLD_OP_INVERSE: Dict[NodeAggregateThresholdOp, NodeAggregateThresholdOp] = {
+    "=": "=",
+    "<>": "<>",
+    "<": ">",
+    "<=": ">=",
+    ">": "<",
+    ">=": "<=",
+}
+
+
+def _compile_graph_constructor_with_threshold(
+    constructor: GraphConstructor,
+    *,
+    params: Optional[CypherParams] = None,
+) -> CompiledCypherQuery:
+    """Compile the bounded graph-scope WITH aggregate threshold form.
+
+    Supported shape (existing Cypher operators only):
+        MATCH (s)
+        WITH <aggregate>(s.<prop>[, <q>]) AS <cutoff>
+        MATCH <existing graph constructor pattern> WHERE <n>.<prop> <op> <cutoff>
+
+    ``aggregate`` is min/max/avg/stDev/stDevP/percentileCont/percentileDisc; the
+    comparison may use ``=``, ``<>``, ``<``, ``<=``, ``>``, ``>=`` and either operand
+    order. The threshold is deferred to execution and computed once from the resolved
+    target graph's node series; the second MATCH's node op then gets the scalar
+    comparison filter (reusing the optimized node reduction + indexed traversal path,
+    no row expansion). All other shapes fail closed with E108.
+    """
+    line = constructor.span.line
+    column = constructor.span.column
+
+    def _fail(message: str, value: Optional[Union[int, str]] = None) -> NoReturn:
+        raise _unsupported(
+            message,
+            field="graph_constructor",
+            value=value,
+            line=line,
+            column=column,
+        )
+
+    if constructor.where is None:
+        _fail("GRAPH WITH threshold requires a '<node>.<property> <op> <cutoff>' WHERE clause")
+
+    first, second = constructor.matches
+    if first.optional or len(first.patterns) != 1 or len(first.patterns[0]) != 1:
+        _fail("GRAPH WITH threshold source MATCH must be a plain unfiltered single-node MATCH")
+    first_node = first.patterns[0][0]
+    if (
+        not isinstance(first_node, NodePattern)
+        or first_node.variable is None
+        or first_node.labels
+        or first_node.properties
+    ):
+        _fail("GRAPH WITH threshold source MATCH must bind one bare unfiltered node, e.g. MATCH (s)")
+    if any(alias is not None for alias in first.pattern_aliases):
+        _fail("GRAPH WITH threshold source MATCH cannot bind a path alias")
+    source_alias = first_node.variable
+
+    stage = constructor.with_stage
+    if stage is None:
+        _fail("GRAPH WITH threshold requires a WITH stage")
+    clause = stage.clause
+    item = clause.items[0]
+    cutoff_alias = item.alias
+    if not isinstance(cutoff_alias, str) or not cutoff_alias:
+        _fail("GRAPH WITH threshold requires an AS alias for the cutoff")
+    if item.internal:
+        _fail("GRAPH WITH threshold requires a user-authored aggregate(...) AS <cutoff>")
+
+    with_text = item.expression.text
+    try:
+        prepared_with = _rewrite_param_expr(
+            with_text,
+            params=params,
+            field="graph_constructor",
+            line=item.span.line,
+            column=item.span.column,
+            allow_missing=False,
+        )
+        with_node = parse_expr(prepared_with)
+    except (GFQLExprParseError, GFQLValidationError) as exc:
+        _fail(f"GRAPH WITH threshold expression is not supported: {exc}")
+    if not isinstance(with_node, FunctionCall):
+        _fail(
+            "GRAPH WITH threshold supports only min/max/avg/stDev/stDevP(<node>.<property>) "
+            "or percentileCont/percentileDisc(<node>.<property>, <q>) AS <cutoff>"
+        )
+    aggregate = _NODE_AGGREGATE_NAMES.get(with_node.name)
+    if (
+        aggregate is None
+        or len(with_node.args) != _NODE_AGGREGATE_ARITY[with_node.name]
+        or with_node.distinct
+    ):
+        _fail(
+            "GRAPH WITH threshold supports only min/max/avg/stDev/stDevP(<node>.<property>) "
+            "or percentileCont/percentileDisc(<node>.<property>, <q>) AS <cutoff>"
+        )
+    prop_arg = with_node.args[0]
+    if not (
+        isinstance(prop_arg, PropertyAccessExpr)
+        and isinstance(prop_arg.value, Identifier)
+        and prop_arg.value.name == source_alias
+    ):
+        _fail("GRAPH WITH aggregate must reference the first MATCH's node alias and a property")
+    source_property = prop_arg.property
+    quantile: Optional[float] = None
+    if aggregate in ("percentileCont", "percentileDisc"):
+        q_arg = with_node.args[1]
+        if not (
+            isinstance(q_arg, ExprLiteral)
+            and not isinstance(q_arg.value, bool)
+            and isinstance(q_arg.value, (int, float))
+        ):
+            _fail("percentileCont/percentileDisc quantile must be a number between 0 and 1")
+        q_value = q_arg.value
+        if isinstance(q_value, float) and not math.isfinite(q_value):
+            _fail("percentileCont/percentileDisc quantile must be a finite number between 0 and 1")
+        if not (0 <= q_value <= 1):
+            _fail("percentileCont/percentileDisc quantile must be a number between 0 and 1")
+        quantile = float(q_value)
+
+    synthetic = CypherQuery(
+        matches=(second,),
+        where=None,
+        call=None,
+        unwinds=(),
+        with_stages=(),
+        return_=ReturnClause(
+            items=(),
+            distinct=False,
+            kind="return",
+            span=constructor.span,
+        ),
+        order_by=None,
+        skip=None,
+        limit=None,
+        row_sequence=(),
+        trailing_semicolon=False,
+        span=constructor.span,
+        reentry_unwinds=(),
+    )
+    lowered = lower_match_query(synthetic, params=params, allow_cross_relationship_row_where=False)
+    if lowered.row_where is not None or lowered.row_pre_filters:
+        _fail("second MATCH cannot carry additional row-level predicates")
+    alias_targets = _alias_target(lowered.query)
+
+    where_text_et = _where_clause_expr_text(constructor.where)
+    if where_text_et is None:
+        _fail("GRAPH WITH threshold requires a '<node>.<property> <op> <cutoff>' WHERE clause")
+    where_text = where_text_et.text
+    try:
+        prepared_where = _rewrite_param_expr(
+            where_text,
+            params=params,
+            field="graph_constructor",
+            line=where_text_et.span.line,
+            column=where_text_et.span.column,
+            allow_missing=False,
+        )
+        where_node = parse_expr(prepared_where)
+    except (GFQLExprParseError, GFQLValidationError) as exc:
+        _fail(f"GRAPH WITH threshold WHERE is not supported: {exc}")
+    parsed_op = _NODE_THRESHOLD_OPS.get(where_node.op) if isinstance(where_node, BinaryOp) else None
+    if parsed_op is None:
+        _fail(
+            "GRAPH WITH threshold WHERE must be a single '<node>.<property> <op> <cutoff>' "
+            "comparison (op in =, <>, <, <=, >, >=)"
+        )
+    assert isinstance(where_node, BinaryOp)
+    lhs, rhs = where_node.left, where_node.right
+    if (
+        isinstance(lhs, PropertyAccessExpr)
+        and isinstance(lhs.value, Identifier)
+        and isinstance(rhs, Identifier)
+        and rhs.name == cutoff_alias
+    ):
+        node_alias = lhs.value.name
+        target_property = lhs.property
+        op = parsed_op
+    elif (
+        isinstance(rhs, PropertyAccessExpr)
+        and isinstance(rhs.value, Identifier)
+        and isinstance(lhs, Identifier)
+        and lhs.name == cutoff_alias
+    ):
+        node_alias = rhs.value.name
+        target_property = rhs.property
+        op = _NODE_THRESHOLD_OP_INVERSE[parsed_op]
+    else:
+        _fail("GRAPH WITH threshold WHERE must compare a node property and the WITH cutoff alias")
+    if cutoff_alias in alias_targets or cutoff_alias == source_alias:
+        _fail("WITH cutoff alias must not shadow a MATCH alias")
+    target = alias_targets.get(node_alias)
+    if not isinstance(target, ASTNode):
+        _fail("GRAPH WITH threshold WHERE must reference a node alias from the second MATCH")
+
+    deferred = CompiledNodeAggregateThreshold(
+        alias=node_alias,
+        source_property=source_property,
+        target_property=target_property,
+        aggregate=aggregate,
+        op=op,
+        quantile=quantile,
+    )
+    residual = CompiledGraphResidualFilter(
+        alias=node_alias,
+        kind="node",
+        expr=where_text,
+        pre_filters=(),
+        deferred_node_threshold=deferred,
+    )
+    constructor_bound_ir = FrontendBinder().bind(synthetic, PlanContext(), strict_name_resolution=True)
+    (
+        constructor_logical_plan,
+        constructor_logical_plan_defer_reason,
+        constructor_logical_plan_defer_code,
+    ) = _logical_plan_route_for_query(
+        synthetic,
+        bound_ir=constructor_bound_ir,
+        params=params,
+        allow_unknown_match_aliases=True,
+    )
+    return CompiledCypherQuery(
+        Chain(lowered.query, where=lowered.where),
+        seed_rows=False,
+        execution_extras=_normalize_execution_extras(
+            CompiledCypherExecutionExtras(
+                logical_plan=constructor_logical_plan,
+                logical_plan_defer_reason=constructor_logical_plan_defer_reason,
+                logical_plan_defer_code=constructor_logical_plan_defer_code,
+            )
+        ),
+        graph_residual_filters=(residual,),
     )
 
 
@@ -8022,6 +8270,9 @@ def _compile_graph_constructor(
             line=constructor.span.line,
             column=constructor.span.column,
         )
+
+    if constructor.with_stage is not None:
+        return _compile_graph_constructor_with_threshold(constructor, params=params)
 
     if constructor.call is not None:
         # CALL-based constructor: compile the procedure call

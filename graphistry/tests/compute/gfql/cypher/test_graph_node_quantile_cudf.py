@@ -1,4 +1,4 @@
-"""Standalone cuDF public-query checks for graph-local nodeQuantile filters."""
+"""Standalone cuDF public-query checks for graph-scope percentileCont cutoff filters."""
 from __future__ import annotations
 
 from collections import Counter
@@ -6,7 +6,10 @@ import importlib.util
 import unittest
 
 
-QUERY = "GRAPH { MATCH (n)-[e]-(m) WHERE n.score >= nodeQuantile(n.score, $q) }"
+QUERY = (
+    "GRAPH { MATCH (s) WITH percentileCont(s.score, $q) AS cutoff "
+    "MATCH (n)-[e]-(m) WHERE n.score >= cutoff }"
+)
 
 
 def _run_query(scores, score_dtype, edges, q):
@@ -160,3 +163,135 @@ def test_cudf_node_quantile_auto_default_matches_pinned_probe_on_off() -> None:
         assert isinstance(got._nodes, cudf.DataFrame)
         assert isinstance(got._edges, cudf.DataFrame)
         assert _result_identity(got) == expected
+
+
+def _run_aggregate_query(query, columns, id_col, edges, params):
+    import cudf
+    import graphistry
+
+    nodes = cudf.DataFrame({
+        name: cudf.Series(values, dtype=dtype) for name, (values, dtype) in columns.items()
+    })
+    edge_frame = cudf.DataFrame({
+        "src": cudf.Series([edge[0] for edge in edges], dtype="int64"),
+        "dst": cudf.Series([edge[1] for edge in edges], dtype="int64"),
+    })
+    graph = graphistry.nodes(nodes, id_col).edges(edge_frame, "src", "dst")
+    result = graph.gfql(query, params=params, engine="cudf")
+    assert isinstance(result._nodes, cudf.DataFrame)
+    assert isinstance(result._edges, cudf.DataFrame)
+    return result
+
+
+@unittest.skipUnless(importlib.util.find_spec("cudf") is not None, "cuDF is not installed")
+def test_cudf_aggregate_max_equality_ties() -> None:
+    query = (
+        "GRAPH { MATCH (s) WITH max(s.score) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE n.score = cutoff }"
+    )
+    result = _run_aggregate_query(
+        query,
+        {"id": ([0, 1, 2], "int64"), "score": ([1.0, 3.0, 3.0], "float64")},
+        "id",
+        [(0, 1), (1, 2)],
+        {},
+    )
+    _assert_result(result, [1, 2], [0, 1, 2], [(0, 1), (1, 2)])
+
+
+@unittest.skipUnless(importlib.util.find_spec("cudf") is not None, "cuDF is not installed")
+def test_cudf_aggregate_stdev_vs_stdevp_target() -> None:
+    node_columns = {
+        "id": ([0, 1], "int64"),
+        "spread": ([0.0, 2.0], "float64"),
+        "score": ([1.2, 1.5], "float64"),
+    }
+    sample = _run_aggregate_query(
+        "GRAPH { MATCH (s) WITH stDev(s.spread) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
+        node_columns, "id", [(0, 1)], {},
+    )
+    pop = _run_aggregate_query(
+        "GRAPH { MATCH (s) WITH stDevP(s.spread) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE n.score >= cutoff }",
+        node_columns, "id", [(0, 1)], {},
+    )
+    _assert_result(sample, [1], [0, 1], [(0, 1)])
+    _assert_result(pop, [0, 1], [0, 1], [(0, 1)])
+
+
+@unittest.skipUnless(importlib.util.find_spec("cudf") is not None, "cuDF is not installed")
+def test_cudf_aggregate_reversed_operand_avg() -> None:
+    query = (
+        "GRAPH { MATCH (s) WITH avg(s.score) AS cutoff "
+        "MATCH (n)-[e]-(m) WHERE cutoff <= n.score }"
+    )
+    result = _run_aggregate_query(
+        query,
+        {"id": ([0, 1, 2], "int64"), "score": ([1.0, 2.0, 6.0], "float64")},
+        "id",
+        [(0, 1), (1, 2)],
+        {},
+    )
+    # avg = 3.0; cutoff <= score -> only node 2 (6.0)
+    _assert_result(result, [2], [1, 2], [(1, 2)])
+
+
+@unittest.skipUnless(importlib.util.find_spec("cudf") is not None, "cuDF is not installed")
+def test_cudf_graph_percentile_exact_integer_masks() -> None:
+    import operator
+    import cudf
+    import graphistry
+
+    # The observed rounded neighbors 4 and 8 must be present to detect mask drift.
+    base = 2**53
+    offsets = [1, 4, 5, 5, 5, 8, 9, 9, None]
+    values = [None if x is None else base + x for x in offsets]
+    nodes = cudf.DataFrame({"id": list(range(9)), "score": cudf.Series(values, dtype="int64")})
+    assert nodes["score"].to_arrow().to_pylist() == values
+    pairs = [(i, 8) for i in range(8)] + [(1, 8), (2, 8), (5, 8), (6, 8)]
+    edges = cudf.DataFrame({"src": [x for x, _ in pairs], "dst": [y for _, y in pairs]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    for q, lower, higher in [(0.25, 4, 5), (0.5, 5, 5), (0.75, 8, 9), (0.99, 9, 9)]:
+        for op, cmp, rank in [(">=", operator.ge, higher), ("<", operator.lt, higher),
+                              (">", operator.gt, lower), ("<=", operator.le, lower)]:
+            query = QUERY.replace(" >= ", " " + op + " ")
+            winners = {i for i, x in enumerate(offsets) if x is not None and cmp(x, rank)}
+            out = graph.gfql(query, engine="cudf", params={"q": q})
+            assert isinstance(out._nodes, cudf.DataFrame) and isinstance(out._edges, cudf.DataFrame)
+            ids = out._nodes["id"].to_arrow().to_pylist()
+            mask = out._nodes["n"].to_arrow().to_pylist()
+            expected_pairs = Counter(e for e in pairs if e[0] in winners)
+            assert sorted(ids) == sorted({i for e in expected_pairs for i in e}), (op, q)
+            assert mask == [i in winners for i in ids], (op, q)
+            actual = zip(out._edges["src"].to_arrow().to_pylist(), out._edges["dst"].to_arrow().to_pylist())
+            assert Counter(actual) == expected_pairs, (op, q)
+
+
+@unittest.skipUnless(importlib.util.find_spec("cudf") is not None, "cuDF is not installed")
+def test_cudf_graph_percentile_linear_neighbors() -> None:
+    import math
+    import cudf
+    import graphistry
+
+    for dtype, q, cutoff in [
+        ("float32", 0.125, 0.125),
+        ("float64", 0.125, float.fromhex("0x1.ffffffffffff0p-4")),
+        ("float32", 0.99, float.fromhex("0x1.134395199999ap+3")),
+        ("float64", 0.99, float.fromhex("0x1.134395810624dp+3")),
+    ]:
+        price = cudf.Series([-1.1, 8.7, None, None, None], dtype=dtype)
+        rating = [math.nextafter(cutoff, -math.inf), cutoff, cutoff, math.nextafter(cutoff, math.inf), None]
+        nodes = cudf.DataFrame({"id": list(range(5)), "price": price, "rating": cudf.Series(rating, dtype="float64")})
+        edges = cudf.DataFrame({"src": [0, 1, 1, 2, 3], "dst": [4] * 5})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+        for op, wins in [(">=", [1, 2, 3]), ("=", [1, 2])]:
+            query = ("GRAPH { MATCH (s) WITH percentileCont(s.price, $q) AS cutoff "
+                     "MATCH (n)-[e]-(m) WHERE n.rating " + op + " cutoff }")
+            out = graph.gfql(query, engine="cudf", params={"q": q})
+            assert isinstance(out._nodes, cudf.DataFrame) and isinstance(out._edges, cudf.DataFrame)
+            ids = out._nodes["id"].to_arrow().to_pylist()
+            assert sorted(ids) == wins + [4], (dtype, q, op)
+            assert out._nodes["n"].to_arrow().to_pylist() == [i in wins for i in ids]
+            actual = zip(out._edges["src"].to_arrow().to_pylist(), out._edges["dst"].to_arrow().to_pylist())
+            assert Counter(actual) == Counter((i, 4) for i in wins + [1])

@@ -37,7 +37,7 @@ def _rows(df):
     return columns, sorted(records.itertuples(index=False, name=None), key=repr)
 
 
-def test_df_to_engine_cudf_to_polars_drops_index_cpu(monkeypatch):
+def test_df_to_engine_cudf_to_polars_drops_index_cpu(monkeypatch, strict_requests):
     """A cuDF frame's row index is dropped; its rows and ``index`` property are not."""
     pl = pytest.importorskip("polars")
 
@@ -56,7 +56,8 @@ def test_df_to_engine_cudf_to_polars_drops_index_cpu(monkeypatch):
     _, edges = _sample_frames()
     survivors = edges.iloc[[0, 1, 3, 5]]  # non-default row index, parallel 1->2 edges
 
-    out = df_to_engine(FakeCuDFDataFrame(survivors), Engine.POLARS_GPU)
+    with strict_requests():
+        out = df_to_engine(FakeCuDFDataFrame(survivors), Engine.POLARS_GPU)
 
     assert isinstance(out, pl.DataFrame)
     assert out.columns == list(edges.columns)
@@ -104,3 +105,108 @@ def test_polars_gpu_off_engine_calls_match_pandas_columns(call_name, call_params
     assert isinstance(actual._edges, pl.DataFrame)
     assert _rows(actual._nodes) == _rows(expected._nodes)
     assert _rows(actual._edges) == _rows(expected._edges)
+
+
+@pytest.fixture
+def strict_requests(monkeypatch):
+    """Check GPU dispatch on CPU CI. This double cannot certify device execution."""
+    import importlib.util
+    import re
+    from contextlib import contextmanager
+    from graphistry.compute.gfql import lazy
+
+    pl = pytest.importorskip("polars")
+    original = pl.LazyFrame.collect
+    find = importlib.util.find_spec
+
+    @contextmanager
+    def capture(fail=False):
+        plans = []
+        previous = lazy.active_target()
+
+        def collect(lf, *args, **kwargs):
+            engine = kwargs.get("engine")
+            if not (lazy.active_target() == lazy.ExecutionTarget.GPU
+                    and isinstance(engine, pl.GPUEngine)
+                    and engine.config.get("raise_on_fail") is True
+                    and engine.config.get("executor") == "in-memory"):
+                pytest.fail("CPU or permissive collect in strict GPU path")
+            if fail:
+                plans.append("injected")
+                raise NotImplementedError("injected GPU rejection")
+            plan = lf.explain(optimized=True)
+            assert not re.search(r"\.(?:fma|fms|fsm)\(", plan), plan
+            plans.append(plan)
+            return original(lf)
+
+        with monkeypatch.context() as m:
+            m.setattr(importlib.util, "find_spec", lambda name, *a, **kw:
+                      object() if name == "cudf_polars" else find(name, *a, **kw))
+            m.setenv("GFQL_POLARS_GPU_EXECUTOR", "in-memory")
+            m.setattr(pl.LazyFrame, "collect", collect)
+            m.setattr(pl, "collect_all", lambda *a, **kw: pytest.fail("unguarded collect_all"))
+            yield plans
+        assert plans
+        assert lazy.active_target() == previous
+
+    return capture
+
+
+def test_gpu_conversion_restores_target_after_rejection(strict_requests):
+    pl = pytest.importorskip("polars")
+    frame = pl.DataFrame({"x": [float("nan"), None, 2.]})
+    with strict_requests(fail=True) as attempts:
+        with pytest.raises(NotImplementedError, match="injected GPU rejection"):
+            df_to_engine(frame, Engine.POLARS_GPU)
+    assert attempts == ["injected"]
+    with strict_requests():
+        result = df_to_engine(frame, Engine.POLARS_GPU)
+    assert result["x"].to_list() == [None, None, 2.]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_gpu_reverse_hop_nulls_and_order(strict_requests, deferred):
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": [3, 1, 3, 2, 4], "tag": ["a", "b", "c", "d", "e"]})
+    edges = pl.DataFrame({"src": [3, 1, 3, None, 4], "dst": [2, 2, 2, 2, None]})
+    seed = nodes.slice(3, 1)
+    if deferred:
+        nodes, edges, seed = nodes.lazy(), edges.lazy(), seed.lazy()
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    with strict_requests():
+        out = graph.hop(nodes=seed, target_wave_front=nodes, direction="reverse",
+                        hops=1, engine="polars-gpu")
+    assert out._nodes.rows() == [(3, "a"), (1, "b"), (2, "d")]
+    assert sorted(out._edges.select("src", "dst").rows()) == [(1, 2), (3, 2), (3, 2)]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("q, winners", [
+    (0., {0, 1}), (0.3125, {2}), (0.375, {3, 4}), (0.4375, {5}), (1., {6, 7}),
+])
+def test_gpu_graph_percentile_collisions_and_ties(strict_requests, deferred, q, winners):
+    pl = pytest.importorskip("polars")
+    key = "__gfql_threshold_key__"
+    prop = "__gfql_pct_from_low"
+    # Five observations. At positions 1.25, 1.5 and 1.75 the cutoffs are 3, 4 and 5.
+    nodes = pl.DataFrame({
+        "id": list(range(9)), "price": [2., 2., 6., 10., 10., None, None, None, float("nan")],
+        "rating": [2., 2., 3., 4., 4., 5., 10., 10., None],
+        key: list(range(9)), prop: list(range(10, 19)),
+    })
+    edges = pl.DataFrame({"src": list(range(8)), "dst": [8] * 8})
+    if deferred:
+        nodes, edges = nodes.lazy(), edges.lazy()
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = ("GRAPH { MATCH (s) WITH percentileCont(s.price, $q) AS cutoff "
+             "MATCH (n)-[e]-(m) WHERE n.rating = cutoff }")
+    with strict_requests() as plans:
+        out = graph.gfql(query, engine="polars-gpu", params={"q": q})
+    ids = out._nodes["id"].to_list()
+    assert sorted(ids) == sorted(winners | {8})
+    assert out._nodes["n"].to_list() == [i in winners for i in ids]
+    assert out._nodes[key].to_list() == ids
+    assert out._nodes[prop].to_list() == [i + 10 for i in ids]
+    assert out._nodes["price"].to_list()[ids.index(8)] is None
+    assert sorted(out._edges.select("src", "dst").rows()) == sorted((i, 8) for i in winners)
+    assert sum("__gfql_threshold_value__" in plan for plan in plans) == 1

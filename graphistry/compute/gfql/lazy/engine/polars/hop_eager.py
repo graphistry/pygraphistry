@@ -46,6 +46,9 @@ def _dedup_output_node_rows(
     emits one. Guarded on ``out_edges`` exactly as pandas guards its drop_duplicates."""
     if out_edges.height == 0:
         return out_nodes
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect_active
+    if active_target() == ExecutionTarget.GPU:
+        return collect_active(out_nodes.lazy().unique(subset=[node_col], keep="first", maintain_order=True))
     return out_nodes.unique(subset=[node_col], keep="first", maintain_order=True)
 
 
@@ -340,10 +343,12 @@ def hop_polars(
     if target_wave_front is not None and nodes is None:
         raise ValueError("target_wave_front requires nodes to target against (for intermediate hops)")
 
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+    wave_engine = Engine.POLARS_GPU if active_target() == ExecutionTarget.GPU else Engine.POLARS
     if nodes is not None:
-        nodes = df_to_engine(nodes, Engine.POLARS)
+        nodes = df_to_engine(nodes, wave_engine)
     if target_wave_front is not None:
-        target_wave_front = df_to_engine(target_wave_front, Engine.POLARS)
+        target_wave_front = df_to_engine(target_wave_front, wave_engine)
 
     g = ensure_nodes_polars(self)
 
@@ -365,12 +370,15 @@ def hop_polars(
     # resolved_max_hops comes from the shared resolver above (None == run-to-closure).
     FROM, TO, NID, EID, edges_idx, synth_eid, node_dtype = _hop_setup_columns(
         edges, all_nodes, node_col, g._edge)
-    edges_idx = drop_null_endpoint_edges(edges_idx, src, dst)
 
     serves_single_bounded_hop = (
         not to_fixed_point and resolved_max_hops == 1
         and not (label_node_hops is not None or label_edge_hops is not None or label_seeds)
         and not (min_hops is not None and min_hops > 1 and direction in ("forward", "reverse")))
+
+    gpu_single = serves_single_bounded_hop and active_target() == ExecutionTarget.GPU
+    if not gpu_single:
+        edges_idx = drop_null_endpoint_edges(edges_idx, src, dst)
 
     has_nodes = self._nodes is not None
     if has_nodes and not serves_single_bounded_hop:
@@ -378,7 +386,7 @@ def hop_polars(
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
             edges_idx, src, dst, node_dtype, resolvable_ids)
 
-    if (serves_single_bounded_hop and nodes is not None and has_nodes
+    if (serves_single_bounded_hop and not gpu_single and nodes is not None and has_nodes
             and _single_pass_can_pay(all_nodes.height)
             and source_node_match is None and destination_node_match is None and target_wave_front is None):
         narrow = _single_hop_checking_matched_nodes(
@@ -386,8 +394,6 @@ def hop_polars(
             return_as_wave_front)
         if narrow is not None:
             return narrow
-
-    pairs = _build_hop_pairs(edges_idx, direction, src, dst, node_dtype, FROM, TO, EID)
 
     def _idframe(df: "pl.DataFrame", col: str) -> "pl.DataFrame":
         return df.select(pl.col(col).cast(node_dtype).alias(NID)).unique()
@@ -430,6 +436,8 @@ def hop_polars(
         if allowed_source_lf is not None:
             frontier_lf = frontier_lf.join(allowed_source_lf, on=NID, how="semi")
         edges_lf = edges_idx.lazy()
+        if gpu_single:
+            edges_lf = drop_null_endpoint_edges(edges_lf, src, dst)
         pairs_lf = _build_hop_pairs(edges_lf, direction, src, dst, node_dtype, FROM, TO, EID)
         hop_edges_lf = pairs_lf.join(frontier_lf.rename({NID: FROM}), on=FROM, how="semi")
         if node_ids_lf is not None and target_final_lf is None:  # a target destination is already known
@@ -457,6 +465,7 @@ def hop_polars(
         out_nodes_c = _dedup_output_node_rows(out_nodes_c, out_edges_c, node_col)
         return g.nodes(out_nodes_c, node_col).edges(out_edges_c, src, dst)
 
+    pairs = _build_hop_pairs(edges_idx, direction, src, dst, node_dtype, FROM, TO, EID)
     allowed_source = None
     if source_node_match is not None:
         source_filter_domain = all_nodes

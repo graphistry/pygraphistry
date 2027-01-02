@@ -483,7 +483,7 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
         # import (lazy/... never imports Engine at module load -> no cycle)
         from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
         if isinstance(df, pl.DataFrame):
-            return _pl_nan_to_null(df)
+            return _pl_nan_to_null(df, gpu=engine == Engine.POLARS_GPU)
         if isinstance(df, pl.LazyFrame):
             # Collect via the target-aware lazy collect so the executor knobs apply:
             # engine=POLARS_GPU collects on the cudf-polars GPU executor (gpu_executor()),
@@ -494,12 +494,12 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
             from graphistry.compute.gfql.lazy import collect as _lazy_collect, target_mode, ExecutionTarget
             _tgt = ExecutionTarget.GPU if engine == Engine.POLARS_GPU else ExecutionTarget.CPU
             with target_mode(_tgt):
-                return _pl_nan_to_null(_lazy_collect(df))
+                return _pl_nan_to_null(_lazy_collect(df), gpu=engine == Engine.POLARS_GPU)
         if isinstance(df, pa.Table):
             # ``pl.from_arrow`` is declared ``DataFrame | Series`` because polars cannot
             # overload it on the pyarrow input type (see polars/convert/general.py); a
             # ``pa.Table`` in always yields a DataFrame, so the Series arm is unreachable here.
-            return _pl_nan_to_null(pl.from_arrow(df))
+            return _pl_nan_to_null(pl.from_arrow(df), gpu=engine == Engine.POLARS_GPU)
         pl_validate: ValidationParam = 'strict' if validate is None else validate
         if isinstance(df, pd.DataFrame):
             return _pl_from_pandas(df, validate=pl_validate, warn=warn)
@@ -513,7 +513,7 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
             import cudf
             if isinstance(df, cudf.DataFrame):
                 # see the pa.Table branch above for the from_arrow union
-                return _pl_nan_to_null(pl.from_arrow(df.to_arrow(preserve_index=False)))
+                return _pl_nan_to_null(pl.from_arrow(df.to_arrow(preserve_index=False)), gpu=engine == Engine.POLARS_GPU)
         # dask/spark and anything else: route through pandas
         return _pl_from_pandas(df_to_engine(df, Engine.PANDAS), validate=pl_validate, warn=warn)
     raise ValueError(f'Only engines pandas/cudf/dask/polars supported, got: {engine}')
