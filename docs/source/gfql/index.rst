@@ -1,9 +1,35 @@
-GFQL: The Dataframe-Native Graph Query Language
-===============================================
+GFQL: Graph query language and algorithms for dataframes
+========================================================
 
 Run Cypher or Python queries directly on your dataframes without a graph database.
 Install both GFQL and PyGraphistry with ``pip install gfql``.
 If you already use PyGraphistry, call ``g.gfql(...)`` on your existing graph.
+
+**From 20 rows to 1.8 billion edges.** GFQL optimizes queries and graph
+algorithms for CPUs and GPUs. In :doc:`single-machine benchmarks <benchmark_graphframes>`,
+a one-hop query on CPU took under a second on 117 million edges and a few
+seconds on 1.8 billion. On the 117-million-edge graph, GPU PageRank also
+finished in seconds.
+
+**Find friends of friends.** The only two-hop path from Ada is **Ada → Ben → Dee**.
+
+.. code-block:: python
+
+   import graphistry
+   import pandas as pd
+
+   df = pd.DataFrame({
+       "src": ["Ada", "Ada", "Ben"],
+       "dst": ["Ben", "Cam", "Dee"],
+   })
+   g = graphistry.edges(df, "src", "dst")
+   result = g.gfql("""
+       MATCH (a {id: 'Ada'})-[]->(b)-[]->(c)
+       RETURN c.id AS friend
+   """)
+   print(result._nodes["friend"].tolist())
+
+The query prints ``['Dee']``. Return ``b.id`` instead of ``c.id`` to see who connects Ada to Dee.
 
 GFQL accepts two syntaxes. The Python chain syntax composes ``n()`` and ``e()``
 steps. For :doc:`Cypher <cypher>`, pass the query directly to ``g.gfql()``.
