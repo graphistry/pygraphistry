@@ -2639,8 +2639,8 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
     return _rewrap(g, table.sort(exprs, descending=descending, nulls_last=nulls_last))
 
 
-# Native aggs: count/sum/avg/min/max/count_distinct/collect/collect_distinct; stdev/percentile
-# etc. return None → caller declines (NIE).
+# Shared agg helper: row ops + graph threshold stdev/stdevp; group_by_polars declines
+# stdev/stdevp for row groups; other unsupported funcs return None → caller declines (NIE).
 def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str,
               schema: Optional[Mapping[str, "pl.DataType"]] = None,
               is_all_null: Optional[Callable[[str], bool]] = None,
@@ -2990,6 +2990,9 @@ def group_by_polars(
         alias = str(spec[0])
         output_aliases.append(alias)
         func = str(spec[1])
+        if func.lower() in ("stdev", "stdevp"):
+            _group_by_decline()
+            return None
         expr = spec[2] if len(spec) == 3 else None
         if isinstance(expr, str) and expr not in cols and not (func.lower() == "count" and expr == "*"):
             source_expr = expr
