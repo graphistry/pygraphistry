@@ -24,6 +24,8 @@ Similar to [SQLite](https://www.sqlite.org/testing.html) and [LLVM](https://llvm
 
 We plan to offer approved external contributors the option to collaborate on selected private resources under a separate contributor agreement. Private access is not required to contribute to the public project, and public GFQL code and binaries remain open source (BSD-3), including for commercial use. We aim to publish reproducible benchmarks supporting our public performance claims.
 
+Reviewing a GFQL change that argues two plans return the same rows? [Reviewer exercise: the weaker theorem](https://github.com/graphistry/pygraphistry/blob/develop/docs/contributing/gfql-lean-weaker-theorem-exercise.md) is a small example of a proof that is correct but answers an easier question, and the three checks that catch it.
+
 ## Changing development tools
 
 Prefer the tool’s existing settings. For example, put a lint rule in the linter configuration
