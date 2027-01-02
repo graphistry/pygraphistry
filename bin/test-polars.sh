@@ -414,6 +414,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_optional_match_whole_node_columns_3064.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_return_order_2968.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_named_like_property_2984.py
+    graphistry/tests/compute/gfql/cypher/test_projection_reuses_a_name.py
     # #2795 user columns ending in _x/_y: the polars params only run here
     graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py
     # #2797 exact mixed numeric IDs: the module needs polars, so it only runs here

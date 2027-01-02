@@ -125,6 +125,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `g.collapse(node="a", column="k", attribute=1)` now preserves isolated nodes and the final bindings when a filter leaves an empty edge table (#3295).
 
 - **GFQL indexes on Polars keep the dataset ID** (#3283): adding a local index to unchanged Polars tables, for example `g.gfql_index_all(engine="polars")`, no longer clears `g._dataset_id`, the URL and the file IDs. They are still cleared when a table is converted or its `NaN` values become null.
+- **GFQL Cypher projection that reuses a name** (#3021): `MATCH (n) WITH n.team AS team, n.age AS age RETURN team, count(age) AS age` failed with `LogicalPlan verification failed`, as did any `WITH` or `RETURN` that gave the name of an incoming column to a count, a constant or another value that is never null. These queries now return their result.
 
 ### Docs
 

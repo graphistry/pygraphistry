@@ -334,9 +334,18 @@ class LogicalPlanner:
             columns={
                 alias: logical_type
                 for alias, logical_type in schema.columns.items()
-                if alias not in input_columns or type(input_columns[alias]) is type(logical_type)
+                if alias not in input_columns or cls._may_be_same_column(input_columns[alias], logical_type)
             }
         )
+
+    @staticmethod
+    def _may_be_same_column(input_type: LogicalType, output_type: LogicalType) -> bool:
+        """Whether an output can be the input column of its name: a projection keeps the kind and nullability of those."""
+        if type(input_type) is not type(output_type):
+            return False
+        if isinstance(input_type, ScalarType) and isinstance(output_type, ScalarType):
+            return output_type.nullable or not input_type.nullable
+        return True
 
     @staticmethod
     def _first_node_label(*, var_names: Iterable[str], vars_by_name: Mapping[str, BoundVariable]) -> str:
