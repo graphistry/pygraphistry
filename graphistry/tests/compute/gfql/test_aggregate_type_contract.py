@@ -910,3 +910,86 @@ def test_numeric_only_aggregation_set_covers_both_spellings():
     assert set(GFQL_GROUPBY_AGG_METHODS) - GFQL_NUMERIC_ONLY_AGGREGATIONS == {
         "count", "count_distinct", "min", "max"
     }
+
+
+# --------------------------------------------------------------------------------------
+# 32-bit integer sums (#3345): every input fits, only the total does not
+# --------------------------------------------------------------------------------------
+
+# (dtype, west values, west total): each value fits the 32-bit dtype, the west total does not.
+_WIDE_SUM_CASES = [
+    ("int32", [2_000_000_000, 1_000_000_000], 3_000_000_000),
+    ("uint32", [4_000_000_000, 1_000_000_000], 5_000_000_000),
+    ("Int32", [2_000_000_000, 1_000_000_000], 3_000_000_000),
+    ("UInt32", [4_000_000_000, 1_000_000_000], 5_000_000_000),
+]
+
+
+def _wide_sum_graph(dtype, west):
+    nodes = pd.DataFrame({
+        "id": [1, 2, 3],
+        "region": ["west", "west", "east"],
+        "v": pd.Series(west + [900], dtype=dtype),
+    })
+    edges = pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 1]})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("dtype,west,total", _WIDE_SUM_CASES)
+def test_sum_over_32bit_integers_does_not_wrap(engine, dtype, west, total):
+    """Polars sums Int32/UInt32 in their own width and wraps silently, which reorders the groups
+    under ``ORDER BY total DESC``; pandas accumulates in 64 bits. Grouped and global sums."""
+    _require_engine(engine)
+    g = _wide_sum_graph(dtype, west)
+    grouped = g.gfql(
+        "MATCH (n) RETURN n.region AS region, sum(n.v) AS total ORDER BY total DESC",
+        engine=engine)._nodes
+    assert [(row["region"], row["total"]) for row in _rows(grouped)] == [
+        ("west", total), ("east", 900)]
+    single = g.gfql("MATCH (n) RETURN sum(n.v) AS total", engine=engine)._nodes
+    assert [row["total"] for row in _rows(single)] == [total + 900]
+
+
+def _wide_sum_fast_path_graph(dtype, west):
+    nodes = pd.DataFrame({
+        "id": [0, 1, 2, 10, 11],
+        "node_type": ["Person"] * 3 + ["City"] * 2,
+        "v": pd.Series(west + [900, 0, 0], dtype=dtype),
+        "allnull": [None] * 5,
+        "city": [None] * 3 + ["LA", "NYC"],
+    })
+    edges = pd.DataFrame({"s": [0, 1, 2], "d": [11, 11, 10], "rel": ["LIVES_IN"] * 3})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("dtype,west,total", _WIDE_SUM_CASES)
+@pytest.mark.parametrize("extra", ["", "sum(p.allnull) AS z, "])
+def test_fast_path_sum_over_32bit_integers_does_not_wrap(engine, dtype, west, total, extra):
+    """The grouped fast path has its own polars sum in the fused lane and in the eager twin
+    (an all-null input declines the fused lane), so both must widen before summing."""
+    _require_engine(engine)
+    query = (_BOOL_FAST_PATH_HEAD + extra + "sum(p.v) AS total ORDER BY total DESC")
+    entered, got = _run_watching_fast_path(_wide_sum_fast_path_graph(dtype, west), query, engine)
+    assert entered, "fast path not engaged -- this lane would not be exercising its sum"
+    assert got[0] == "ok", got
+    cells = {dict(row)["city"]: dict(row)["total"] for row in got[1]}
+    assert cells == {"NYC": ("num", float(total)), "LA": ("num", 900.0)}, cells
+
+
+def test_polars_sum_widens_only_the_32bit_integer_inputs():
+    """Polars already sums Int8/Int16/UInt8/UInt16 to Int64; Int32 and UInt32 keep their width."""
+    from graphistry.compute.gfql.agg_types import polars_sum_agg
+
+    frame = pl.DataFrame({
+        "i32": pl.Series([2_000_000_000, 1_000_000_000], dtype=pl.Int32),
+        "u32": pl.Series([4_000_000_000, 1_000_000_000], dtype=pl.UInt32),
+        "i64": pl.Series([1, 2], dtype=pl.Int64),
+        "f32": pl.Series([1.5, 2.5], dtype=pl.Float32),
+    })
+    out = frame.select(
+        polars_sum_agg(pl.col(name), frame.schema[name], name) for name in frame.columns)
+    assert dict(out.schema) == {
+        "i32": pl.Int64, "u32": pl.UInt64, "i64": pl.Int64, "f32": pl.Float32}
+    assert out.row(0) == (3_000_000_000, 5_000_000_000, 3, 4.0)

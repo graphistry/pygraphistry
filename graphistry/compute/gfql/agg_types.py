@@ -126,9 +126,10 @@ def polars_agg_result_cast(func: str, input_dtype: "Optional[pl.DataType]") -> "
 
     Polars answers EVERY ``count()`` with ``UInt32`` and ``sum()`` over ``Boolean`` with ``UInt32``,
     where pandas and cuDF answer ``int64`` -- the values agree and the return types do not, which is
-    the divergence class the aggregate type contract exists to close. Every OTHER numeric input
-    already sums to ``Int64``/``Float64``/``Duration`` on polars, so the ``sum`` half of this cast
-    can only fire on a boolean column; the ``count`` half is input-independent on both sides.
+    the divergence class the aggregate type contract exists to close. ``Int32``/``UInt32`` sums are
+    widened on their INPUT by ``polars_sum_agg`` instead, since a cast after the sum is too late,
+    so the ``sum`` half of this cast can only fire on a boolean column; the ``count`` half is
+    input-independent on both sides.
     """
     import polars as pl
 
@@ -147,6 +148,18 @@ def polars_conform_agg_dtype(expr: "pl.Expr", func: str, input_dtype: "Optional[
     if func == "sum" and input_dtype == pl.Boolean:
         expr = expr.fill_null(0)
     return expr.cast(target).alias(alias)  # hygiene-ok: explicit-cast -- polars dtype conversion
+
+
+def polars_sum_agg(col: "pl.Expr", input_dtype: "Optional[pl.DataType]", alias: str) -> "pl.Expr":
+    """``sum`` without 32-bit wraparound: polars keeps ``Int32``/``UInt32`` sums in their input
+    width and wraps silently, where pandas accumulates in 64 bits."""
+    import polars as pl
+
+    if input_dtype is not None and input_dtype == pl.Int32:
+        col = col.cast(pl.Int64)  # hygiene-ok: explicit-cast -- polars dtype conversion
+    elif input_dtype is not None and input_dtype == pl.UInt32:
+        col = col.cast(pl.UInt64)  # hygiene-ok: explicit-cast -- polars dtype conversion
+    return polars_conform_agg_dtype(col.sum(), "sum", input_dtype, alias)
 
 
 def polars_all_null_agg_literal(func: str, alias: str) -> "pl.Expr":

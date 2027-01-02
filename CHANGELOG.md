@@ -72,6 +72,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
+- On Polars, GFQL `sum()` over an `Int32` or `UInt32` column no longer wraps around when the total exceeds 32 bits; it sums in `Int64` or `UInt64`, so `MATCH (n) RETURN n.region AS region, sum(n.v) AS total ORDER BY total DESC` ranks groups the same as pandas (#3345).
 - **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
 
 ### Changed
