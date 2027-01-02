@@ -8,8 +8,9 @@
    :width: 200px
    :align: center
 
-Query dataframes in Cypher or Python, from 20 edges to :doc:`nearly 2 billion <benchmark_graphframes>`.
-GFQL runs vectorized operations on CPU or GPU.
+Follow transactions in your dataframes with Cypher or Python. No graph database required.
+GFQL vectorizes queries on CPU or GPU, starting with 20 edges.
+A one-hop CPU query ran on a graph with :doc:`nearly 2 billion edges in seconds <benchmark_graphframes>`.
 
 Choose a Python package
 -----------------------
