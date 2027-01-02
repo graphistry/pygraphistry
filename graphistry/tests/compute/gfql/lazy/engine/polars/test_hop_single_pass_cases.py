@@ -144,6 +144,14 @@ def test_endpoint_match_keeps_the_general_plan(match, edges, monkeypatch):
 
 
 @pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("direction, seed", [("forward", 0), ("reverse", 1), ("undirected", 0)])
+def test_range_from_zero_keeps_the_start_node(direction, seed, monkeypatch):
+    graph = _graph([0, 1, 90, 91], [(0, 1)] + PAD, kind=["x", "y", "z", "z"])
+    out = _wave(graph, _seeds([seed]), monkeypatch, direction=direction, min_hops=0)
+    assert sorted(out._nodes.rows()) == sorted({0: "x", 1: "y", seed: None}.items())
+
+
+@pytest.mark.route_engaged(ROUTE)
 def test_empty_seed_set(monkeypatch):
     out = _wave(_graph([0, 1, 90, 91], [(0, 1)] + PAD), _seeds([]), monkeypatch)
     assert out._edges.height == 0 and out._nodes.height == 0

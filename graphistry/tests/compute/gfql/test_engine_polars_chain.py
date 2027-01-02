@@ -1795,3 +1795,49 @@ def test_consecutive_forward_steps_keep_all_edges_polars():
     g = graphistry.edges(edges, 's', 'd').nodes(nodes, 'id')
     out = g.gfql([n({'id': 1}), e_forward(), e_forward()], engine='polars')
     assert sorted(out._edges['eid'].to_list()) == [10, 11]
+
+
+@pytest.mark.parametrize("direction,ctor,seed", [
+    ("forward", e_forward, 1),
+    ("reverse", e_reverse, 2),
+    ("undirected", e_undirected, 1),
+])
+@pytest.mark.parametrize("max_hops", [1, 2])
+def test_polars_chain_min_hops_zero_end_alias_keeps_start_node(direction, ctor, seed, max_hops):
+    """#3059: min_hops=0 keeps the start node in the terminal alias across all directions."""
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"s": [1, 0], "d": [0, 2]})
+    g_pd = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    g_pl = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+    ch = [n({"id": seed}), ctor(min_hops=0, max_hops=max_hops), n(name="end")]
+
+    gp = g_pd.gfql(ch, engine="pandas")
+    gl = g_pl.gfql(ch, engine="polars")
+
+    assert _nset(gp) == _nset(gl)
+    assert _eset(gp) == _eset(gl)
+    assert _named(gp, "end") == _named(gl, "end")
+    assert seed in _named(gl, "end")
+
+
+@pytest.mark.parametrize("direction,ctor,seed,seed_kind", [
+    ("forward", e_forward, 1, "y"),
+    ("reverse", e_reverse, 2, "z"),
+    ("undirected", e_undirected, 1, "y"),
+])
+@pytest.mark.parametrize("max_hops", [1, 2])
+def test_polars_chain_min_hops_zero_downstream_attr_filter_parity(direction, ctor, seed, seed_kind, max_hops):
+    """#3059: downstream node-attribute filter after min_hops=0 matches pandas parity."""
+    nodes = pd.DataFrame({"id": [0, 1, 2], "k": ["x", "y", "z"]})
+    edges = pd.DataFrame({"s": [1, 0], "d": [0, 2]})
+    g_pd = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    g_pl = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+
+    for end_kind in (seed_kind, "x"):
+        ch = [n({"id": seed}), ctor(min_hops=0, max_hops=max_hops), n({"k": end_kind}, name="end")]
+        gp = g_pd.gfql(ch, engine="pandas")
+        gl = g_pl.gfql(ch, engine="polars")
+        assert _nset(gp) == _nset(gl)
+        assert _eset(gp) == _eset(gl)
+        assert _named(gp, "end") == _named(gl, "end")
+        assert _node_attrs(gp) == _node_attrs(gl)

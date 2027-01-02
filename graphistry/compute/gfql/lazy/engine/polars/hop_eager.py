@@ -127,6 +127,20 @@ def _keep_edges_with_both_endpoints_resolvable(
     return edges_idx.filter(_resolvable(src) & _resolvable(dst))
 
 
+def _null_attribute_stubs(
+    stub_ids: "PolarsT", all_nodes: "pl.DataFrame", node_col: str,
+) -> "PolarsT":
+    """Build ID-only rows with NULL non-id attributes matching ``all_nodes``'s schema."""
+    import polars as pl
+    null_cols = [
+        pl.lit(None, dtype=all_nodes.schema[c]).alias(c)
+        for c in all_nodes.columns if c != node_col
+    ]
+    if null_cols:
+        stub_ids = stub_ids.with_columns(null_cols)
+    return stub_ids.select(all_nodes.columns)
+
+
 #: A match on more than one edge in this many keeps the filter on both ends.
 SINGLE_PASS_MIN_EDGES_PER_MATCH = 16
 #: Evenly spaced edge rows read to see a wide match before every edge is tested.
@@ -158,6 +172,7 @@ def _single_pass_sample_is_wide(keys: "pl.Series", ids: "pl.Series", *more_keys:
 def _single_hop_checking_matched_nodes(
     g: Plottable, edges_idx: "pl.DataFrame", seeds: "pl.DataFrame", all_nodes: "pl.DataFrame",
     direction: Direction, node_dtype: "pl.DataType", synth_eid: Optional[str], return_as_wave_front: bool,
+    stub_unreached_ends: bool,
 ) -> Optional[Plottable]:
     """One bounded seeded hop that reads the node table once: filter edges by the seeds, fetch the nodes those
     edges name, drop edges with an end that was not found. None where the general plan should run."""
@@ -226,6 +241,11 @@ def _single_hop_checking_matched_nodes(
             ends_found.append(kept.filter(from_dst).get_column(src))
     needed = pl.concat([end.cast(node_dtype) for end in ends_found]).unique()
     out_nodes = found.filter(is_in_ids(pl.col(node_col), needed))
+    if stub_unreached_ends:
+        kept_ends = pl.concat([kept.get_column(end).cast(node_dtype) for end in (src, dst)])
+        unreached = is_in_ids(pl.col(node_col), kept_ends) & ~is_in_ids(pl.col(node_col), needed)
+        stubs = _null_attribute_stubs(found.filter(unreached).select(node_col), all_nodes, node_col)
+        out_nodes = pl.concat([out_nodes, stubs], how="vertical_relaxed")
     if synth_eid is not None:
         kept = kept.drop(synth_eid)
     return g.nodes(_dedup_output_node_rows(out_nodes, kept, node_col), node_col).edges(kept, src, dst)
@@ -242,16 +262,13 @@ def _min_hops_labeled_node_output(
     downstream attribute filter rejects those source-side endpoints (fuzz seed-48: reverse n5/n7,
     kind->NaN, dropped by `kind=y`). Used ONLY under min_hops_label_policy; a direct hop takes the
     plain full-attr join, matching pandas' un-labeled direct hop (hop.py:978-983)."""
-    import polars as pl
     full = all_nodes.join(
         needed.join(labeled, on=NID, how="semi").rename({NID: node_col}), on=node_col, how="semi")
     stub_ids = needed.join(labeled, on=NID, how="anti").rename({NID: node_col})
     if stub_ids.height == 0:
         return full
-    stub = stub_ids.with_columns(
-        [pl.lit(None, dtype=all_nodes.schema[c]).alias(c) for c in all_nodes.columns if c != node_col]
-    ).select(all_nodes.columns)
-    return pl.concat([full, stub], how="vertical_relaxed")
+    import polars as pl
+    return pl.concat([full, _null_attribute_stubs(stub_ids, all_nodes, node_col)], how="vertical_relaxed")
 
 
 def hop_polars(
@@ -378,12 +395,17 @@ def hop_polars(
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
             edges_idx, src, dst, node_dtype, resolvable_ids)
 
+    # As in pandas, a range from 0 keeps seeds that have a retained edge; unreached ones get null attributes.
+    has_wavefront_seeds = return_as_wave_front and nodes is not None
+    strip_wavefront_seeds = has_wavefront_seeds and _resolved_min_hops >= 1
+    zero_min_wavefront = has_wavefront_seeds and _resolved_min_hops == 0
+
     if (serves_single_bounded_hop and nodes is not None and has_nodes
             and _single_pass_can_pay(all_nodes.height)
             and source_node_match is None and destination_node_match is None and target_wave_front is None):
         narrow = _single_hop_checking_matched_nodes(
             g, edges_idx, nodes, all_nodes, checked_direction, node_dtype, EID if synth_eid else None,
-            return_as_wave_front)
+            return_as_wave_front, zero_min_wavefront)
         if narrow is not None:
             return narrow
 
@@ -449,10 +471,17 @@ def hop_polars(
         needed_lf = (dest_lf if return_as_wave_front else pl.concat(
             [hop_edges_lf.select(pl.col(FROM).alias(NID)), dest_lf],
             how="vertical_relaxed").unique(subset=[NID]))
-        if not (return_as_wave_front and nodes is not None):
+        if not has_wavefront_seeds:
             endpoints_lf = endpoint_ids(out_edges_lf, src, dst, NID, node_dtype).unique(subset=[NID])
             needed_lf = pl.concat([needed_lf, endpoints_lf], how="vertical_relaxed").unique(subset=[NID])
         out_nodes_lf = all_nodes.lazy().join(needed_lf.rename({NID: node_col}), on=node_col, how="semi")
+        if zero_min_wavefront:
+            endpoints_lf = endpoint_ids(out_edges_lf, src, dst, NID, node_dtype).unique(subset=[NID])
+            stub_ids_lf = endpoints_lf.join(needed_lf, on=NID, how="anti").rename({NID: node_col})
+            out_nodes_lf = pl.concat(
+                [out_nodes_lf, _null_attribute_stubs(stub_ids_lf, all_nodes, node_col)],
+                how="vertical_relaxed",
+            )
         out_edges_c, out_nodes_c = collect_all([out_edges_lf, out_nodes_lf])
         out_nodes_c = _dedup_output_node_rows(out_nodes_c, out_edges_c, node_col)
         return g.nodes(out_nodes_c, node_col).edges(out_edges_c, src, dst)
@@ -667,7 +696,7 @@ def hop_polars(
         out_edges = out_edges.drop(EID)
 
     # Same rule as the pandas/cuDF hop (seed_rediscovery): keep a seed only on edge-disjoint reach.
-    if (direction == "undirected" and return_as_wave_front and nodes is not None
+    if (direction == "undirected" and strip_wavefront_seeds
             and not (not to_fixed_point and resolved_max_hops is not None
                      and resolved_max_hops <= 1)):
         from .seed_rediscovery import rediscovered_seed_ids
@@ -676,15 +705,18 @@ def hop_polars(
         if dropped_seeds.height > 0:
             visited_nodes = visited_nodes.join(dropped_seeds, on=NID, how="anti")
 
-    # Final node set: reached ∪ (edge endpoints, unless wavefront-with-seeds).
+    # Final node set: reached ∪ (edge endpoints, unless wavefront-with-seeds and min_hops >= 1).
+    reached_nodes = visited_nodes
     needed = visited_nodes
-    materialize_endpoints = not (return_as_wave_front and nodes is not None)
+    materialize_endpoints = not strip_wavefront_seeds
     if out_edges.height > 0 and materialize_endpoints:
         endpoints = endpoint_ids(out_edges, src, dst, NID, node_dtype).unique(subset=[NID])
         needed = pl.concat([needed, endpoints], how="vertical_relaxed").unique(subset=[NID])
 
     if min_hops_active and reached_for_attrs is not None and nodes is not None and min_hops_label_policy:
         out_nodes = _min_hops_labeled_node_output(all_nodes, needed, reached_for_attrs, node_col, NID)
+    elif zero_min_wavefront:
+        out_nodes = _min_hops_labeled_node_output(all_nodes, needed, reached_nodes, node_col, NID)
     else:
         out_nodes = all_nodes.join(needed.rename({NID: node_col}), on=node_col, how="semi")
     out_nodes = _dedup_output_node_rows(out_nodes, out_edges, node_col)
