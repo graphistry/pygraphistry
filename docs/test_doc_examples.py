@@ -24,17 +24,25 @@ Markdown (HTML comment before the fenced block):
     ```
 
 Unmarked blocks are auto-skipped if they contain GPU/remote/file-IO
-patterns (see SKIP_PATTERNS). All other unmarked blocks must pass.
+patterns (see SKIP_PATTERNS and FILE_IO_SKIP_PATTERNS). All other unmarked
+blocks must pass. Docs listed in SAMPLE_FILE_DOCS run inside a temporary
+directory holding tiny sample data files (``edges.parquet``, ``nodes.csv``,
+...), so plain reader snippets such as ``pl.scan_parquet('edges.parquet')``
+execute as written.
 
 Run locally:
     uv run --no-project --with python-igraph --with lark -- pytest docs/test_doc_examples.py -v
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
-from typing import List, Literal, Optional, Tuple, cast
+from typing import Iterator, List, Literal, Optional, Tuple, cast
 
 import pytest
 
@@ -44,16 +52,88 @@ GFQL_DOCS = Path(__file__).resolve().parent / "source" / "gfql"
 # Auto-skip: blocks containing these are infrastructure-untestable
 # ---------------------------------------------------------------------------
 SKIP_PATTERNS = [
-    "cudf", "cugraph", 'engine="cudf"', "engine='cudf'",
+    "cudf", "cugraph", 'engine="cudf"', "engine=\'cudf\'",
     "gfql_remote", "upload()", "python_remote",
     "chain_remote", ".plot()", ".register(",
     "graphviz", "umap", "dbscan", "featurize",
     "RGCN", "dgl", "torch",
-    "read_csv(", "read_json(", "read_parquet(",
     "neo4j.GraphDatabase", "pymongo", "sqlalchemy",
     "flask", "Flask", "PlottableValidator",
     "compute_cugraph",
 ]
+
+# File-IO blocks are only runnable for docs whose sample input files we generate
+# (see SAMPLE_FILE_DOCS); everywhere else they are auto-skipped as before.
+FILE_IO_SKIP_PATTERNS = [
+    "read_csv(", "read_json(", "read_parquet(", "scan_parquet(",
+]
+
+# ---------------------------------------------------------------------------
+# Sample data files for file-loading docs
+# ---------------------------------------------------------------------------
+# Docs that load sample data (``edges.parquet``, ``nodes.csv``, ...) execute in a
+# temporary working directory containing tiny generated copies of those files, so
+# reader snippets like ``pd.read_parquet('edges.parquet')`` or
+# ``pl.scan_parquet('edges.parquet')`` run exactly as written in the prose.
+SAMPLE_FILE_DOCS = {"loading_graph_data.rst"}
+
+# Columns are a superset of what the file-loading examples select, so a single
+# sample edge/node frame serves the CSV, Parquet, Polars and chunked examples.
+SAMPLE_EDGES = {
+    "source": ["a", "b", "c"],
+    "target": ["b", "c", "d"],
+    "destination": ["b", "c", "d"],
+    "weight": [7.0, float("nan"), 3.0],
+    "timestamp": ["2023-06-15", "2023-07-20", "2023-08-10"],
+    "category": ["urgent", "normal", "low"],
+}
+SAMPLE_NODES = {
+    "id": ["a", "b", "c", "d"],
+    "node_id": ["a", "b", "c", "d"],
+    "label": ["Alice", "Bob", None, "Dave"],
+}
+SAMPLE_TRANSACTIONS = {
+    "sender": ["a", "b", "c"],
+    "receiver": ["b", "c", "d"],
+    "timestamp": ["2023-06-15", "2023-07-20", "2023-08-10"],
+    "amount": [100.0, 250.5, 50.0],
+}
+
+
+def _write_sample_files(directory: Path) -> None:
+    """Write small sample graph files used by file-loading doc examples."""
+    import pandas as pd
+
+    edges = pd.DataFrame(SAMPLE_EDGES)
+    nodes = pd.DataFrame(SAMPLE_NODES)
+    edges.to_csv(directory / "edges.csv", index=False)
+    edges.to_csv(directory / "large_edges.csv", index=False)
+    nodes.to_csv(directory / "nodes.csv", index=False)
+    pd.DataFrame(SAMPLE_TRANSACTIONS).to_csv(directory / "transactions.csv", index=False)
+    if _PARQUET_AVAILABLE:
+        edges.to_parquet(directory / "edges.parquet")
+        nodes.to_parquet(directory / "nodes.parquet")
+    (directory / "graph_data.json").write_text(
+        json.dumps({"edges": edges.to_dict("records"), "nodes": nodes.to_dict("records")})
+    )
+
+
+@contextlib.contextmanager
+def _sample_files_dir(enabled: bool) -> Iterator[None]:
+    """Run blocks with cwd set to a temp dir holding the sample data files."""
+    if not enabled:
+        yield
+        return
+    tmp_dir = Path(tempfile.mkdtemp(prefix="pygraphistry_doc_samples_"))
+    prev_cwd = os.getcwd()
+    try:
+        _write_sample_files(tmp_dir)
+        os.chdir(tmp_dir)
+        yield
+    finally:
+        os.chdir(prev_cwd)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
 
 # ---------------------------------------------------------------------------
 # Setup namespace
@@ -281,16 +361,32 @@ try:
 except Exception:
     _POLARS_AVAILABLE = False
 
+try:
+    import pyarrow as _pyarrow_probe  # noqa: F401
+    _PARQUET_AVAILABLE = True
+except Exception:
+    _PARQUET_AVAILABLE = False
 
-def _should_skip(code: str) -> Optional[str]:
+
+def _should_skip(code: str, allow_file_io: bool = False) -> Optional[str]:
     for pat in SKIP_PATTERNS:
         if pat in code:
             return pat
-    # engine='polars' examples run when polars is installed, but must be SKIPPED (not failed)
-    # where it isn't — e.g. the minimal-deps job, or Python 3.14 which has no polars wheel yet.
-    # (cudf examples are already covered by SKIP_PATTERNS above.)
-    if not _POLARS_AVAILABLE and ("engine='polars'" in code or 'engine="polars"' in code):
+    if not allow_file_io:
+        for pat in FILE_IO_SKIP_PATTERNS:
+            if pat in code:
+                return pat
+    # engine='polars'/polars-reader examples run when polars is installed, but must be SKIPPED
+    # (not failed) where it isn't — e.g. the minimal-deps job, or Python 3.14 which has no polars
+    # wheel yet. (cudf examples are already covered by SKIP_PATTERNS above.)
+    if not _POLARS_AVAILABLE and (
+        "engine='polars'" in code or 'engine="polars"' in code
+        or re.search(r"^\s*import polars", code, re.MULTILINE)
+    ):
         return "polars-not-installed"
+    # Parquet readers need pyarrow/polars; skip cleanly when no writer is available.
+    if not _PARQUET_AVAILABLE and ".parquet" in code:
+        return "pyarrow-not-installed"
     return None
 
 
@@ -309,21 +405,24 @@ def _run_file_blocks(path: Path) -> List[Tuple[int, str, Optional[str], Marker]]
     except Exception as e:
         return [(0, "SETUP", str(e), None)]
 
-    for line_no, code, marker in blocks:
-        # Explicit doc-test: skip
-        if marker == "skip":
-            continue
+    allow_file_io = path.name in SAMPLE_FILE_DOCS
 
-        # Auto-skip GPU/remote/etc
-        if _should_skip(code):
-            continue
+    with _sample_files_dir(allow_file_io):
+        for line_no, code, marker in blocks:
+            # Explicit doc-test: skip
+            if marker == "skip":
+                continue
 
-        try:
-            exec(compile(code, f"{path.name}:{line_no}", "exec"), ns)
-            results.append((line_no, code[:80], None, marker))
-        except Exception as e:
-            err = str(e).split("\n")[0][:200]
-            results.append((line_no, code[:80], err, marker))
+            # Auto-skip GPU/remote/etc
+            if _should_skip(code, allow_file_io):
+                continue
+
+            try:
+                exec(compile(code, f"{path.name}:{line_no}", "exec"), ns)
+                results.append((line_no, code[:80], None, marker))
+            except Exception as e:
+                err = str(e).split("\n")[0][:200]
+                results.append((line_no, code[:80], err, marker))
 
     return results
 

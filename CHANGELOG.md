@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Docs
+
+- **File-loading doc examples (`loading_graph_data.rst`)**: `docs/test_doc_examples.py` now writes tiny sample `edges.parquet`/`nodes.parquet`, `edges.csv`/`nodes.csv`, and `transactions.csv`/`large_edges.csv`/`graph_data.json` into a temporary working directory for the docs listed in `SAMPLE_FILE_DOCS`, so clean reader snippets such as `pd.read_parquet('edges.parquet')`, `pl.read_parquet('edges.parquet', columns=['source', 'destination', 'weight'])`, and `pl.scan_parquet('edges.parquet')` execute in `test-docs` CI instead of being auto-skipped by their file-IO patterns. The now-runnable CSV, Parquet, JSON, and preprocessing blocks no longer carry stale `.. doc-test: skip` markers, the missing-value example uses `df[col] = df[col].fillna(...)` so it still updates the frame under pandas 3 copy-on-write, and GPU (`cudf`), database (`sqlalchemy`/`pymongo`/`neo4j`), and remote (`gfql_remote`/`upload()`) blocks keep skipping cleanly on CPU CI.
+
 ## [0.63.4] - 2026-12-31
 
 ### Performance

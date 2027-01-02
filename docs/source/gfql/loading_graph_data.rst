@@ -82,21 +82,42 @@ For larger datasets, Parquet files offer better performance:
 
 .. code-block:: python
 
-    # CPU loading
+    # CPU loading with pandas
     edges_df = pd.read_parquet('edges.parquet')
     nodes_df = pd.read_parquet('nodes.parquet')
+
+    g = graphistry.edges(edges_df, 'source', 'destination').nodes(nodes_df, 'id')
+
+.. code-block:: python
+
+    # CPU loading with eager Polars
+    import polars as pl
+
+    edges_df = pl.read_parquet('edges.parquet', columns=['source', 'destination', 'weight'])
+    nodes_df = pl.read_parquet('nodes.parquet')
+
+    g = graphistry.edges(edges_df, 'source', 'destination').nodes(nodes_df, 'id')
+
+.. code-block:: python
+
+    # CPU loading with a lazy Polars scan (streams instead of materializing)
+    import polars as pl
+
+    g = graphistry.nodes(pl.scan_parquet('nodes.parquet'), 'id').edges(
+        pl.scan_parquet('edges.parquet'), 'source', 'destination'
+    )
+
+.. code-block:: python
 
     # GPU loading with cuDF
     import cudf
     edges_gdf = cudf.read_parquet('edges.parquet')
     nodes_gdf = cudf.read_parquet('nodes.parquet')
 
-    g = graphistry.edges(edges_gdf, 'src', 'dst').nodes(nodes_gdf, 'id')
+    g = graphistry.edges(edges_gdf, 'source', 'destination').nodes(nodes_gdf, 'id')
 
 JSON Files
 ~~~~~~~~~~
-
-.. doc-test: skip
 
 .. code-block:: python
 
@@ -254,8 +275,6 @@ Type Conversion
 
 Ensure proper data types for optimal performance:
 
-.. doc-test: skip
-
 .. code-block:: python
 
     # Convert types
@@ -271,13 +290,11 @@ Ensure proper data types for optimal performance:
 Handling Missing Data
 ~~~~~~~~~~~~~~~~~~~~~
 
-.. doc-test: skip
-
 .. code-block:: python
 
     # Fill missing values
-    edges_df['weight'].fillna(1.0, inplace=True)
-    nodes_df['label'].fillna('Unknown', inplace=True)
+    edges_df['weight'] = edges_df['weight'].fillna(1.0)
+    nodes_df['label'] = nodes_df['label'].fillna('Unknown')
 
     # Drop rows with missing critical values
     edges_df = edges_df.dropna(subset=['source', 'destination'])
@@ -288,8 +305,6 @@ Handling Missing Data
 
 Data Validation
 ~~~~~~~~~~~~~~~
-
-.. doc-test: skip
 
 .. code-block:: python
 
