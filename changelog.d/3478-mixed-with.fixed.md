@@ -1,0 +1,1 @@
+- **Cypher match counts** (#3478) — `MATCH (a)-->(b) WITH b, b.name AS t RETURN b.id, t` now keeps one row per matching edge when several edges reach the same node.
