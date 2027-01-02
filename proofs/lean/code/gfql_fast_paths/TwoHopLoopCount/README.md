@@ -77,6 +77,11 @@ and **8** respectively. The executable examples keep the two inputs distinct.
 
 ## Mapping to GFQL and regressions
 
+The filtered Q8 example checks the query result. On pandas, the filter
+can cause the dense shortcut to decline. To test the shortcut on the same
+four eligible edges, omit the noise rows and both property filters. Check
+that `_two_hop_equal_domain_dense_total` runs and returns 7 and 9.
+
 - `permittedPairs` maps to one ordinary `MATCH` where relationship reuse is
   disallowed. In `graphistry/compute/gfql_fast_paths.py`,
   `may_repeat = first_edge.relationship_scope != second_edge.relationship_scope`
@@ -119,7 +124,7 @@ an exact natural-number identity without relying on truncated subtraction.
 
 ## Checks
 
-Checked with Lean `4.20.0` (`arm64-apple-darwin23.6.0`, commit
+The contributor checked revision `cbfbc081` with Lean `4.20.0` (`arm64-apple-darwin23.6.0`, commit
 `77cfc4d1a4f6ef6651792b781eaa6676b4f3f060`, Release). The file imports only
 Lean's bundled `Init`; it does not require Mathlib.
 
@@ -130,7 +135,8 @@ time lean -DwarningAsError=true proofs/lean/code/gfql_fast_paths/TwoHopLoopCount
 PYTHONPATH=. python3 proofs/lean/code/gfql_fast_paths/TwoHopLoopCount/gfql_example.py
 ```
 
-The Lean command checks the general theorems and pinned examples, exits with
+The Lean command checks the general theorems and pinned examples. On Lean
+4.37.1 the revised proof exits with
 status 0 and prints:
 
 ```text

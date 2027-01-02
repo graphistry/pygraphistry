@@ -12,7 +12,7 @@ Shared definitions can live under `shared/`.
 
 | Proof | Modeled source | Result |
 |---|---|---|
-| [Two-hop self-loop counting](code/gfql_fast_paths/TwoHopLoopCount/README.md) | `graphistry/compute/gfql_fast_paths.py` | One ordinary `MATCH` permits `|I| * |O| - |I ∩ O|` pairs; separate `MATCH` clauses permitting reuse permit `|I| * |O|`. Includes Q8 and regression examples. |
+| [Two-hop self-loop counting](code/gfql_fast_paths/TwoHopLoopCount/README.md) | `graphistry/compute/gfql_fast_paths.py` | For the Q8 inputs with two parallel loops, one `MATCH` counts 7 pairs. Two `MATCH` clauses allow reuse and count 9. See the proof for the general rule. |
 
 Each proof README gives its assumptions, executable check command, mapping to
 production code and any limits.

@@ -131,11 +131,11 @@ theorem filter_beq_length (y : α) (ys : List α) (hys : ys.Nodup) :
           intro heq
           have htrue : (z == y) = true := beq_iff_eq.mpr heq
           simp [h] at htrue
-        simp [h, htail, List.mem_cons, Ne.symm hne]
+        simp [htail, List.mem_cons, Ne.symm hne]
       · have hzy : z = y := LawfulBEq.eq_of_beq h
         have hyz : y ∉ zs := by
           simpa [hzy] using hz
-        simp [h, htail, List.mem_cons, hzy, hyz]
+        simp [htail, List.mem_cons, hzy, hyz]
 
 /-- Fixing the first ID removes exactly one second-hop ID when it is a loop. -/
 theorem allowed_for_one_length (x : α) (ys : List α) (hys : ys.Nodup) :
