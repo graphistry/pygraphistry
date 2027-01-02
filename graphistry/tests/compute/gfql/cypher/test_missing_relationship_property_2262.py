@@ -120,13 +120,9 @@ def test_missing_relationship_property_does_not_return_alias_marker(engine: str)
     ) == [{"id": "b"}]
 
     noncolliding_missing = "MATCH (a)-[rel:X]->(b) RETURN rel.r AS x"
-    if engine in {"polars", "polars-gpu"}:
-        with pytest.raises(NotImplementedError, match="row op 'select'"):
-            missing_graph.gfql(noncolliding_missing, engine=engine)
-    else:
-        assert_null_aware_equal(
-            _records(missing_graph.gfql(noncolliding_missing, engine=engine)._nodes), [{"x": None}]
-        )
+    assert_null_aware_equal(
+        _records(missing_graph.gfql(noncolliding_missing, engine=engine)._nodes), [{"x": None}]
+    )
     assert _records(
         missing_graph.gfql(
             "MATCH (a)-[rel:X]->(b) WHERE rel.r IS NULL RETURN b.id AS id", engine=engine
