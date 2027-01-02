@@ -963,3 +963,145 @@ def test_alias_restore_uses_entity_keys_after_row_reordering(backend, keys, dupl
     assert actual == expected
     assert list(marked_pd.columns) == ["id", "value"]
     assert marked_pd["value"].tolist() == [True] * len(keys)
+
+
+def _connected_shadow_graph(engine: str, *, lazy: bool = False, cities=None):
+    nodes = pd.DataFrame({
+        "id": [1, 2, 3, 4, 5],
+        "kind": list("PPICC"),
+        "city": [None, None, None, "b", None] if cities is None else cities,
+    })
+    edges = pd.DataFrame({
+        "s": [1, 2, 1, 2],
+        "d": [3, 3, 4, 5],
+        "type": ["LIKES", "LIKES", "IN", "IN"],
+    })
+    if engine in ("polars", "polars-gpu"):
+        n_df = pl.from_pandas(nodes)
+        e_df = pl.from_pandas(edges)
+        if lazy:
+            n_df = n_df.lazy()
+            e_df = e_df.lazy()
+        return graphistry.nodes(n_df, "id").edges(e_df, "s", "d")
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        return graphistry.nodes(cudf.from_pandas(nodes), "id").edges(cudf.from_pandas(edges), "s", "d")
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _norm_rows(frame: Any) -> List[dict]:
+    if isinstance(frame, pl.LazyFrame):
+        frame = frame.collect()
+    if isinstance(frame, pl.DataFrame):
+        return frame.to_dicts()
+    if hasattr(frame, "to_pandas"):
+        frame = frame.to_pandas()
+    rows = frame.to_dict(orient="records")
+    return [{k: (None if pd.isna(v) else v) for k, v in row.items()} for row in rows]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("shadow_alias", ["p", "i", "c", "city"])
+@pytest.mark.parametrize("limit_clause", ["", " LIMIT 1"])
+@pytest.mark.parametrize("routes_off", [None, "cypher-fast"])
+def test_connected_join_grouped_order_by_shadowed_scalar_alias(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: str,
+    shadow_alias: str,
+    limit_clause: str,
+    routes_off: Any,
+) -> None:
+    """#3150: grouped connected-join ORDER BY must sort by a projected scalar alias
+    even when its name shadows a MATCH node alias (p, i, c), with and without LIMIT."""
+    if routes_off is None:
+        monkeypatch.delenv("GFQL_ROUTES_OFF", raising=False)
+    else:
+        monkeypatch.setenv("GFQL_ROUTES_OFF", routes_off)
+    g = _connected_shadow_graph(engine)
+    query = (
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        f"RETURN count(p) AS n, c.city AS {shadow_alias} ORDER BY {shadow_alias} ASC{limit_clause}"
+    )
+    rows = _norm_rows(g.gfql(query, engine=engine)._nodes)
+    expected = [{"n": 1, shadow_alias: "b"}]
+    if not limit_clause:
+        expected.append({"n": 1, shadow_alias: None})
+    assert rows == expected
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("limit_clause", ["", " LIMIT 1"])
+def test_connected_join_grouped_order_by_shadowed_scalar_alias_polars_lazy(
+    lazy: bool,
+    limit_clause: str,
+) -> None:
+    """#3150: Polars eager and LazyFrame inputs preserve expected rows and ordering."""
+    g = _connected_shadow_graph("polars", lazy=lazy, cities=[None, None, None, "z", "a"])
+    query = (
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        f"RETURN count(p) AS n, c.city AS p ORDER BY p ASC{limit_clause}"
+    )
+    rows = _norm_rows(g.gfql(query, engine="polars")._nodes)
+    expected = [{"n": 1, "p": "a"}]
+    if not limit_clause:
+        expected.append({"n": 1, "p": "z"})
+    assert rows == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_connected_join_grouped_order_by_shadowed_alias_aggregate_and_expr(engine: str) -> None:
+    """#3150: aggregate alias shadowing, mixed count(p) + shadowed p in ORDER BY,
+    and scalar expressions over shadowed p must all resolve properly."""
+    g = _connected_shadow_graph(engine, cities=[None, None, None, "z", "a"])
+    q_agg = (
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        "RETURN count(p) AS p, c.city AS city ORDER BY p ASC, city ASC"
+    )
+    assert _norm_rows(g.gfql(q_agg, engine=engine)._nodes) == [
+        {"p": 1, "city": "a"},
+        {"p": 1, "city": "z"},
+    ]
+    q_mixed = (
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        "RETURN count(p) AS n, c.city AS p ORDER BY count(p) DESC, p ASC"
+    )
+    assert _norm_rows(g.gfql(q_mixed, engine=engine)._nodes) == [
+        {"n": 1, "p": "a"},
+        {"n": 1, "p": "z"},
+    ]
+    q_expr = (
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        "RETURN count(p) AS n, c.city AS p ORDER BY toLower(p) ASC"
+    )
+    assert _norm_rows(g.gfql(q_expr, engine=engine)._nodes) == [
+        {"n": 1, "p": "a"},
+        {"n": 1, "p": "z"},
+    ]
+
+
+def test_connected_join_order_by_rewrite_preserves_unshadowed_node_identity() -> None:
+    """#3150: _rewrite_connected_join_order_by_clause keeps genuine node identity
+    rewriting for unshadowed aliases and inside aggregate calls."""
+    from graphistry.compute.gfql.cypher.lowering import (
+        NODE_IDENTITY_COLUMN,
+        _rewrite_connected_join_order_by_clause,
+    )
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+
+    parsed = parse_cypher(
+        "MATCH (p {kind:'P'})-[:LIKES]->(i {kind:'I'}), (p)-[:IN]->(c {kind:'C'}) "
+        "RETURN count(p) AS n, c.city AS p ORDER BY count(p) DESC, p ASC, c ASC"
+    )
+    targets = {"p": n(), "i": n(), "c": n()}
+    rewritten = _rewrite_connected_join_order_by_clause(
+        parsed.order_by,
+        alias_targets=targets,
+        params=None,
+        shadowed_aliases={"n", "p"},
+    )
+    assert rewritten is not None
+    assert [item.expression.text for item in rewritten.items] == [
+        f"count(p.{NODE_IDENTITY_COLUMN})",
+        "p",
+        f"c.{NODE_IDENTITY_COLUMN}",
+    ]

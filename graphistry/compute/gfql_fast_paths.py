@@ -1051,6 +1051,9 @@ def _connected_join_two_star_fast_grouped_count(
             return None
         output_group_keys.append(key)
         group_prop_refs.append((key, prop_ref[1]))
+    # A projected group key named like the shared join alias collides with the join column below.
+    if shared_alias in output_group_keys:
+        return None
 
     order_keys: List[Tuple[str, bool]] = []
     if order_call is not None:

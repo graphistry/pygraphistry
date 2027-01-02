@@ -1362,6 +1362,7 @@ def _connected_join_alias_identity_expr(
     field: str,
     line: int,
     column: int,
+    shadowed_aliases: AbstractSet[str] = frozenset(),
 ) -> str:
     node = _parse_row_expr(
         expr_text,
@@ -1372,16 +1373,26 @@ def _connected_join_alias_identity_expr(
         column=column,
     )
 
-    def _rewrite(node_in: ExprNode) -> ExprNode:
+    def _rewrite(node_in: ExprNode, in_aggregate: bool = False) -> ExprNode:
         if isinstance(node_in, PropertyAccessExpr) and isinstance(node_in.value, Identifier):
             if "." not in node_in.value.name and node_in.value.name in alias_targets:
                 return node_in
-            return PropertyAccessExpr(_rewrite(node_in.value), node_in.property)
+            return PropertyAccessExpr(_rewrite(node_in.value, in_aggregate), node_in.property)
         if isinstance(node_in, Identifier) and "." not in node_in.name and node_in.name in alias_targets:
+            # Projected output aliases shadow MATCH bindings outside aggregate arguments.
+            if not in_aggregate and node_in.name in shadowed_aliases:
+                return node_in
             target = alias_targets[node_in.name]
             prop = NODE_IDENTITY_COLUMN if isinstance(target, ASTNode) else EDGE_IDENTITY_COLUMN
             return PropertyAccessExpr(Identifier(node_in.name), prop)
-        return _rebuild_expr_node(node_in, rewrite=_rewrite, error_context="connected join identity rewrite")
+        next_in_aggregate = in_aggregate or (
+            isinstance(node_in, FunctionCall) and node_in.name in GFQL_AGGREGATION_FUNCTIONS
+        )
+        return _rebuild_expr_node(
+            node_in,
+            rewrite=lambda child: _rewrite(child, next_in_aggregate),
+            error_context="connected join identity rewrite",
+        )
 
     return _render_expr_node(_rewrite(_relationship_type_calls_to_properties(node, alias_targets=alias_targets)))
 
@@ -1419,29 +1430,18 @@ def _rewrite_connected_join_order_by_clause(
     *,
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],
+    shadowed_aliases: AbstractSet[str] = frozenset(),
 ) -> Optional[OrderByClause]:
     if clause is None:
         return None
-    return replace(
-        clause,
-        items=tuple(
-            replace(
-                item,
-                expression=ExpressionText(
-                    text=_connected_join_alias_identity_expr(
-                        item.expression.text,
-                        alias_targets=alias_targets,
-                        params=params,
-                        field="order_by",
-                        line=item.span.line,
-                        column=item.span.column,
-                    ),
-                    span=item.expression.span,
-                ),
-            )
-            for item in clause.items
-        ),
-    )
+    return replace(clause, items=tuple(
+        replace(item, expression=ExpressionText(
+            text=_connected_join_alias_identity_expr(
+                item.expression.text, alias_targets=alias_targets, params=params,
+                field="order_by", line=item.span.line, column=item.span.column,
+                shadowed_aliases=shadowed_aliases), span=item.expression.span,
+        )) for item in clause.items
+    ))
 
 
 def _rewrite_connected_join_expr(
@@ -8886,6 +8886,7 @@ def _compile_connected_match_join(
                 stage.order_by,
                 alias_targets=combined_alias_targets,
                 params=params,
+                shadowed_aliases={item.alias for item in stage.clause.items if item.alias is not None},
             ),
         )
         stage_steps, scope = _lower_row_column_stage(rewritten_stage, scope=scope, params=params)
@@ -8902,6 +8903,7 @@ def _compile_connected_match_join(
             query.order_by,
             alias_targets=combined_alias_targets,
             params=params,
+            shadowed_aliases={item.alias for item in query.return_.items if item.alias is not None},
         ),
         skip=query.skip,
         limit=query.limit,
