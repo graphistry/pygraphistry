@@ -13,6 +13,7 @@ import tempfile
 from types import ModuleType
 from typing import Dict, Optional, Sequence, Set, Tuple
 import unittest
+from unittest.mock import patch
 import warnings
 import zipfile
 
@@ -358,6 +359,22 @@ class PairedDistributionValidatorTests(unittest.TestCase):
         files = self._base_fixtures()
         files[f"gfql-{VERSION}.tar.gz"] = _sdist_bytes("gfql", VERSION, version_file_text="0.63.3\n")
         self.assertIn("sdist_version_drift", _codes(self._validate(files)))
+
+    def test_different_declared_license_files(self) -> None:
+        files = self._base_fixtures()
+        files[f"gfql-{VERSION}.tar.gz"] = _sdist_bytes(
+            "gfql",
+            metadata_text=_metadata("gfql", VERSION).replace("License-File: LICENSE", "License-File: COPYING"),
+            license_entry=f"gfql-{VERSION}/COPYING",
+        )
+        self.assertEqual(_codes(self._validate(files)), {"wheel_sdist_metadata_mismatch"})
+
+    def test_unsupported_wheel_compression(self) -> None:
+        files = self._base_fixtures()
+        with patch.object(zipfile.ZipFile, "read", side_effect=NotImplementedError("unsupported compression")):
+            result = self._validate(files)
+        self.assertFalse(result["valid"])
+        self.assertIn("unreadable_wheel", _codes(result))
 
     def test_missing_typing_marker_license_and_declared_file(self) -> None:
         files = self._base_fixtures()

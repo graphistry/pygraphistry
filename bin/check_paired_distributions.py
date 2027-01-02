@@ -673,7 +673,7 @@ def _inspect_wheel(
                 typing_marker = "gfql/py.typed" in names
                 if not typing_marker:
                     errors.append(_err("missing_typing_marker", f"{filename}: missing gfql/py.typed"))
-    except (OSError, zipfile.BadZipFile) as exc:
+    except (OSError, zipfile.BadZipFile, NotImplementedError) as exc:
         errors.append(_err("unreadable_wheel", f"{filename}: {exc}"))
     return ArtifactInspection(project, "wheel", filename, sha256, size, metadata, typing_marker), errors
 
@@ -813,6 +813,7 @@ def _compare_wheel_and_sdist(project: str, wheel: ParsedMetadata, sdist: ParsedM
         ("requires_python", wheel.requires_python, sdist.requires_python),
         ("license", wheel.license, sdist.license),
         ("license_expression", wheel.license_expression, sdist.license_expression),
+        ("license_files", wheel.license_files, sdist.license_files),
         ("requires_dist", wheel.requires_dist, sdist.requires_dist),
         ("provides_extra", wheel.provides_extra, sdist.provides_extra),
     )
