@@ -62,6 +62,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/reentry/test_empty_frame_s1.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_datetime.py
     graphistry/tests/compute/gfql/test_temporal_membership_1949.py
+    # #3249: datetime bounds keep their nanoseconds; the Polars cases need polars installed
+    graphistry/tests/compute/gfql/test_datetime_value_nanoseconds.py
     graphistry/tests/test_plotterbase_optional_deps.py
     # These modules contain Polars-specific coverage and are otherwise skipped
     # outside this lane, where Polars is optional.

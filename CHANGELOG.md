@@ -73,6 +73,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `g.collapse(node="a", attribute="T", column="k")` now preserves the client and session without trying to copy live driver handles ([#3255](https://github.com/graphistry/pygraphistry/issues/3255)).
 
 - **Gremlin `flatten_vertex_dict()` label lookup**: read `vertex[k]` instead of looking up `label_col` in the input dict, fixing `KeyError` when flattening Neptune `T.label` vertices or using a custom `label_col`.
+- **GFQL datetime bounds keep their nanoseconds** (#3249): a `pd.Timestamp` or ISO datetime with more than six fractional digits was cut to microseconds before comparison, so `g.gfql([n({"ts": eq(pd.Timestamp("2020-01-01T00:00:00.123456001"))})])` matched the row one nanosecond earlier and `gt(...)` included the bound itself, on pandas and Polars, with or without a node property index. The bound now keeps all nine digits on both sides of the epoch, and a value finer than a nanosecond, or one with sub-microsecond digits outside the nanosecond range, raises `GFQLTypeError` instead of being rounded.
 
 ### Changed
 
